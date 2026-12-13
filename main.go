@@ -16,14 +16,14 @@ import (
 	"syscall"
 	"time"
 
-	"cowguard/blocklist"
-	"cowguard/engine"
-	"cowguard/geo"
-	"cowguard/mailcow"
-	"cowguard/rules"
-	"cowguard/store"
-	"cowguard/updates"
-	"cowguard/web"
+	"bouncer/blocklist"
+	"bouncer/engine"
+	"bouncer/geo"
+	"bouncer/mailcow"
+	"bouncer/rules"
+	"bouncer/store"
+	"bouncer/updates"
+	"bouncer/web"
 )
 
 // version is set at build time (-ldflags "-X main.version=1.2.3").
@@ -107,7 +107,7 @@ func run(log *slog.Logger) error {
 		return fmt.Errorf("BLOCK_IFACE: %q is not an interface name", iface)
 	}
 	client := &http.Client{Timeout: 60 * time.Second}
-	ua := "cowguard/" + version + " (+https://github.com/tomfriart/cowguard)"
+	ua := "bouncer/" + version + " (+https://github.com/tomfriart/cowguard)"
 	bl := &blocklist.Manager{St: st, FW: blocklist.NFT{}, Client: client, Iface: iface, UA: ua, Allow: eng.Allowlist,
 		Now: func() int64 { return time.Now().Unix() }, Log: log}
 	watch := &updates.Watcher{St: st, InfoPath: env("MAILCOW_INFO", "/mailcow/inc/app_info.inc.php"), Client: client,

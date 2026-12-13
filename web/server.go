@@ -10,10 +10,10 @@ import (
 	"net/url"
 	"strings"
 
-	"cowguard/engine"
-	"cowguard/geo"
-	"cowguard/mailcow"
-	"cowguard/store"
+	"bouncer/engine"
+	"bouncer/geo"
+	"bouncer/mailcow"
+	"bouncer/store"
 )
 
 //go:embed static

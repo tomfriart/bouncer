@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"cowguard/nflog"
+	"bouncer/nflog"
 )
 
 func open(t *testing.T) *Store {

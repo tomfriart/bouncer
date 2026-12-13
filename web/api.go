@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"cowguard/nflog"
-	"cowguard/rules"
-	"cowguard/store"
+	"bouncer/nflog"
+	"bouncer/rules"
+	"bouncer/store"
 )
 
 var RuleNames = map[int]string{

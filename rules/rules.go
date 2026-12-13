@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"cowguard/nflog"
-	"cowguard/store"
+	"bouncer/nflog"
+	"bouncer/store"
 )
 
 type Input struct {

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"cowguard/store"
+	"bouncer/store"
 )
 
 func strs(ps []netip.Prefix) string {

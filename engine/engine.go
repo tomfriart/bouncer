@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"cowguard/mailcow"
-	"cowguard/nflog"
-	"cowguard/rules"
-	"cowguard/store"
+	"bouncer/mailcow"
+	"bouncer/nflog"
+	"bouncer/rules"
+	"bouncer/store"
 )
 
 type Engine struct {

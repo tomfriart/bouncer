@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"cowguard/notify"
-	"cowguard/store"
+	"bouncer/notify"
+	"bouncer/store"
 )
 
 func watcher(t *testing.T, installed string) (*Watcher, *int, *store.Store) {

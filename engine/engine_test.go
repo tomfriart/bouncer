@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"cowguard/mailcow"
-	"cowguard/store"
+	"bouncer/mailcow"
+	"bouncer/store"
 
 	"github.com/alicebob/miniredis/v2"
 )

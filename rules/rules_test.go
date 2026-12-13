@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"cowguard/nflog"
-	"cowguard/store"
+	"bouncer/nflog"
+	"bouncer/store"
 )
 
 const day = 86400

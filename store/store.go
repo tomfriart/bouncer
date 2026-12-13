@@ -9,7 +9,7 @@ import (
 	"net/netip"
 	"strings"
 
-	"cowguard/nflog"
+	"bouncer/nflog"
 
 	_ "modernc.org/sqlite"
 )

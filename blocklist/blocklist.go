@@ -20,8 +20,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"cowguard/rules"
-	"cowguard/store"
+	"bouncer/rules"
+	"bouncer/store"
 )
 
 // MaxEntries caps one list, so a wrong URL can't load a huge file into the firewall.

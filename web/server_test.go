@@ -13,10 +13,10 @@ import (
 	"strings"
 	"testing"
 
-	"cowguard/engine"
-	"cowguard/mailcow"
-	"cowguard/rules"
-	"cowguard/store"
+	"bouncer/engine"
+	"bouncer/mailcow"
+	"bouncer/rules"
+	"bouncer/store"
 
 	"github.com/alicebob/miniredis/v2"
 )

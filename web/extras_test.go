@@ -12,11 +12,11 @@ import (
 	"strings"
 	"testing"
 
-	"cowguard/blocklist"
-	"cowguard/engine"
-	"cowguard/notify"
-	"cowguard/store"
-	"cowguard/updates"
+	"bouncer/blocklist"
+	"bouncer/engine"
+	"bouncer/notify"
+	"bouncer/store"
+	"bouncer/updates"
 )
 
 type fakeFW struct{ scripts []string }

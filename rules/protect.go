@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-	"cowguard/store"
+	"bouncer/store"
 )
 
 var never = []struct {

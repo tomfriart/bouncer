@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"cowguard/blocklist"
-	"cowguard/notify"
-	"cowguard/updates"
+	"bouncer/blocklist"
+	"bouncer/notify"
+	"bouncer/updates"
 )
 
 // Extras are the optional parts: the mailcow version watch and the blocklists.

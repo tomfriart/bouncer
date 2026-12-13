@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"sync"
 
-	"cowguard/notify"
-	"cowguard/store"
+	"bouncer/notify"
+	"bouncer/store"
 )
 
 // Watcher checks for mailcow updates and sends an alert once per new problem.
