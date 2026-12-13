@@ -6,20 +6,16 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
-	"bouncer/nflog"
-	"bouncer/rules"
+	"bouncer/detect"
+	"bouncer/event"
 	"bouncer/store"
 )
-
-var RuleNames = map[int]string{
-	1: "mailcow UI login failed", 2: "Rspamd UI login failed", 3: "mail login failed",
-	4: "non-SMTP command", 5: "SMTP protocol error", 6: "rule 6", 9: "SOGo login failed", 10: "SOGo forbidden",
-}
 
 func now() int64 { return time.Now().Unix() }
 
@@ -27,45 +23,77 @@ func (s *Server) ctx(r *http.Request) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(r.Context(), 5*time.Second)
 }
 
-// reconcile pushes store changes to mailcow right away; failures are retried by the engine loop.
+// reconcile writes store changes to the firewall table right away; a failure is
+// retried by the engine loop.
 func (s *Server) reconcile(r *http.Request) string {
 	ctx, cancel := s.ctx(r)
 	defer cancel()
 	if err := s.eng.Reconcile(ctx); err != nil {
-		return "saved, but mailcow could not be updated yet (" + err.Error() + "); cowguard will retry"
+		return "saved, but the firewall table could not be written yet (" + err.Error() + "); bouncer will retry"
 	}
 	return ""
 }
 
 func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := s.ctx(r)
-	defer cancel()
 	st, _ := s.st.Settings()
 	act, err := s.st.ActiveBans()
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	temp := -1
-	redisOK := true
-	if tb, err := s.mc.ActiveBans(ctx); err == nil {
-		temp = len(tb)
-	} else {
-		redisOK = false
-	}
 	db := s.st.DB()
 	since := now() - 86400
-	var att, nfb, cg int
-	pending := len(s.eng.Pending())
+	var newBans int
+	db.QueryRow(`SELECT count(*) FROM bans WHERE active=1 AND created>=?`, since).Scan(&newBans)
+	events := map[string]int{}
+	for _, k := range event.Kinds {
+		events[string(k)] = 0
+	}
+	if rows, err := db.Query(`SELECT kind, count(*) FROM events WHERE time>=? GROUP BY kind`, since); err == nil {
+		for rows.Next() {
+			var k string
+			var n int
+			rows.Scan(&k, &n)
+			events[k] = n
+		}
+		rows.Close()
+	}
 	lastCheck, lastNew := s.eng.LastCheck()
-	db.QueryRow(`SELECT count(*) FROM events WHERE kind='attempt' AND time>=?`, since).Scan(&att)
-	db.QueryRow(`SELECT count(*) FROM events WHERE kind='ban' AND time>=?`, since).Scan(&nfb)
-	db.QueryRow(`SELECT count(*) FROM bans WHERE active=1 AND source<>'mailcow' AND created>=?`, since).Scan(&cg)
-	writeJSON(w, 200, map[string]any{
-		"permanent": len(act), "temporary": temp, "attempts24h": att, "netfilterBans24h": nfb, "newBans24h": cg,
-		"version": s.info.Version, "mailHost": s.info.MailHost, "dryRun": st.DryRun, "pending": pending, "lastCheck": lastCheck, "lastNewBans": lastNew, "redisOK": redisOK, "ruleNames": RuleNames, "now": now(),
-		"mailcow": s.mailcowStatus(),
-	})
+	fwErr, fwErrAt := s.eng.Table.LastError()
+	out := map[string]any{
+		"version": s.info.Version, "now": now(), "dryRun": st.DryRun,
+		"banned": len(act), "newBans24h": newBans, "events24h": events,
+		"pending": len(s.eng.Pending()), "lastCheck": lastCheck, "lastNewBans": lastNew,
+		"sources":  s.eng.Health(),
+		"home":     []any{},
+		"firewall": map[string]any{"error": fwErr, "errorAt": fwErrAt, "applied": s.eng.Table.Applied(), "listEntries": s.eng.ListCount()},
+		"dropped":  s.dropped(),
+	}
+	if s.eng.Home != nil {
+		out["home"] = s.eng.Home.Status()
+	}
+	if s.x.NFLogDropped != nil {
+		out["nflogDropped"] = s.x.NFLogDropped()
+	}
+	writeJSON(w, 200, out)
+}
+
+// dropped is the packets the ban rules dropped and the scans logged: the totals
+// saved before each rewrite plus the live table's counters.
+func (s *Server) dropped() map[string]uint64 {
+	out := map[string]uint64{"ban": 0, "scan": 0}
+	for k := range out {
+		if v, _ := s.st.Get("dropped:" + k); v != "" {
+			var n uint64
+			fmt.Sscan(v, &n)
+			out[k] = n
+		}
+	}
+	if c, err := s.eng.Table.Counters(); err == nil {
+		out["ban"] += c["ban"]
+		out["scan"] += c["scan"]
+	}
+	return out
 }
 
 type kv struct {
@@ -77,7 +105,7 @@ type kv struct {
 func (s *Server) top(q string, args ...any) []kv {
 	rows, err := s.st.DB().Query(q, args...)
 	if err != nil {
-		return nil
+		return []kv{}
 	}
 	defer rows.Close()
 	out := []kv{}
@@ -95,39 +123,35 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		days = 90
 	}
 	since := now() - int64(days)*86400
+	week := now() - 7*86400
 	db := s.st.DB()
 	type dayRow struct {
 		Day    string         `json:"day"`
-		ByRule map[string]int `json:"byRule"`
+		ByKind map[string]int `json:"byKind"`
 		Bans   int            `json:"bans"`
-		Perm   int            `json:"perm"`
 	}
 	byDay := map[string]*dayRow{}
 	get := func(d string) *dayRow {
 		if byDay[d] == nil {
-			byDay[d] = &dayRow{Day: d, ByRule: map[string]int{}}
+			byDay[d] = &dayRow{Day: d, ByKind: map[string]int{}}
 		}
 		return byDay[d]
 	}
-	if rows, err := db.Query(`SELECT date(time,'unixepoch','localtime') d, kind, rule, count(*) FROM events WHERE time>=? AND kind IN ('attempt','ban') GROUP BY d, kind, rule`, since); err == nil {
+	if rows, err := db.Query(`SELECT date(time,'unixepoch','localtime') d, kind, count(*) FROM events WHERE time>=? GROUP BY d, kind`, since); err == nil {
 		for rows.Next() {
 			var d, kind string
-			var rule, n int
-			rows.Scan(&d, &kind, &rule, &n)
-			if kind == "attempt" {
-				get(d).ByRule[strconv.Itoa(rule)] += n
-			} else {
-				get(d).Bans += n
-			}
+			var n int
+			rows.Scan(&d, &kind, &n)
+			get(d).ByKind[kind] += n
 		}
 		rows.Close()
 	}
-	if rows, err := db.Query(`SELECT date(created,'unixepoch','localtime') d, count(*) FROM bans WHERE created>=? AND source<>'mailcow' GROUP BY d`, since); err == nil {
+	if rows, err := db.Query(`SELECT date(created,'unixepoch','localtime') d, count(*) FROM bans WHERE created>=? GROUP BY d`, since); err == nil {
 		for rows.Next() {
 			var d string
 			var n int
 			rows.Scan(&d, &n)
-			get(d).Perm += n
+			get(d).Bans += n
 		}
 		rows.Close()
 	}
@@ -135,25 +159,34 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	for t := time.Unix(since, 0); !t.After(time.Now()); t = t.AddDate(0, 0, 1) {
 		perDay = append(perDay, get(t.Format("2006-01-02")))
 	}
+	if d := time.Now().Format("2006-01-02"); perDay[len(perDay)-1].Day != d {
+		perDay = append(perDay, get(d))
+	}
 
-	topIPs := s.top(`SELECT addr, count(*) n FROM events WHERE kind='attempt' AND time>=? GROUP BY addr ORDER BY n DESC LIMIT 15`, since)
+	topIPs := s.top(`SELECT addr, count(*) n FROM events WHERE time>=? GROUP BY addr ORDER BY n DESC, addr LIMIT 15`, since)
 	for i := range topIPs {
 		topIPs[i].Country = s.geo.Country(topIPs[i].Key)
 	}
-	topUsers := s.top(`SELECT user, count(*) n FROM events WHERE kind='attempt' AND user<>'' AND time>=? GROUP BY user ORDER BY n DESC LIMIT 15`, since)
-	ruleMix := s.top(`SELECT CAST(rule AS TEXT), count(*) n FROM events WHERE kind='attempt' AND time>=? GROUP BY rule ORDER BY n DESC`, since)
+	kinds := s.top(`SELECT kind, count(*) n FROM events WHERE time>=? GROUP BY kind ORDER BY n DESC, kind`, since)
+	ports := s.top(`SELECT detail, count(*) n FROM events WHERE kind='scan' AND time>=? GROUP BY detail ORDER BY n DESC, detail LIMIT 15`, week)
+	paths := s.top(`SELECT detail, count(*) n FROM events WHERE kind='probe' AND time>=? GROUP BY detail ORDER BY n DESC, detail LIMIT 15`, since)
+	users := s.top(`SELECT detail, count(*) n FROM events WHERE kind IN ('ssh','login') AND detail<>'' AND time>=? GROUP BY detail ORDER BY n DESC, detail LIMIT 15`, since)
 
 	// per /24 and per country need Go-side grouping
-	perIP := s.top(`SELECT addr, count(*) n FROM events WHERE kind='attempt' AND time>=? GROUP BY addr`, since)
+	perIP := s.top(`SELECT addr, count(*) n FROM events WHERE time>=? GROUP BY addr`, since)
 	nets, countries := map[string]int{}, map[string]int{}
 	for _, x := range perIP {
 		countries[s.geo.Country(x.Key)] += x.Count
-		if a, err := netip.ParseAddr(x.Key); err == nil && a.Is4() {
-			nets[netip.PrefixFrom(a, 24).Masked().String()] += x.Count
+		if a, err := netip.ParseAddr(x.Key); err == nil {
+			bits := 24
+			if a.Is6() {
+				bits = 48
+			}
+			nets[netip.PrefixFrom(a, bits).Masked().String()] += x.Count
 		}
 	}
 	writeJSON(w, 200, map[string]any{
-		"days": days, "perDay": perDay, "topIPs": topIPs, "topUsers": topUsers, "ruleMix": ruleMix,
+		"days": days, "perDay": perDay, "topIPs": topIPs, "kinds": kinds, "ports": ports, "paths": paths, "users": users,
 		"topNets": topMap(nets, 15, s), "topCountries": topMap(countries, 15, nil), "uniqueIPs": len(perIP),
 	})
 }
@@ -181,24 +214,24 @@ func topMap(m map[string]int, n int, s *Server) []kv {
 
 type banRow struct {
 	store.Ban
-	Kind          string `json:"kind"` // permanent | temporary
-	Country       string `json:"country"`
-	FirstSeen     int64  `json:"firstSeen"`
-	LastSeen      int64  `json:"lastSeen"`
-	Attempts      int    `json:"attempts"`
-	NetfilterBans int    `json:"netfilterBans"`
-	CoveredBy     string `json:"coveredBy,omitempty"`
-	AlsoTemporary int64  `json:"alsoTemporary,omitempty"` // expiry of a netfilter ban on the same network
+	Country   string         `json:"country"`
+	FirstSeen int64          `json:"firstSeen"`
+	LastSeen  int64          `json:"lastSeen"`
+	Events    int            `json:"events"`
+	Kinds     map[string]int `json:"kinds"`
+	CoveredBy string         `json:"coveredBy,omitempty"`
+	Protected string         `json:"protected,omitempty"` // why the table leaves it out
 }
 
 type addrAgg struct {
-	addr             netip.Addr
-	first, last      int64
-	attempts, nfBans int
+	addr        netip.Addr
+	kind        string
+	first, last int64
+	n           int
 }
 
 func (s *Server) aggregates() []addrAgg {
-	rows, err := s.st.DB().Query(`SELECT addr, min(time), max(time), sum(kind='attempt'), sum(kind='ban') FROM events WHERE addr<>'' AND kind IN ('attempt','ban') GROUP BY addr`)
+	rows, err := s.st.DB().Query(`SELECT addr, kind, min(time), max(time), count(*) FROM events WHERE addr<>'' GROUP BY addr, kind`)
 	if err != nil {
 		return nil
 	}
@@ -207,7 +240,7 @@ func (s *Server) aggregates() []addrAgg {
 	for rows.Next() {
 		var a string
 		var x addrAgg
-		rows.Scan(&a, &x.first, &x.last, &x.attempts, &x.nfBans)
+		rows.Scan(&a, &x.kind, &x.first, &x.last, &x.n)
 		if p, err := netip.ParseAddr(a); err == nil {
 			x.addr = p
 			out = append(out, x)
@@ -217,7 +250,7 @@ func (s *Server) aggregates() []addrAgg {
 }
 
 func fill(row *banRow, aggs []addrAgg) {
-	p, err := store.ParsePrefix(row.Network)
+	p, err := detect.ParsePrefix(row.Network)
 	if err != nil {
 		return
 	}
@@ -228,58 +261,48 @@ func fill(row *banRow, aggs []addrAgg) {
 		if row.FirstSeen == 0 || a.first < row.FirstSeen {
 			row.FirstSeen = a.first
 		}
-		if a.last > row.LastSeen {
-			row.LastSeen = a.last
-		}
-		row.Attempts += a.attempts
-		row.NetfilterBans += a.nfBans
+		row.LastSeen = max(row.LastSeen, a.last)
+		row.Events += a.n
+		row.Kinds[a.kind] += a.n
 	}
 }
 
 func (s *Server) listBans(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := s.ctx(r)
-	defer cancel()
 	act, err := s.st.ActiveBans()
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	temp, _ := s.mc.ActiveBans(ctx)
-	tempBy := map[string]int64{}
-	for _, t := range temp {
-		if n, err := rules.Normalize(t.Network); err == nil {
-			tempBy[n] = t.Expires
-		}
-	}
+	allow, _ := s.st.Allowlist()
 	aggs := s.aggregates()
 	var prefixes []netip.Prefix
 	for _, b := range act {
-		if p, err := store.ParsePrefix(b.Network); err == nil {
+		if p, err := detect.ParsePrefix(b.Network); err == nil {
 			prefixes = append(prefixes, p)
 		}
 	}
 	out := []banRow{}
 	for _, b := range act {
-		row := banRow{Ban: b, Kind: "permanent", Country: s.geo.Country(b.Network), AlsoTemporary: tempBy[b.Network]}
-		delete(tempBy, b.Network)
-		if p, err := store.ParsePrefix(b.Network); err == nil {
+		row := banRow{Ban: b, Country: s.geo.Country(b.Network), Kinds: map[string]int{}}
+		if p, err := detect.ParsePrefix(b.Network); err == nil {
 			for _, o := range prefixes {
 				if o.Bits() < p.Bits() && o.Contains(p.Addr()) {
 					row.CoveredBy = o.String()
 				}
 			}
 		}
+		if why, prot := detect.Protected(b.Network, allow); prot {
+			row.Protected = why
+		}
 		fill(&row, aggs)
 		out = append(out, row)
 	}
-	for n, exp := range tempBy {
-		e := exp
-		row := banRow{Ban: store.Ban{Network: n, Source: "netfilter", Reason: "temporary ban by mailcow netfilter", Expires: &e, Active: true},
-			Kind: "temporary", Country: s.geo.Country(n)}
-		fill(&row, aggs)
-		out = append(out, row)
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].LastSeen > out[j].LastSeen })
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].LastSeen != out[j].LastSeen {
+			return out[i].LastSeen > out[j].LastSeen
+		}
+		return out[i].Created > out[j].Created
+	})
 	writeJSON(w, 200, out)
 }
 
@@ -300,17 +323,25 @@ func (s *Server) banDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if evs == nil {
-		evs = []store.StoredEvent{}
+		evs = []detect.Stored{}
 	}
-	var decisions []store.Decision
+	evidence := []detect.Stored{}
+	if b != nil && len(b.EvidenceIDs) > 0 {
+		if ev, err := s.st.EventsByID(b.EvidenceIDs); err == nil && ev != nil {
+			evidence = ev
+		}
+	}
+	decisions := []store.Decision{}
 	all, _ := s.st.Decisions(100000)
 	for _, d := range all {
 		if d.Network == n {
 			decisions = append(decisions, d)
 		}
 	}
-	_, prot := rules.Protected(n, nil)
-	writeJSON(w, 200, map[string]any{"network": n, "ban": b, "events": evs, "decisions": decisions, "country": s.geo.Country(n), "protected": prot})
+	allow, _ := s.st.Allowlist()
+	why, _ := detect.Protected(n, allow)
+	writeJSON(w, 200, map[string]any{"network": n, "ban": b, "evidence": evidence, "events": evs, "decisions": decisions,
+		"country": s.geo.Country(n), "protected": why})
 }
 
 type banReq struct {
@@ -329,16 +360,16 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 // checkBannable normalizes a network and refuses protected ones.
-func (s *Server) checkBannable(ctx context.Context, raw string) (string, error) {
-	n, err := rules.Normalize(raw)
+func (s *Server) checkBannable(raw string) (string, error) {
+	n, err := detect.Normalize(raw)
 	if err != nil {
 		return "", err
 	}
-	allow, err := s.eng.Allowlist(ctx)
+	allow, err := s.st.Allowlist()
 	if err != nil {
-		return "", fmt.Errorf("can't read mailcow's allowlist, so nothing can be banned right now: %w", err)
+		return "", err
 	}
-	if why, prot := rules.Protected(n, allow); prot {
+	if why, prot := detect.Protected(n, allow); prot {
 		return "", fmt.Errorf("%s can't be banned: %s", n, why)
 	}
 	return n, nil
@@ -349,9 +380,7 @@ func (s *Server) addBan(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	ctx, cancel := s.ctx(r)
-	defer cancel()
-	n, err := s.checkBannable(ctx, req.Network)
+	n, err := s.checkBannable(req.Network)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -395,7 +424,7 @@ func (s *Server) editBan(w http.ResponseWriter, r *http.Request) {
 	b, err := s.st.BanByNetwork(n)
 	if err != nil || b == nil || !b.Active {
 		s.eng.Unlock()
-		writeErr(w, 404, n+" is not banned by cowguard")
+		writeErr(w, 404, n+" is not banned")
 		return
 	}
 	if !sameTime(b.Expires, req.Expires) {
@@ -403,19 +432,17 @@ func (s *Server) editBan(w http.ResponseWriter, r *http.Request) {
 	}
 	b.Expires, b.Note = req.Expires, req.Note
 	if req.Widen {
-		p, _ := store.ParsePrefix(n)
+		p, _ := detect.ParsePrefix(n)
 		bits := 24
 		if p.Addr().Is6() {
-			bits = 64
+			bits = 48
 		}
 		if p.Bits() <= bits {
 			s.eng.Unlock()
 			writeErr(w, 400, n+" is already /"+strconv.Itoa(p.Bits()))
 			return
 		}
-		ctx, cancel := s.ctx(r)
-		defer cancel()
-		wide, err := s.checkBannable(ctx, netip.PrefixFrom(p.Addr(), bits).Masked().String())
+		wide, err := s.checkBannable(netip.PrefixFrom(p.Addr(), bits).Masked().String())
 		if err != nil {
 			s.eng.Unlock()
 			writeErr(w, 400, err.Error())
@@ -435,9 +462,6 @@ func (s *Server) editBan(w http.ResponseWriter, r *http.Request) {
 		nb := *b
 		nb.ID, nb.Network, nb.Created, nb.Unbanned = 0, wide, now(), nil
 		nb.Reason = b.Reason + " (widened from " + n + ")"
-		if nb.Source == "mailcow" {
-			nb.Source = "manual" // the /24 is cowguard's now; it is not an entry made in mailcow
-		}
 		b = &nb
 	}
 	err = s.st.PutBan(b)
@@ -455,66 +479,73 @@ func (s *Server) unban(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	ctx, cancel := s.ctx(r)
-	defer cancel()
-	done := false
 	s.eng.Lock()
-	if b, _ := s.st.BanByNetwork(n); b != nil && b.Active {
-		if err := s.st.Unban(n, now()); err != nil {
-			s.eng.Unlock()
-			writeErr(w, 500, err.Error())
-			return
-		}
-		s.st.ResetStrikes(n) // the owner lifted it: a later ban starts at the first step again
-		done = true
-	}
-	s.eng.Unlock()
-	temp, err := s.mc.ActiveBans(ctx)
-	if err != nil && !done {
-		writeErr(w, 502, "mailcow's Redis is not reachable: "+err.Error())
-		return
-	}
-	for _, t := range temp {
-		if tn, _ := rules.Normalize(t.Network); tn == n {
-			if err := s.mc.QueueUnban(ctx, t.Network); err != nil {
-				writeErr(w, 502, err.Error())
-				return
-			}
-			done = true
-		}
-	}
-	if !done {
+	b, _ := s.st.BanByNetwork(n)
+	if b == nil || !b.Active {
+		s.eng.Unlock()
 		writeErr(w, 404, n+" is not banned")
 		return
 	}
+	if err := s.st.Unban(n, now()); err != nil {
+		s.eng.Unlock()
+		writeErr(w, 500, err.Error())
+		return
+	}
+	s.st.ResetStrikes(n) // the owner lifted it: a later ban starts at the first step again
+	s.eng.Unlock()
 	writeJSON(w, 200, map[string]any{"ok": true, "warning": s.reconcile(r)})
 }
 
+type protectedRow struct {
+	Network string `json:"network"`
+	Why     string `json:"why"`
+}
+
 func (s *Server) listAllow(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := s.ctx(r)
-	defer cancel()
 	entries, err := s.st.AllowEntries()
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	ours := map[string]bool{}
 	list := []store.AllowEntry{}
 	for _, e := range entries {
 		if e.On {
 			list = append(list, e)
-			ours[e.Network] = true
 		}
 	}
-	mc := []string{}
-	if m, err := s.mc.Allowlist(ctx); err == nil {
-		for _, x := range m {
-			if !ours[x] {
-				mc = append(mc, x)
+	prot := []protectedRow{}
+	if s.eng.Home != nil {
+		for _, h := range s.eng.Home.Status() {
+			for _, a := range h.Addrs {
+				prot = append(prot, protectedRow{homeNet(a), "home connection (" + h.Name + ")"})
+			}
+			if h.PreviousUntil > now() {
+				for _, a := range h.Previous {
+					prot = append(prot, protectedRow{homeNet(a), "previous home address (" + h.Name + "), until " +
+						time.Unix(h.PreviousUntil, 0).Format("2006-01-02 15:04")})
+				}
 			}
 		}
 	}
-	writeJSON(w, 200, map[string]any{"cowguard": list, "mailcow": mc})
+	for _, p := range detect.Protect() {
+		prot = append(prot, protectedRow{p.String(), "the PROTECT setting"})
+	}
+	for _, p := range detect.NeverRanges() {
+		prot = append(prot, protectedRow{p.String(), "private or reserved range"})
+	}
+	writeJSON(w, 200, map[string]any{"list": list, "protected": prot})
+}
+
+// homeNet is how a home address is protected: v4 alone, v6 as its /64.
+func homeNet(a string) string {
+	ip, err := netip.ParseAddr(a)
+	if err != nil {
+		return a
+	}
+	if ip.Is6() {
+		return netip.PrefixFrom(ip, 64).Masked().String()
+	}
+	return netip.PrefixFrom(ip, 32).String()
 }
 
 func (s *Server) addAllow(w http.ResponseWriter, r *http.Request) {
@@ -522,17 +553,21 @@ func (s *Server) addAllow(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	n, err := rules.Normalize(req.Network)
+	n, err := detect.Normalize(req.Network)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	p, _ := store.ParsePrefix(n)
+	if len(req.Note) > 200 {
+		writeErr(w, 400, "the note is too long")
+		return
+	}
+	p, _ := detect.ParsePrefix(n)
 	s.eng.Lock()
-	var lifted []string
+	lifted := []string{}
 	act, _ := s.st.ActiveBans()
 	for _, b := range act {
-		if bp, err := store.ParsePrefix(b.Network); err == nil && bp.Overlaps(p) {
+		if bp, err := detect.ParsePrefix(b.Network); err == nil && bp.Overlaps(p) {
 			s.st.Unban(b.Network, now())
 			s.st.ResetStrikes(b.Network)
 			lifted = append(lifted, b.Network)
@@ -540,7 +575,6 @@ func (s *Server) addAllow(w http.ResponseWriter, r *http.Request) {
 	}
 	err = s.st.SetAllow(n, req.Note, true)
 	s.eng.Unlock()
-	s.rebuildBlocklists() // an allowlisted network is never blocked
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -549,15 +583,14 @@ func (s *Server) addAllow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) delAllow(w http.ResponseWriter, r *http.Request) {
-	n, err := rules.Normalize(r.URL.Query().Get("network"))
+	n, err := detect.Normalize(r.URL.Query().Get("network"))
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
 	s.eng.Lock()
-	err = s.st.SetAllow(n, "", false)
+	err = s.st.DeleteAllow(n)
 	s.eng.Unlock()
-	s.rebuildBlocklists()
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -574,32 +607,65 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, st)
 }
 
+// cleanList trims a pattern list (a path start, *suffix or a word anywhere) and refuses entries with spaces.
+func cleanList(name string, in []string) ([]string, error) {
+	out := []string{}
+	for _, p := range in {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if len(p) > 200 || strings.ContainsAny(p, " \t") {
+			return nil, fmt.Errorf("%s: %q is not a valid pattern (one per line, no spaces)", name, p)
+		}
+		out = append(out, p)
+	}
+	if len(out) > 500 {
+		return nil, fmt.Errorf("%s: at most 500 entries", name)
+	}
+	return out, nil
+}
+
+func checkSettings(st *store.Settings) error {
+	for _, t := range []struct {
+		name string
+		th   detect.Threshold
+	}{{"scan ports", st.ScanPorts}, {"scan events", st.ScanEvents}, {"ssh", st.SSH}, {"probes", st.Probe}, {"web errors", st.Web}, {"logins", st.Login}} {
+		switch {
+		case t.th.Count < 0 || t.th.Count > 100000:
+			return fmt.Errorf("%s: the count must be between 0 and 100000 (0 turns the rule off)", t.name)
+		case t.th.Count == 1:
+			return fmt.Errorf("%s: a count of 1 would ban after a single mistake; use at least 2", t.name)
+		case t.th.Count > 0 && (t.th.Minutes < 1 || t.th.Minutes > 7*1440):
+			return fmt.Errorf("%s: the window must be between 1 minute and 7 days", t.name)
+		}
+	}
+	if st.RangeIPs < 0 || st.RangeIPs == 1 || st.RangeIPs > 256 {
+		return fmt.Errorf("range: the number of banned addresses must be 0 (off) or between 2 and 256")
+	}
+	if st.RangeIPs > 0 && (st.RangeDays < 1 || st.RangeDays > 365) {
+		return fmt.Errorf("range: the window must be between 1 and 365 days")
+	}
+	if st.Escalate && (st.FirstDays < 1 || st.SecondDays < st.FirstDays || st.SecondDays > 3650) {
+		return fmt.Errorf("ban lengths: the first must be at least 1 day, the second at least as long as the first, and at most 3650 days")
+	}
+	var err error
+	if st.ProbePaths, err = cleanList("probe paths", st.ProbePaths); err != nil {
+		return err
+	}
+	st.WebIgnore, err = cleanList("ignored paths", st.WebIgnore)
+	return err
+}
+
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	old, _ := s.st.Settings()
 	st := old // fields the page leaves out keep their value
+	st.ProbePaths, st.WebIgnore = slices.Clone(old.ProbePaths), slices.Clone(old.WebIgnore)
 	if !decode(w, r, &st) {
 		return
 	}
-	for name, v := range map[string]int{"R1 bans": st.R1Bans, "R2 addresses": st.R2IPs, "R2 days": st.R2Days, "R3 attempts": st.R3Attempts, "R3 minutes": st.R3Minutes} {
-		if v < 0 || v > 100000 {
-			writeErr(w, 400, name+" must be between 0 and 100000 (0 turns the rule off)")
-			return
-		}
-	}
-	if st.R1Bans == 1 || st.R2IPs == 1 || (st.R3Attempts > 0 && st.R3Attempts < 3) {
-		writeErr(w, 400, "that threshold would ban after a single mistake; use at least 2 bans, 2 addresses and 3 attempts")
-		return
-	}
-	if (st.R2IPs > 0 && st.R2Days == 0) || (st.R3Attempts > 0 && st.R3Minutes == 0) {
-		writeErr(w, 400, "a rule that is on needs a time window above 0")
-		return
-	}
-	if st.RemindDays < 1 || st.RemindDays > 365 {
-		writeErr(w, 400, "the update reminder must be between 1 and 365 days")
-		return
-	}
-	if st.Escalate && (st.FirstDays < 1 || st.SecondDays < st.FirstDays || st.SecondDays > 3650) {
-		writeErr(w, 400, "ban lengths: the first must be at least 1 day, the second at least as long as the first, and at most 3650 days")
+	if err := checkSettings(&st); err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
 	if err := s.st.SaveSettings(st); err != nil {
@@ -630,26 +696,28 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
 	if limit <= 0 || limit > 2000 {
 		limit = 200
 	}
-	evs, err := s.st.Events(store.EventQuery{Limit: limit})
+	kind := q.Get("kind")
+	if kind != "" && !slices.Contains(event.Kinds, event.Kind(kind)) {
+		writeErr(w, 400, "unknown kind")
+		return
+	}
+	evs, err := s.st.Events(store.EventQuery{Limit: limit, Kind: event.Kind(kind)})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	type evRow struct {
-		store.StoredEvent
+		detect.Stored
 		Country string `json:"country"`
 	}
 	out := make([]evRow, 0, len(evs))
 	for _, e := range evs {
-		c := ""
-		if e.Kind != nflog.Other {
-			c = s.geo.Country(e.IP)
-		}
-		out = append(out, evRow{e, c})
+		out = append(out, evRow{e, s.geo.Country(e.IP)})
 	}
 	ds, _ := s.st.Decisions(limit)
 	if ds == nil {
@@ -659,34 +727,23 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) pending(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.eng.Pending())
+	writeJSON(w, 200, map[string]any{"wouldBan": s.eng.Pending(), "protected": s.eng.ProtectedHits()})
 }
 
-// network reads a network the page names. One cowguard would not accept for a new
-// ban (wider than /16 or /48) is still accepted when it is on the ban list, as
-// entries imported from mailcow can be, so it can be shown and unbanned.
+// network reads a network the page names. One bouncer would not accept for a new
+// ban (wider than /16 or /48) is still accepted when it is on the ban list, so it
+// can be shown and unbanned.
 func (s *Server) network(raw string) (string, error) {
-	n, err := rules.Normalize(raw)
+	n, err := detect.Normalize(raw)
 	if err == nil {
 		return n, nil
 	}
-	if p, perr := store.ParsePrefix(strings.TrimSpace(raw)); perr == nil {
+	if p, perr := detect.ParsePrefix(strings.TrimSpace(raw)); perr == nil {
 		if b, _ := s.st.BanByNetwork(p.String()); b != nil {
 			return p.String(), nil
 		}
 	}
 	return "", err
-}
-
-// mailcowStatus is the latest mailcow version check, or nil before the first one.
-func (s *Server) mailcowStatus() any {
-	if s.x.Watcher == nil {
-		return nil
-	}
-	if st := s.x.Watcher.Status(); st.Checked > 0 {
-		return st
-	}
-	return nil
 }
 
 func sameTime(a, b *int64) bool {

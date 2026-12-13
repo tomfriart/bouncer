@@ -1,5 +1,5 @@
 "use strict";
-// cowguard page: plain JS, no dependencies. Every value from the server goes
+// bouncer page: plain JS, no dependencies. Every value from the server goes
 // through esc() before it reaches innerHTML.
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -7,11 +7,13 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmtN = (n) => (n ?? 0).toLocaleString("en-GB");
 
-// fixed rule → colour slot order (never cycled; unknown rules share the last slot)
-const RULE_ORDER = [3, 4, 5, 1, 2, 9, 10, 6];
-const slot = (rule) => { const i = RULE_ORDER.indexOf(Number(rule)); return "s" + (i < 0 ? 8 : i + 1); };
-let ruleNames = {};
-const ruleName = (r) => ruleNames[r] || "rule " + r;
+// fixed kind → colour slot order (never cycled)
+const KIND_ORDER = ["scan", "ssh", "probe", "web", "login"];
+const KIND_NAMES = { scan: "port scan", ssh: "SSH login", probe: "probe", web: "web error", login: "Pangolin login" };
+const slot = (k) => { const i = KIND_ORDER.indexOf(k); return "s" + (i < 0 ? 8 : i + 1); };
+const kindName = (k) => KIND_NAMES[k] || k;
+const RULE_NAMES = { scan: "port scan", ssh: "SSH", probe: "probe", web: "web errors", login: "Pangolin login", range: "bad range" };
+const ruleName = (r) => RULE_NAMES[r] || r;
 
 const state = { bans: [], summary: null, tab: "bans" };
 
@@ -78,8 +80,7 @@ function showTab(name) {
   if (name === "stats") loadStats();
   if (name === "activity") loadActivity();
   if (name === "allow") loadAllow();
-  if (name === "settings") loadSettings();
-  if (name === "settings") loadNotify();
+  if (name === "settings") { loadSettings(); loadNotify(); }
   if (name === "blocklists") loadBlocklists();
   if (name === "bans") loadBans();
 }
@@ -90,48 +91,61 @@ $$("[data-goto]").forEach((b) => b.addEventListener("click", () => {
 }));
 
 // ---- summary
+const IDLE = 30 * 60;
+function renderHealth(s) {
+  const now = s.now || Date.now() / 1000;
+  const home = (s.home || []).map((h) => {
+    const addr = h.addrs?.length ? h.addrs.join(", ") : "unknown";
+    const when = h.error ? `<span class="bad">lookup failing: ${esc(h.error)}</span>` : `updated ${esc(ago(h.lastOK))}`;
+    return `Home: <b>${esc(addr)}</b> (${when})`;
+  });
+  $("#homeLine").innerHTML = home.join(" · ") || "No home name set; only PROTECT and the allowlist are protected.";
+  $("#sources").innerHTML = (s.sources || []).map((x) => {
+    const st = x.error ? "red" : x.lastActivity && now - x.lastActivity < IDLE ? "green" : "grey";
+    const why = x.error ? x.error : x.lastActivity ? "last line " + ago(x.lastActivity) : "no lines yet";
+    return `<span class="src" title="${esc(why)}"><i class="dot ${st}"></i>${esc(x.name)}</span>`;
+  }).join("") + (s.nflogDropped ? `<span class="muted small" title="The firewall log came faster than bouncer could read it">${fmtN(s.nflogDropped)} log messages lost</span>` : "");
+}
+
 async function loadSummary() {
   try {
     const s = await api("GET", "/api/summary");
     state.summary = s;
-    ruleNames = s.ruleNames || {};
-    if (s.mailHost) $("#sub").textContent = `Keeps repeat attackers of ${s.mailHost} banned in mailcow`;
-    $("#version").textContent = `cowguard ${s.version}.`;
-    $("#cPerm").textContent = fmtN(s.permanent);
-    $("#cTemp").textContent = s.temporary < 0 ? "?" : fmtN(s.temporary);
-    $("#cAtt").textContent = fmtN(s.attempts24h);
+    $("#version").textContent = `bouncer ${s.version}.`;
+    $("#cBans").textContent = fmtN(s.banned);
     $("#cNew").textContent = fmtN(s.newBans24h);
+    $("#cEvents").textContent = fmtN(Object.values(s.events24h || {}).reduce((a, b) => a + b, 0));
+    $("#cDropped").textContent = fmtN(s.dropped?.ban);
     const last = s.lastCheck
       ? ` Last check ${esc(fmtTime(s.lastCheck))}` + (s.dryRun ? "." : s.lastNewBans ? `: added ${fmtN(s.lastNewBans)} ${s.lastNewBans === 1 ? "ban" : "bans"}.` : ": nothing new to ban.")
       : " First check is running.";
-    $("#status").innerHTML = s.redisOK
-      ? (s.dryRun ? "Rules are in dry run." : "Rules are enforcing.") + last
-      : '<span class="bad">Can\'t reach mailcow\'s Redis.</span> Bans already in mailcow stay in place.';
+    $("#status").innerHTML = (s.dryRun ? "Rules are in dry run." : "Rules are enforcing.") + last;
     if (state.lastSeenCheck && s.lastCheck !== state.lastSeenCheck && s.lastNewBans && !s.dryRun) {
-      toast(`The rules added ${fmtN(s.lastNewBans)} ${s.lastNewBans === 1 ? "ban" : "bans"} to mailcow.`);
+      toast(`The rules added ${fmtN(s.lastNewBans)} ${s.lastNewBans === 1 ? "ban" : "bans"}.`);
       if (state.tab === "bans") loadBans();
     }
     state.lastSeenCheck = s.lastCheck;
-    renderMailcow(s.mailcow);
+    renderHealth(s);
+    const fw = s.firewall || {};
+    $("#fwBanner").hidden = !fw.error;
+    $("#fwText").textContent = fw.error ? `${fw.error} (since ${fmtTime(fw.errorAt)}). The previous table stays in place.` : "";
     $("#dry").hidden = !s.dryRun;
     $("#dryText").textContent = s.pending
       ? `The rules found ${fmtN(s.pending)} addresses or ranges they would ban. Look through them, then start enforcing.`
       : "The rules have not found anything to ban yet.";
   } catch (e) {
-    $("#status").innerHTML = '<span class="bad">cowguard is not answering:</span> ' + esc(e.message);
+    $("#status").innerHTML = '<span class="bad">bouncer is not answering:</span> ' + esc(e.message);
   }
 }
 $("#enforce").addEventListener("click", async () => {
   const n = state.summary ? state.summary.pending : 0;
-  if (!confirm(`Start enforcing? ${n} addresses or ranges will be added to mailcow's denylist now. You can unban any of them afterwards.`)) return;
+  if (!confirm(`Start enforcing? ${n} addresses or ranges will be blocked now. You can unban any of them afterwards.`)) return;
   const btn = $("#enforce");
   btn.disabled = true;
   btn.textContent = "Adding bans…";
   try {
-    const st = await api("GET", "/api/settings");
-    st.dryRun = false;
-    const r = await api("PUT", "/api/settings", st);
-    toast(`Enforcing. Added ${fmtN(r.banned)} ${r.banned === 1 ? "ban" : "bans"} to mailcow; its netfilter blocks them within a minute.`);
+    const r = await api("PUT", "/api/settings", { dryRun: false });
+    toast(`Enforcing. Added ${fmtN(r.banned)} ${r.banned === 1 ? "ban" : "bans"}.`);
     await loadSummary();
     showTab("bans");
   } catch (e) { toast(e.message, true); }
@@ -149,15 +163,15 @@ async function loadBans() {
 }
 
 function sourceLabel(b) {
-  if (b.kind === "temporary") return '<span class="tag">temporary</span>';
-  const s = { rule: "rule " + esc(b.rule), manual: "by hand", mailcow: "mailcow denylist" }[b.source] || esc(b.source);
-  return `<span class="tag perm">${s}</span>`;
+  const s = b.source === "rule" ? ruleName(b.rule) : b.source === "manual" ? "by hand" : b.source;
+  return `<span class="tag perm">${esc(s)}</span>`;
 }
+const kindsText = (k) => Object.entries(k || {}).sort((a, b) => b[1] - a[1]).map(([x, n]) => `${fmtN(n)} ${kindName(x)}`).join(", ");
 
 function renderBans() {
-  const kind = $("#fKind").value, src = $("#fSource").value, q = $("#fText").value.trim().toLowerCase();
+  const src = $("#fSource").value, rule = $("#fRule").value, q = $("#fText").value.trim().toLowerCase();
   const rows = state.bans.filter((b) =>
-    (!kind || b.kind === kind) && (!src || b.source === src) &&
+    (!src || b.source === src) && (!rule || b.rule === rule) &&
     (!q || [b.network, b.country, b.reason, b.note].join(" ").toLowerCase().includes(q)));
   $("#banCount").textContent = `${fmtN(rows.length)} of ${fmtN(state.bans.length)}`;
   const tb = $("#banTable tbody");
@@ -166,23 +180,22 @@ function renderBans() {
     return;
   }
   tb.innerHTML = rows.map((b) => {
-    const ends = b.kind === "temporary" || b.expires ? (b.expires ? fmtTime(b.expires) : "–") : "never";
+    const ends = b.expires ? fmtTime(b.expires) : "never";
     const step = b.strikes ? `<div class="muted">${esc(nth(b.strikes))} ban</div>` : "";
     const cov = b.coveredBy ? `<div class="muted">inside ${esc(b.coveredBy)}</div>` : "";
-    const tmp = b.alsoTemporary ? `<div class="muted">netfilter ban too, until ${esc(fmtTime(b.alsoTemporary))}</div>` : "";
-    const edit = b.kind === "permanent" ? `<button class="small" data-act="edit">Change</button>` : `<button class="small" data-act="keep">Ban for good</button>`;
+    const prot = b.protected ? `<div class="bad">not applied: ${esc(b.protected)}</div>` : "";
     return `<tr data-net="${esc(b.network)}" class="${b.coveredBy ? "covered" : ""}">
       <td>${stamp(b.country)}<span class="net">${esc(b.network)}</span>${sourceLabel(b)}</td>
-      <td>${esc(b.reason)}${cov}${tmp}</td>
-      <td class="num">${fmtN(b.attempts)}</td>
-      <td class="num">${fmtN(b.netfilterBans)}</td>
+      <td>${esc(b.reason)}${cov}${prot}</td>
+      <td class="num">${fmtN(b.events)}</td>
+      <td class="small">${esc(kindsText(b.kinds))}</td>
       <td title="${esc(fmtTime(b.lastSeen, true))}">${esc(ago(b.lastSeen))}</td>
       <td>${esc(ends)}${step}</td>
       <td>${esc(b.note)}</td>
-      <td class="actions">${edit}<button class="small danger" data-act="unban">Unban</button></td></tr>`;
+      <td class="actions"><button class="small" data-act="edit">Change</button><button class="small danger" data-act="unban">Unban</button></td></tr>`;
   }).join("");
 }
-["#fKind", "#fSource", "#fText"].forEach((s) => $(s).addEventListener("input", renderBans));
+["#fSource", "#fRule", "#fText"].forEach((s) => $(s).addEventListener("input", renderBans));
 
 $("#banTable tbody").addEventListener("click", (ev) => {
   const tr = ev.target.closest("tr[data-net]");
@@ -190,9 +203,8 @@ $("#banTable tbody").addEventListener("click", (ev) => {
   const net = tr.dataset.net;
   const b = state.bans.find((x) => x.network === net);
   const act = ev.target.closest("button")?.dataset.act;
-  if (act === "unban") unban(net, b);
+  if (act === "unban") unban(net);
   else if (act === "edit") openEdit(b);
-  else if (act === "keep") addBan(net, null, "kept from a temporary netfilter ban");
   else openDetail(net);
 });
 
@@ -211,10 +223,8 @@ $("#addBan").addEventListener("submit", async (ev) => {
   if (await addBan(f.network.value.trim(), dateToTs(f.until.value), f.note.value.trim())) f.reset();
 });
 
-async function unban(net, b) {
-  const what = b && b.kind === "temporary" ? "lift netfilter's temporary ban on" : "unban";
-  const extra = b && b.kind === "permanent" ? " cowguard bans it again only if it attacks again." : "";
-  if (!confirm(`${what[0].toUpperCase() + what.slice(1)} ${net}?${extra}`)) return;
+async function unban(net) {
+  if (!confirm(`Unban ${net}? bouncer bans it again only if it attacks again.`)) return;
   try {
     await api("DELETE", "/api/bans?network=" + encodeURIComponent(net));
     toast(`Unbanned ${net}.`);
@@ -233,7 +243,7 @@ function openEdit(b) {
   f.widen.checked = false;
   const v6 = b.network.includes(":");
   const bits = Number(b.network.split("/")[1]);
-  const wideBits = v6 ? 64 : 24;
+  const wideBits = v6 ? 48 : 24;
   f.widen.disabled = bits <= wideBits;
   $("#eWiden").textContent = bits <= wideBits ? `Already a /${bits}` : `Widen to the whole /${wideBits}`;
   $("#editDlg").showModal();
@@ -249,23 +259,29 @@ $("#editDlg").addEventListener("close", async () => {
   } catch (e) { toast(e.message, true); }
 });
 
-// pending (dry run) decisions
+// would-ban lists: dry run, and protected hits
 async function loadPending() {
-  const box = $("#pending");
-  if (!state.summary || !state.summary.dryRun) { box.hidden = true; return; }
   try {
-    const rows = await api("GET", "/api/pending");
-    box.hidden = !rows.length;
-    $("#pendingTable tbody").innerHTML = rows.map((d) =>
-      `<tr data-net="${esc(d.network)}"><td class="net">${esc(d.network)}</td><td>${esc(d.rule)}</td><td>${esc(d.reason)}</td><td>${esc(fmtTime(d.time))}</td></tr>`).join("");
+    const p = await api("GET", "/api/pending");
+    const dry = state.summary && state.summary.dryRun;
+    $("#pending").hidden = !dry || !p.wouldBan.length;
+    $("#pendingTable tbody").innerHTML = p.wouldBan.map((d) =>
+      `<tr data-net="${esc(d.network)}"><td class="net">${esc(d.network)}</td><td>${esc(ruleName(d.rule))}</td><td>${esc(d.reason)}</td><td>${esc(fmtTime(d.time))}</td></tr>`).join("");
+    $("#protHits").hidden = !p.protected.length;
+    $("#protTable tbody").innerHTML = p.protected.map((d) =>
+      `<tr data-net="${esc(d.network)}"><td class="net">${esc(d.network)}</td><td>${esc(ruleName(d.rule))}</td><td>${esc(d.reason)}</td><td>would ban, protected: ${esc(d.protected)}</td></tr>`).join("");
   } catch (e) { toast(e.message, true); }
 }
-$("#pendingTable tbody").addEventListener("click", (ev) => {
+["#pendingTable", "#protTable"].forEach((t) => $(t + " tbody").addEventListener("click", (ev) => {
   const tr = ev.target.closest("tr[data-net]");
   if (tr) openDetail(tr.dataset.net);
-});
+}));
 
 // ---- details drawer
+const evLine = (e, mark) => `<li class="${mark ? "evidence" : ""}"><time>${esc(fmtTime(e.time, true))}</time>` +
+  `<span class="tag ${slot(e.kind)}">${esc(kindName(e.kind))}</span> <code>${esc(e.detail)}</code> <span class="muted">${esc(e.source)}</span>` +
+  (e.raw ? `<div class="raw">${esc(e.raw)}</div>` : "") + `</li>`;
+
 async function openDetail(net) {
   const dr = $("#drawer");
   $("#dTitle").textContent = net;
@@ -276,40 +292,36 @@ async function openDetail(net) {
     const d = await api("GET", "/api/bans/detail?network=" + encodeURIComponent(net));
     const row = state.bans.find((b) => b.network === d.network);
     const b = d.ban && d.ban.active ? d.ban : null;
-    const evidence = new Set([...(b?.evidence || []), ...(d.decisions || []).flatMap((x) => x.evidence || [])]);
-    const atts = d.events.filter((e) => e.kind === "attempt");
-    const users = [...new Set(atts.map((e) => e.user).filter(Boolean))];
-    const rulesSeen = [...new Set(atts.map((e) => e.rule))].map(ruleName);
+    const evIDs = new Set(d.evidence.map((e) => e.id));
+    const evs = d.events;
+    const kinds = {};
+    evs.forEach((e) => (kinds[e.kind] = (kinds[e.kind] || 0) + 1));
     let html = `<dl>
       <dt>Country</dt><dd>${stamp(d.country)}</dd>
-      <dt>Status</dt><dd>${b ? (b.expires ? "banned until " + esc(fmtTime(b.expires, true)) : "banned for good") + (b.strikes ? ` (${nth(b.strikes)} ban)` : "") : row?.kind === "temporary" ? "temporary netfilter ban until " + esc(fmtTime(row.expires)) : d.protected ? "protected, never banned" : "not banned"}</dd>
-      ${b ? `<dt>Why</dt><dd>${esc(b.reason)}</dd><dt>Banned by</dt><dd>${esc({ rule: "rule " + b.rule, manual: "you, by hand", mailcow: "mailcow's denylist" }[b.source] || b.source)} on ${esc(fmtTime(b.created, true))}</dd>` : ""}
+      <dt>Status</dt><dd>${b ? (b.expires ? "banned until " + esc(fmtTime(b.expires, true)) : "banned for good") + (b.strikes ? ` (${nth(b.strikes)} ban)` : "") : "not banned"}${d.protected ? ` <span class="bad">protected: ${esc(d.protected)}</span>` : ""}</dd>
+      ${b ? `<dt>Why</dt><dd>${esc(b.reason)}</dd><dt>Banned by</dt><dd>${esc(b.source === "rule" ? "the " + ruleName(b.rule) + " rule" : "you, by hand")} on ${esc(fmtTime(b.created, true))}</dd>` : ""}
       ${b && b.note ? `<dt>Note</dt><dd>${esc(b.note)}</dd>` : ""}
       ${d.ban && !d.ban.active && d.ban.unbanned ? `<dt>Unbanned</dt><dd>${esc(fmtTime(d.ban.unbanned, true))}</dd>` : ""}
-      <dt>Seen</dt><dd>${atts.length ? esc(fmtTime(atts[atts.length - 1].time, true)) + " to " + esc(fmtTime(atts[0].time, true)) : "no attempts stored"}</dd>
-      <dt>Attempts</dt><dd>${fmtN(atts.length)}${rulesSeen.length ? " (" + esc(rulesSeen.join(", ")) + ")" : ""}</dd>
-      <dt>Netfilter bans</dt><dd>${fmtN(d.events.filter((e) => e.kind === "ban").length)}</dd>
-      ${users.length ? `<dt>Usernames tried</dt><dd>${users.slice(0, 30).map((u) => `<code>${esc(u)}</code>`).join(", ")}${users.length > 30 ? " and " + (users.length - 30) + " more" : ""}</dd>` : ""}
+      <dt>Seen</dt><dd>${evs.length ? esc(fmtTime(evs[evs.length - 1].time, true)) + " to " + esc(fmtTime(evs[0].time, true)) : "nothing stored"}</dd>
+      <dt>Events</dt><dd>${fmtN(evs.length)}${evs.length ? " (" + esc(kindsText(kinds)) + ")" : ""}</dd>
     </dl>`;
     html += `<div class="acts">`;
     if (b) html += `<button data-act="edit">Change</button><button class="danger" data-act="unban">Unban</button>`;
-    else if (row?.kind === "temporary") html += `<button data-act="keep">Ban for good</button><button class="danger" data-act="unban">Lift temporary ban</button>`;
-    else if (!d.protected) html += `<button data-act="keep">Ban for good</button>`;
+    else if (!d.protected) html += `<button data-act="keep">Ban</button>`;
     html += `</div>`;
+    if (d.evidence.length) html += `<h3>Evidence for the ban</h3><ul class="evs">` + d.evidence.map((e) => evLine(e, true)).join("") + `</ul>`;
     if (d.decisions?.length) {
       html += `<h3>Rule decisions</h3><ul class="evs">` + d.decisions.map((x) =>
-        `<li><time>${esc(fmtTime(x.time))}</time>${esc(x.rule)}: ${esc(x.reason)}${x.applied ? "" : ' <span class="muted">(dry run)</span>'}</li>`).join("") + `</ul>`;
+        `<li><time>${esc(fmtTime(x.time))}</time>${esc(ruleName(x.rule))}: ${esc(x.reason)}${x.protected ? ` <span class="muted">(protected: ${esc(x.protected)})</span>` : x.applied ? "" : ' <span class="muted">(dry run)</span>'}</li>`).join("") + `</ul>`;
     }
-    html += `<h3>Log lines (${d.events.length >= 1000 ? "newest 1,000" : fmtN(d.events.length)})</h3>`;
-    html += evidence.size ? `<p class="muted">Lines marked in red are the evidence the ban is based on.</p>` : "";
-    html += `<ul class="evs">` + (d.events.map((e) => `<li class="${evidence.has(e.id) ? "evidence" : ""}"><time>${esc(fmtTime(e.time, true))}</time>` +
-      (e.kind === "attempt" ? `<span class="tag">${esc(ruleName(e.rule))}</span> <span class="raw">${esc(e.raw)}</span>` : `<span class="raw">${esc(e.message)}</span>`) + `</li>`).join("") || '<li class="muted">No log lines stored for this network.</li>') + `</ul>`;
+    html += `<h3>All events (${evs.length >= 1000 ? "newest 1,000" : fmtN(evs.length)})</h3>`;
+    html += `<ul class="evs">` + (evs.map((e) => evLine(e, evIDs.has(e.id))).join("") || '<li class="muted">No events stored for this network.</li>') + `</ul>`;
     $("#dBody").innerHTML = html;
     $("#dBody .acts").addEventListener("click", (ev) => {
       const act = ev.target.closest("button")?.dataset.act;
       if (act === "edit") openEdit(row || { network: d.network, expires: b.expires, note: b.note });
-      if (act === "unban") unban(d.network, row);
-      if (act === "keep") addBan(d.network, null, row?.kind === "temporary" ? "kept from a temporary netfilter ban" : "").then((ok) => ok && openDetail(d.network));
+      if (act === "unban") unban(d.network);
+      if (act === "keep") addBan(d.network, null, "").then((ok) => ok && openDetail(d.network));
     });
   } catch (e) { $("#dBody").innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
 }
@@ -383,12 +395,10 @@ function barChart(el, days, series, { stacked = true } = {}) {
   el.onmouseleave = hideTip;
 }
 function fmtDay(d) { return `${Number(d.slice(8))} ${MONTHS[Number(d.slice(5, 7)) - 1]} ${d.slice(0, 4)}`; }
-
 function table(days, series) {
   return `<table><thead><tr><th>Day</th>${series.map((s) => `<th class="num">${esc(s.key)}</th>`).join("")}</tr></thead><tbody>` +
     days.map((d, i) => series.some((s) => s.values[i]) ? `<tr><td>${esc(fmtDay(d))}</td>${series.map((s) => `<td class="num">${fmtN(s.values[i])}</td>`).join("")}</tr>` : "").reverse().join("") + `</tbody></table>`;
 }
-
 function hbars(el, items, label, cls = () => "s1") {
   if (!items?.length) { el.innerHTML = '<li class="muted">Nothing in this period.</li>'; return; }
   const max = Math.max(...items.map((x) => x.count));
@@ -399,26 +409,23 @@ async function loadStats() {
   try {
     const s = await api("GET", "/api/stats?days=" + $("#days").value);
     const days = s.perDay.map((d) => d.day);
-    const rulesPresent = RULE_ORDER.filter((r) => s.perDay.some((d) => d.byRule[r]));
-    const other = [...new Set(s.perDay.flatMap((d) => Object.keys(d.byRule).map(Number)))].filter((r) => !RULE_ORDER.includes(r));
-    const series = rulesPresent.map((r) => ({ key: ruleName(r), cls: slot(r), values: s.perDay.map((d) => d.byRule[r] || 0) }));
-    if (other.length) series.push({ key: "other rules", cls: "s8", values: s.perDay.map((d) => other.reduce((a, r) => a + (d.byRule[r] || 0), 0)) });
+    const present = KIND_ORDER.filter((k) => s.perDay.some((d) => d.byKind[k]));
+    const series = present.map((k) => ({ key: kindName(k), cls: slot(k), values: s.perDay.map((d) => d.byKind[k] || 0) }));
     $("#legend").innerHTML = series.map((x) => `<span><i class="sw ${x.cls}"></i>${esc(x.key)}</span>`).join("");
     barChart($("#attChart"), days, series);
     $("#attTable").innerHTML = table(days, series);
-    const banSeries = [
-      { key: "temporary bans by netfilter", cls: "s1", values: s.perDay.map((d) => d.bans) },
-      { key: "permanent bans by cowguard", cls: "s2", values: s.perDay.map((d) => d.perm) },
-    ];
+    const banSeries = [{ key: "new bans", cls: "s1", values: s.perDay.map((d) => d.bans) }];
     barChart($("#banChart"), days, banSeries, { stacked: false });
     $("#banDayTable").innerHTML = table(days, banSeries);
     const total = series.reduce((a, x) => a + x.values.reduce((p, q) => p + q, 0), 0);
-    $("#statsNote").textContent = `${fmtN(total)} failed attempts from ${fmtN(s.uniqueIPs)} addresses`;
+    $("#statsNote").textContent = `${fmtN(total)} attempts from ${fmtN(s.uniqueIPs)} addresses`;
     hbars($("#topIPs"), s.topIPs, (x) => stamp(x.country) + esc(x.key));
     hbars($("#topNets"), s.topNets, (x) => stamp(x.country) + esc(x.key));
-    hbars($("#topUsers"), s.topUsers, (x) => `<code>${esc(x.key)}</code>`);
+    hbars($("#topPorts"), s.ports, (x) => `<code>${esc(x.key)}</code>`);
+    hbars($("#topPaths"), s.paths, (x) => `<code>${esc(x.key)}</code>`);
+    hbars($("#topUsers"), s.users, (x) => `<code>${esc(x.key)}</code>`);
     hbars($("#topCountries"), s.topCountries, (x) => stamp(x.key) + (x.key === "??" ? "unknown" : ""));
-    hbars($("#ruleMix"), s.ruleMix, (x) => esc(ruleName(x.key)), (x) => slot(x.key));
+    hbars($("#topKinds"), s.kinds, (x) => esc(kindName(x.key)), (x) => slot(x.key));
   } catch (e) { toast(e.message, true); }
 }
 $("#days").addEventListener("change", loadStats);
@@ -431,17 +438,20 @@ $$("[data-table]").forEach((b) => b.addEventListener("click", () => {
 // ---- activity
 async function loadActivity() {
   try {
-    const a = await api("GET", "/api/activity?limit=300");
     const kind = $("#aKind").value;
+    const q = kind && kind !== "decision" ? "&kind=" + encodeURIComponent(kind) : "";
+    const a = await api("GET", "/api/activity?limit=300" + q);
     const items = [
-      ...a.decisions.map((d) => ({ time: d.time, type: "decision", html: `<span class="what">${d.applied ? "Banned for good" : "Would ban"}</span><span class="msg"><span class="net">${esc(d.network)}</span>: ${esc(d.reason)} (${esc(d.rule)})</span>` })),
-      ...a.events.map((e) => {
-        const what = { attempt: ruleName(e.rule), ban: "Netfilter ban", unban: "Netfilter unban", other: "Netfilter" }[e.kind] || e.kind;
-        const body = e.kind === "attempt" ? `${stamp(e.country)}<span class="net">${esc(e.ip)}</span> <span class="raw">${esc(e.raw)}</span>` : (e.country ? stamp(e.country) : "") + esc(e.message);
-        return { time: e.time, type: e.kind === "unban" ? "ban" : e.kind, html: `<span class="what">${esc(what)}</span><span class="msg">${body}</span>` };
-      }),
-    ].filter((x) => !kind || x.type === kind).sort((x, y) => y.time - x.time).slice(0, 300);
-    $("#feed").innerHTML = items.map((x) => `<li class="${x.type === "decision" ? "decision" : ""}"><time>${esc(fmtTime(x.time))}</time>${x.html}</li>`).join("") || '<li class="muted">Nothing yet.</li>';
+      ...(kind && kind !== "decision" ? [] : a.decisions.map((d) => ({
+        time: d.time, decision: true,
+        html: `<span class="what">${d.protected ? "Protected" : d.applied ? "Banned" : "Would ban"}</span><span class="msg"><span class="net">${esc(d.network)}</span>: ${esc(d.reason)} (${esc(ruleName(d.rule))})${d.protected ? ` <span class="muted">${esc(d.protected)}</span>` : ""}</span>`,
+      }))),
+      ...(kind === "decision" ? [] : a.events.map((e) => ({
+        time: e.time,
+        html: `<span class="what"><span class="tag ${slot(e.kind)}">${esc(kindName(e.kind))}</span></span><span class="msg">${stamp(e.country)}<span class="net">${esc(e.ip)}</span> <code>${esc(e.detail)}</code> <span class="muted">${esc(e.source)}</span>${e.raw ? ` <span class="raw">${esc(e.raw)}</span>` : ""}</span>`,
+      }))),
+    ].sort((x, y) => y.time - x.time).slice(0, 300);
+    $("#feed").innerHTML = items.map((x) => `<li class="${x.decision ? "decision" : ""}"><time>${esc(fmtTime(x.time))}</time>${x.html}</li>`).join("") || '<li class="muted">Nothing yet.</li>';
   } catch (e) { toast(e.message, true); }
 }
 $("#aKind").addEventListener("change", loadActivity);
@@ -450,10 +460,10 @@ $("#aKind").addEventListener("change", loadActivity);
 async function loadAllow() {
   try {
     const a = await api("GET", "/api/allow");
-    $("#allowTable tbody").innerHTML = a.cowguard.map((x) =>
+    $("#allowTable tbody").innerHTML = a.list.map((x) =>
       `<tr><td class="net">${esc(x.network)}</td><td>${esc(x.note)}</td><td class="actions"><button class="small danger" data-net="${esc(x.network)}">Remove</button></td></tr>`).join("") ||
       '<tr><td colspan="3" class="muted">The allowlist is empty.</td></tr>';
-    $("#mcAllow").textContent = a.mailcow.length ? "Also allowed in mailcow's own settings: " + a.mailcow.join(", ") : "";
+    $("#protList tbody").innerHTML = a.protected.map((x) => `<tr><td class="net">${esc(x.network)}</td><td>${esc(x.why)}</td></tr>`).join("");
   } catch (e) { toast(e.message, true); }
 }
 $("#addAllow").addEventListener("submit", async (ev) => {
@@ -473,11 +483,16 @@ $("#allowTable").addEventListener("click", async (ev) => {
 });
 
 // ---- settings
+const THRESHOLDS = ["scanPorts", "scanEvents", "ssh", "probe", "web", "login"];
+const NUMBERS = ["rangeIPs", "rangeDays", "firstDays", "secondDays"];
 async function loadSettings() {
   try {
     const s = await api("GET", "/api/settings");
     const f = $("#settings");
-    for (const k of ["r1Bans", "r2IPs", "r2Days", "r3Attempts", "r3Minutes", "firstDays", "secondDays", "remindDays"]) f[k].value = s[k];
+    for (const k of THRESHOLDS) { f[k + ".count"].value = s[k].count; f[k + ".minutes"].value = s[k].minutes; }
+    for (const k of NUMBERS) f[k].value = s[k];
+    f.probePaths.value = (s.probePaths || []).join("\n");
+    f.webIgnore.value = (s.webIgnore || []).join("\n");
     f.dryRun.checked = s.dryRun;
     f.escalate.checked = s.escalate;
   } catch (e) { toast(e.message, true); }
@@ -485,52 +500,29 @@ async function loadSettings() {
 $("#settings").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = ev.target;
-  const body = { dryRun: f.dryRun.checked, escalate: f.escalate.checked };
-  for (const k of ["r1Bans", "r2IPs", "r2Days", "r3Attempts", "r3Minutes", "firstDays", "secondDays", "remindDays"]) body[k] = Number(f[k].value);
-  if (state.summary?.dryRun && !body.dryRun && !confirm("Turn off dry run? The rules will start adding bans to mailcow within a minute.")) return;
+  const body = { dryRun: f.dryRun.checked, escalate: f.escalate.checked,
+    probePaths: f.probePaths.value.split("\n"), webIgnore: f.webIgnore.value.split("\n") };
+  for (const k of THRESHOLDS) body[k] = { count: Number(f[k + ".count"].value), minutes: Number(f[k + ".minutes"].value) };
+  for (const k of NUMBERS) body[k] = Number(f[k].value);
+  if (state.summary?.dryRun && !body.dryRun && !confirm("Turn off dry run? The rules will start blocking addresses right away.")) return;
   try {
     const r = await api("PUT", "/api/settings", body);
-    toast(r.banned ? `Saved settings. The rules added ${fmtN(r.banned)} ${r.banned === 1 ? "ban" : "bans"} to mailcow.` : "Saved settings.");
-    loadSummary();
+    toast(r.banned ? `Saved settings. The rules added ${fmtN(r.banned)} ${r.banned === 1 ? "ban" : "bans"}.` : "Saved settings.");
+    loadSettings(); loadSummary();
   }
   catch (e) { toast(e.message, true); }
 });
-
-// ---- mailcow updates
-const MC_TITLES = {
-  urgent: "mailcow needs a security update",
-  security: "A mailcow security update is available",
-  reminder: "A mailcow update is waiting",
-};
-function renderMailcow(m) {
-  const ban = $("#mcBanner");
-  if (!m) { ban.hidden = true; $("#mcVersion").textContent = ""; return; }
-  const checked = m.checked ? ` (checked ${fmtTime(m.checked)})` : "";
-  $("#mcVersion").textContent = m.level === "unknown"
-    ? `${m.message}${checked}`
-    : `mailcow ${m.installed}${m.level === "ok" && !m.behind.length ? ", up to date" : ""}${checked}.`;
-  if (!MC_TITLES[m.level]) { ban.hidden = true; return; }
-  ban.hidden = false;
-  ban.classList.toggle("urgent", m.level === "urgent");
-  $("#mcTitle").textContent = MC_TITLES[m.level];
-  $("#mcText").textContent = m.message;
-  $("#mcAdv").innerHTML = (m.advisories || []).map((a) =>
-    `<li><a href="${esc(a.url)}" rel="noreferrer" target="_blank">${esc(a.cve || a.id)}</a> ${esc(a.severity)}: ${esc(a.summary)}, fixed in ${esc(a.fixed)}</li>`).join("");
-  const rel = (m.behind || []).slice(-1)[0];
-  const link = $("#mcLink");
-  if (rel && rel.url) { link.href = rel.url; link.textContent = `Release notes for ${rel.tag}`; }
-}
 
 // ---- blocklists
 async function loadBlocklists() {
   try {
     const r = await api("GET", "/api/blocklists");
     const fw = r.firewall;
-    const where = fw.iface ? `coming in on ${esc(fw.iface)}` : "on every interface";
+    
     $("#fwStatus").innerHTML = fw.error
       ? `<span class="err">${esc(fw.error)}</span>`
       : fw.applied
-        ? `The firewall drops traffic ${where} from ${fmtN(fw.entries)} networks. Last written ${esc(fmtTime(fw.applied))}.`
+        ? `The firewall drops new connections from ${fmtN(fw.entries)} networks on the blocklists. Last written ${esc(fmtTime(fw.applied))}.`
         : "The firewall table has not been written yet.";
     $("#blTable tbody").innerHTML = r.lists.map((l) => `<tr data-id="${l.id}">
       <td><input type="checkbox" data-act="on" ${l.on ? "checked" : ""} aria-label="Use ${esc(l.name)}"></td>

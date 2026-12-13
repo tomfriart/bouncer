@@ -1,4 +1,4 @@
-// Package web serves cowguard's page and JSON API to the LAN.
+// Package web serves bouncer's page and JSON API through the tunnel.
 package web
 
 import (
@@ -12,7 +12,6 @@ import (
 
 	"bouncer/engine"
 	"bouncer/geo"
-	"bouncer/mailcow"
 	"bouncer/store"
 )
 
@@ -21,8 +20,7 @@ var static embed.FS
 
 // Info is shown on the page.
 type Info struct {
-	Version  string
-	MailHost string
+	Version string
 }
 
 type Server struct {
@@ -30,7 +28,6 @@ type Server struct {
 	x     Extras
 	st    *store.Store
 	eng   *engine.Engine
-	mc    *mailcow.Client
 	geo   *geo.DB
 	allow []netip.Prefix
 	hosts map[string]bool
@@ -38,8 +35,8 @@ type Server struct {
 
 // allowNets are the client networks that may use the page; hosts are the Host
 // header values it may be opened with (DNS rebinding guard).
-func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, mc *mailcow.Client, g *geo.DB, allowNets []netip.Prefix, hosts []string) http.Handler {
-	s := &Server{info: info, x: x, st: st, eng: eng, mc: mc, geo: g, allow: allowNets, hosts: map[string]bool{}}
+func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, g *geo.DB, allowNets []netip.Prefix, hosts []string) http.Handler {
+	s := &Server{info: info, x: x, st: st, eng: eng, geo: g, allow: allowNets, hosts: map[string]bool{}}
 	for _, h := range hosts {
 		s.hosts[strings.ToLower(strings.TrimSpace(h))] = true
 	}
@@ -94,7 +91,7 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !sameOrigin(r) {
-			writeErr(w, http.StatusForbidden, "request did not come from the cowguard page")
+			writeErr(w, http.StatusForbidden, "request did not come from the bouncer page")
 			return
 		}
 		w.Header().Set("X-Frame-Options", "DENY")

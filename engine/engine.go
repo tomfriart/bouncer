@@ -91,6 +91,7 @@ type Engine struct {
 
 	mu        sync.Mutex // serialises Evaluate/Reconcile with actions from the web page
 	pending   []store.Decision
+	protected []store.Decision // protected hits of the latest run
 	lastCheck int64
 	lastNew   int
 	lastHash  [32]byte
@@ -241,11 +242,12 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 		infos[i] = detect.BanInfo{Network: b.Network, Source: b.Source, Created: b.Created, Active: b.Active, Unbanned: b.Unbanned}
 	}
 	ds := detect.Evaluate(detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st})
-	e.pending = nil
+	e.pending, e.protected = nil, nil
 	var out []store.Decision
 	for _, dd := range ds {
 		d := store.Decision{Decision: dd}
 		if d.Protected != "" {
+			e.protected = append(e.protected, d)
 			if seen, _ := e.St.HasDecision(d.Network, d.Reason, false); seen {
 				continue
 			}
@@ -468,6 +470,13 @@ func (e *Engine) Pending() []store.Decision {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return append([]store.Decision{}, e.pending...)
+}
+
+// ProtectedHits returns what the latest evaluation would have banned but for protection.
+func (e *Engine) ProtectedHits() []store.Decision {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]store.Decision{}, e.protected...)
 }
 
 // LastCheck returns when the rules last ran and how many bans that run added.

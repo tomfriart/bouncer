@@ -2,7 +2,6 @@ package web
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -10,16 +9,16 @@ import (
 	"time"
 
 	"bouncer/blocklist"
+	"bouncer/firewall"
 	"bouncer/notify"
-	"bouncer/updates"
 )
 
-// Extras are the optional parts: the mailcow version watch and the blocklists.
+// Extras are the optional parts: the blocklists and the NFLOG reader's drop count.
 type Extras struct {
-	Watcher    *updates.Watcher
-	Blocklists *blocklist.Manager
-	Client     *http.Client // for test alerts
-	Sync       bool         // run background work before answering (tests)
+	Blocklists   *blocklist.Manager
+	NFLogDropped func() uint64 // firewall log messages lost because bouncer fell behind
+	Client       *http.Client  // for test alerts
+	Sync         bool          // run background work before answering (tests)
 }
 
 // background runs work that may take a while (fetching lists) after the answer.
@@ -35,15 +34,13 @@ func (s *Server) background(f func(ctx context.Context)) {
 	}()
 }
 
-// rebuildBlocklists rewrites the firewall table, e.g. after the allowlist changed.
-func (s *Server) rebuildBlocklists() {
-	if s.x.Blocklists == nil {
-		return
-	}
+// refreshLists fetches what needs fetching and writes the table again.
+func (s *Server) refreshLists(force bool) {
 	s.background(func(ctx context.Context) {
-		if err := s.x.Blocklists.Rebuild(ctx); err != nil {
-			s.x.Blocklists.Log.Warn("blocklists after an allowlist change", "err", err)
+		if err := s.x.Blocklists.Refresh(ctx, force); err != nil && s.x.Blocklists.Log != nil {
+			s.x.Blocklists.Log.Warn("blocklists", "err", err)
 		}
+		s.eng.Reconcile(ctx)
 	})
 }
 
@@ -57,11 +54,22 @@ func (s *Server) listBlocklists(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	live := s.x.Blocklists.Live()
-	for i := range ls {
-		ls[i].Dropped += live[ls[i].ID]
+	if c, err := s.eng.Table.Counters(); err == nil {
+		for name, n := range c {
+			if id, ok := firewall.ListID(name); ok {
+				for i := range ls {
+					if ls[i].ID == id {
+						ls[i].Dropped += n
+					}
+				}
+			}
+		}
 	}
-	writeJSON(w, 200, map[string]any{"lists": ls, "firewall": s.x.Blocklists.Status()})
+	for i := range ls {
+		ls[i].URL = strings.TrimSpace(ls[i].URL)
+	}
+	fwErr, _ := s.eng.Table.LastError()
+	writeJSON(w, 200, map[string]any{"lists": ls, "firewall": map[string]any{"entries": s.eng.ListCount(), "error": fwErr, "applied": s.eng.Table.Applied()}})
 }
 
 func (s *Server) addBlocklist(w http.ResponseWriter, r *http.Request) {
@@ -91,7 +99,7 @@ func (s *Server) addBlocklist(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "that list is already added")
 		return
 	}
-	s.background(func(ctx context.Context) { s.x.Blocklists.Refresh(ctx, false) })
+	s.refreshLists(false)
 	writeJSON(w, 201, map[string]any{"id": id})
 }
 
@@ -116,7 +124,7 @@ func (s *Server) switchBlocklist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// a list switched on for the first time is fetched; otherwise the stored copy is used
-	s.background(func(ctx context.Context) { s.x.Blocklists.Refresh(ctx, false) })
+	s.refreshLists(false)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -139,7 +147,7 @@ func (s *Server) delBlocklist(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.rebuildBlocklists()
+	s.background(func(ctx context.Context) { s.eng.Reconcile(ctx) })
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -148,14 +156,14 @@ func (s *Server) refreshBlocklists(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "blocklists are not available")
 		return
 	}
-	s.background(func(ctx context.Context) { s.x.Blocklists.Refresh(ctx, true) })
+	s.refreshLists(true)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 // The alert channels are write-only: the page learns whether each is set, never
 // the URL or token (an ntfy topic or a Discord webhook URL is itself a secret).
 func (s *Server) getNotify(w http.ResponseWriter, r *http.Request) {
-	c := updates.NotifyConfig(s.st)
+	c := notify.Load(s.st)
 	host := ""
 	if u, err := url.Parse(c.NtfyURL); err == nil {
 		host = u.Host
@@ -172,7 +180,7 @@ func (s *Server) putNotify(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	c := updates.NotifyConfig(s.st)
+	c := notify.Load(s.st)
 	for _, f := range []struct {
 		in  *string
 		out *string
@@ -188,8 +196,7 @@ func (s *Server) putNotify(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	b, _ := json.Marshal(c)
-	if err := s.st.Put("notify", string(b)); err != nil {
+	if err := notify.Save(s.st, c); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -201,15 +208,8 @@ func (s *Server) testNotify(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	c := updates.NotifyConfig(s.st)
-	one := notify.Config{}
-	switch req.Channel {
-	case "ntfy":
-		one.NtfyURL, one.NtfyToken = c.NtfyURL, c.NtfyToken
-	case "discord":
-		one.DiscordURL = c.DiscordURL
-	}
-	if !one.Configured() {
+	one, ok := notify.Split(notify.Load(s.st))[req.Channel]
+	if !ok || !one.Configured() {
 		writeErr(w, 400, "save an address for "+req.Channel+" first")
 		return
 	}
@@ -219,8 +219,7 @@ func (s *Server) testNotify(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	err := notify.Send(ctx, cl, one, notify.Message{Title: "cowguard test alert", Text: "Alerts from cowguard on " + s.info.MailHost + " arrive here."})
-	if err != nil {
+	if err := notify.Send(ctx, cl, one, notify.Message{Title: "bouncer test alert", Text: "Alerts from bouncer arrive here."}); err != nil {
 		writeErr(w, 502, err.Error())
 		return
 	}
