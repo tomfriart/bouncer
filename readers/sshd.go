@@ -1,0 +1,87 @@
+package readers
+
+import (
+	"net/netip"
+	"regexp"
+	"strings"
+	"time"
+
+	"bouncer/event"
+)
+
+const addrRe = `([0-9A-Fa-f:.]+)`
+
+var (
+	reSSHProg = regexp.MustCompile(`\ssshd(?:-session)?\[\d+\]: `)
+	sshRules  = []struct {
+		re     *regexp.Regexp
+		user   int // submatch holding the user (0: fixed detail)
+		addr   int
+		detail string
+	}{
+		{regexp.MustCompile(`^Failed (?:password|publickey|keyboard-interactive/pam) for (?:invalid user )?(\S*) from ` + addrRe + ` port`), 1, 2, ""},
+		{regexp.MustCompile(`^Invalid user (\S*) ?from ` + addrRe + ` port`), 1, 2, ""},
+		{regexp.MustCompile(`^Connection closed by (?:authenticating|invalid) user (\S*) ` + addrRe + ` port \d+ \[preauth\]`), 1, 2, ""},
+		{regexp.MustCompile(`^Disconnected from (?:authenticating|invalid) user (\S*) ` + addrRe + ` port`), 1, 2, ""},
+		{regexp.MustCompile(`^Unable to negotiate with ` + addrRe + ` port`), 0, 1, "negotiate"},
+		{regexp.MustCompile(`^banner exchange: Connection from ` + addrRe + ` port \d+: invalid format`), 0, 1, "banner"},
+	}
+)
+
+// maxDetail caps a user name or path kept as an event's detail.
+const maxDetail = 120
+
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return event.Clean(s[:n])
+}
+
+// ParseSSH reads one sshd line from auth.log (RFC 3339 or classic syslog time).
+func ParseSSH(line string, now time.Time) (event.Event, bool) {
+	line = strings.ToValidUTF8(line, "�")
+	loc := reSSHProg.FindStringIndex(line)
+	if loc == nil {
+		return event.Event{}, false
+	}
+	msg := line[loc[1]:]
+	for _, r := range sshRules {
+		m := r.re.FindStringSubmatch(msg)
+		if m == nil {
+			continue
+		}
+		a, err := netip.ParseAddr(m[r.addr])
+		if err != nil {
+			return event.Event{}, false
+		}
+		detail := r.detail
+		if r.user > 0 {
+			detail = cut(m[r.user], maxDetail)
+		}
+		return event.Event{Time: logTime(line[:loc[0]], now), Kind: event.SSH, IP: a.Unmap().String(),
+			Detail: detail, Source: "sshd", Raw: event.Clean(line)}, true
+	}
+	return event.Event{}, false
+}
+
+// logTime reads the time at the start of a syslog line ("<time> <host>"): RFC 3339,
+// or "Jan _2 15:04:05" in local time, in now's year (the year before when that
+// would be more than a day ahead). Unreadable: now.
+func logTime(head string, now time.Time) int64 {
+	if i := strings.IndexByte(head, ' '); i > 0 {
+		if t, err := time.Parse(time.RFC3339Nano, head[:i]); err == nil {
+			return t.Unix()
+		}
+	}
+	if len(head) >= 15 {
+		if t, err := time.ParseInLocation(time.Stamp, head[:15], time.Local); err == nil {
+			t = t.AddDate(now.Year(), 0, 0)
+			if t.After(now.Add(24 * time.Hour)) {
+				t = t.AddDate(-1, 0, 0)
+			}
+			return t.Unix()
+		}
+	}
+	return now.Unix()
+}
