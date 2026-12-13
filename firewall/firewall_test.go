@@ -1,0 +1,150 @@
+package firewall
+
+import (
+	"errors"
+	"net/netip"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func pfx(s ...string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, x := range s {
+		out = append(out, netip.MustParsePrefix(x))
+	}
+	return out
+}
+
+var full = Spec{
+	Allow:    pfx("192.168.0.0/16", "2001:db8:1::/64"),
+	Bans:     pfx("203.0.113.5/32", "2001:db8:2::/64"),
+	Lists:    []List{{ID: 3, V4: pfx("198.51.100.0/24"), V6: pfx("2001:db8:3::/48")}},
+	OpenTCP:  []uint16{22, 443},
+	OpenUDP:  []uint16{51820},
+	LogGroup: 7,
+}
+
+func TestScriptOrder(t *testing.T) {
+	s := Script(full)
+	order := []string{`comment "allow"`, `comment "ban"`, `comment "l3"`, `comment "scan"`}
+	last := -1
+	for _, o := range order {
+		i := strings.Index(s, o)
+		if i < 0 || i < last {
+			t.Fatalf("%s missing or out of order in\n%s", o, s)
+		}
+		last = i
+	}
+	if !strings.HasPrefix(s, "table inet bouncer\ndelete table inet bouncer\n") {
+		t.Fatalf("script does not replace the table:\n%s", s)
+	}
+	if !strings.Contains(s, "hook prerouting priority mangle") {
+		t.Fatal("wrong hook")
+	}
+	for _, want := range []string{"203.0.113.5", "2001:db8:2::/64", "198.51.100.0/24", "22, 443", "51820", "log group 7"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("%q missing in\n%s", want, s)
+		}
+	}
+}
+
+func TestBanDropsAllNotOnlyNew(t *testing.T) {
+	for _, l := range strings.Split(Script(full), "\n") {
+		if strings.Contains(l, `comment "ban"`) && strings.Contains(l, "ct state") {
+			t.Fatalf("ban rule limited to new connections: %s", l)
+		}
+	}
+}
+
+func TestScriptEmptySets(t *testing.T) {
+	s := Script(Spec{LogGroup: 7})
+	if strings.Contains(s, "elements = {  }") || strings.Contains(s, "elements = { }") {
+		t.Fatalf("empty elements clause:\n%s", s)
+	}
+	if !strings.Contains(s, "set ban4") || !strings.Contains(s, `comment "ban"`) {
+		t.Fatalf("empty ban set must still exist:\n%s", s)
+	}
+}
+
+func TestScriptNoLogGroup(t *testing.T) {
+	s := Script(Spec{Bans: pfx("203.0.113.5/32")})
+	if strings.Contains(s, "scan") || strings.Contains(s, "log group") {
+		t.Fatalf("scan logging without a group:\n%s", s)
+	}
+}
+
+func TestScriptSyntax(t *testing.T) {
+	nft, err := exec.LookPath("nft")
+	if err != nil {
+		t.Skip("nft not installed")
+	}
+	cmd := exec.Command(nft, "-c", "-f", "-")
+	cmd.Stdin = strings.NewReader(Script(full))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		if strings.Contains(string(out), "Operation not permitted") {
+			t.Skip("no CAP_NET_ADMIN for nft -c: " + string(out))
+		}
+		t.Fatalf("nft -c: %v\n%s\n%s", err, out, Script(full))
+	}
+}
+
+type fakeRunner struct {
+	checkErr, applyErr error
+	applied            []string
+	json               string
+}
+
+func (f *fakeRunner) Check(s string) error { return f.checkErr }
+func (f *fakeRunner) Apply(s string) error {
+	if f.applyErr != nil {
+		return f.applyErr
+	}
+	f.applied = append(f.applied, s)
+	return nil
+}
+func (f *fakeRunner) ListJSON() ([]byte, error) { return []byte(f.json), nil }
+
+func TestApplyCheckFails(t *testing.T) {
+	r := &fakeRunner{checkErr: errors.New("syntax error")}
+	tb := &Table{R: r}
+	if err := tb.Apply(full); err == nil {
+		t.Fatal("no error")
+	}
+	if len(r.applied) != 0 {
+		t.Fatal("applied after a failed check")
+	}
+	if msg, at := tb.LastError(); !strings.Contains(msg, "syntax error") || at == 0 {
+		t.Fatalf("LastError = %q %d", msg, at)
+	}
+	r.checkErr = nil
+	if err := tb.Apply(full); err != nil {
+		t.Fatal(err)
+	}
+	if msg, _ := tb.LastError(); msg != "" {
+		t.Fatalf("error not cleared: %q", msg)
+	}
+}
+
+const sampleJSON = `{"nftables":[{"metainfo":{}},{"rule":{"family":"inet","table":"bouncer","chain":"pre","comment":"ban","expr":[{"match":{}},{"counter":{"packets":5,"bytes":300}},{"drop":null}]}},
+{"rule":{"family":"inet","table":"bouncer","chain":"pre","comment":"ban","expr":[{"counter":{"packets":2,"bytes":100}},{"drop":null}]}},
+{"rule":{"family":"inet","table":"bouncer","chain":"pre","comment":"l3","expr":[{"counter":{"packets":4,"bytes":0}}]}}]}`
+
+func TestCountersParse(t *testing.T) {
+	got, err := ParseCounters([]byte(sampleJSON))
+	if err != nil || got["ban"] != 7 || got["l3"] != 4 || len(got) != 2 {
+		t.Fatalf("got %v %v", got, err)
+	}
+}
+
+func TestCountersCarriedOverRewrite(t *testing.T) {
+	r := &fakeRunner{json: sampleJSON}
+	var lost Counters
+	tb := &Table{R: r, OnReset: func(c Counters) { lost = c }}
+	if err := tb.Apply(full); err != nil {
+		t.Fatal(err)
+	}
+	if lost["ban"] != 7 || lost["l3"] != 4 {
+		t.Fatalf("counts about to be reset not handed over: %v", lost)
+	}
+}
