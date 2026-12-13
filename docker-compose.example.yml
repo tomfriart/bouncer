@@ -1,36 +1,30 @@
-# Copy to docker-compose.yml and adjust. Run it on the mailcow host
-# (the machine or LXC where mailcow-dockerized runs).
+# Copy to docker-compose.yml and adjust. Run it on the VPS, next to Pangolin
+# (in the same folder as Pangolin's docker-compose.yml, so ./config is Pangolin's).
 services:
-  cowguard:
-    image: ghcr.io/tomfriart/cowguard:1
-    container_name: cowguard
+  bouncer:
+    image: ghcr.io/tomfriart/bouncer:0.1
+    container_name: bouncer
     restart: unless-stopped
-    # host network: cowguard sees real client addresses and reaches mailcow's
-    # Redis on the mailcow bridge (172.22.1.249 by default)
+    # host network: bouncer sees real client addresses and manages the host's firewall
     network_mode: host
-    # lets cowguard manage its own firewall table for the blocklists (and nothing else)
+    # lets bouncer manage its own nftables table (and nothing else)
     cap_add:
       - NET_ADMIN
     environment:
-      # where the page listens; bind it to a LAN address, not to 0.0.0.0
-      LISTEN: 192.168.1.10:41024
+      # where the page listens: the tunnel address only, never 0.0.0.0
+      LISTEN: 10.0.0.1:47233
       # client networks that may open the page (comma separated)
-      ALLOW_NET: 192.168.1.0/24
-      # host names the page may be opened with, e.g. through a reverse proxy
-      # (IP addresses always work)
-      ALLOWED_HOSTS: cowguard.example.com
-      # addresses that must never be banned, e.g. a relay that forwards mail to
-      # mailcow (private networks are always protected)
-      PROTECT: ""
-      # mailcow's Redis; change only if you changed IPV4_NETWORK in mailcow.conf
-      REDIS_ADDR: 172.22.1.249:6379
-      # blocklists drop traffic coming in on this interface; empty: every interface
-      # (e.g. wg0 when mail arrives through a WireGuard tunnel)
-      BLOCK_IFACE: ""
+      ALLOW_NET: 10.0.0.0/24
+      # host names the page may be opened with (IP addresses always work)
+      ALLOWED_HOSTS: ""
+      # never banned: addresses, networks or host names. A host name is looked up
+      # every 5 minutes, e.g. the dynamic DNS name of your home connection
+      PROTECT: home.example.net
+      # ports this server answers on; new connections to any other port count as scans
+      OPEN_PORTS: 22/tcp,80/tcp,443/tcp,51820/udp,21820/udp
       TZ: Europe/Brussels
     volumes:
-      - ./data:/data
-      # cowguard reads REDISPASS and MAILCOW_HOSTNAME from it
-      - /opt/mailcow-dockerized/mailcow.conf:/mailcow/mailcow.conf:ro
-      # cowguard reads the installed mailcow version here (a folder, so updates show)
-      - /opt/mailcow-dockerized/data/web/inc:/mailcow/inc:ro
+      - ./bouncer-data:/data
+      - /var/log/auth.log:/host/log/auth.log:ro
+      - ./config/traefik/logs:/host/traefik:ro
+      - ./config/logs:/host/pangolin:ro

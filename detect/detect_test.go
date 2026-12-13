@@ -186,8 +186,8 @@ func TestProtectedReturnedWithReason(t *testing.T) {
 
 func TestPrivateProtected(t *testing.T) {
 	var b evb
-	b.burst(5, 60, event.SSH, "192.168.1.20", same("root"))
-	if d := one(t, eval(t, b.evs, nil, nil), "192.168.1.20/32", "ssh"); d.Protected == "" {
+	b.burst(5, 60, event.SSH, "172.16.5.20", same("root"))
+	if d := one(t, eval(t, b.evs, nil, nil), "172.16.5.20/32", "ssh"); d.Protected == "" {
 		t.Fatal("private address not marked protected")
 	}
 }

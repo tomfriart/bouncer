@@ -9,7 +9,7 @@ data/
 # local work notes
 .superpowers/
 docs/
-/cowguard
+/bouncer
 .DS_Store
 go.sh
 docker-compose.yml

@@ -387,10 +387,10 @@ func TestSummaryHasSources(t *testing.T) {
 	v.eng.Collect(context.Background())
 	v.eng.Reconcile(context.Background())
 	var s struct {
-		Version string                `json:"version"`
-		DryRun  bool                  `json:"dryRun"`
-		Sources []engine.SourceHealth `json:"sources"`
-		Home    []home.NameStatus     `json:"home"`
+		Version  string                `json:"version"`
+		DryRun   bool                  `json:"dryRun"`
+		Sources  []engine.SourceHealth `json:"sources"`
+		Home     []home.NameStatus     `json:"home"`
 		Firewall struct {
 			Error   string `json:"error"`
 			Applied int64  `json:"applied"`
@@ -460,9 +460,9 @@ func TestSettingsValidation(t *testing.T) {
 	v := setup(t)
 	for _, bad := range []string{
 		`{"ssh":{"count":-1,"minutes":10}}`,
-		`{"ssh":{"count":1,"minutes":10}}`,  // one mistake bans
-		`{"ssh":{"count":5,"minutes":0}}`,   // on, without a window
-		`{"rangeIPs":1}`,                    // one banned address bans its /24
+		`{"ssh":{"count":1,"minutes":10}}`, // one mistake bans
+		`{"ssh":{"count":5,"minutes":0}}`,  // on, without a window
+		`{"rangeIPs":1}`,                   // one banned address bans its /24
 		`{"rangeIPs":3,"rangeDays":0}`,
 		`{"escalate":true,"firstDays":0}`,
 		`{"escalate":true,"firstDays":30,"secondDays":10}`,

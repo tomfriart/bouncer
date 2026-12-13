@@ -27,13 +27,13 @@ func server(t *testing.T, code int) (*httptest.Server, *[]got) {
 
 func TestNtfy(t *testing.T) {
 	s, calls := server(t, 200)
-	cfg := Config{NtfyURL: s.URL + "/cowguard-x", NtfyToken: "tk_secret"}
-	err := Send(context.Background(), s.Client(), cfg, Message{Title: "mailcow security update", Text: "Update to 2026-12.", Urgent: true})
+	cfg := Config{NtfyURL: s.URL + "/bouncer-x", NtfyToken: "tk_secret"}
+	err := Send(context.Background(), s.Client(), cfg, Message{Title: "bouncer alert", Text: "Update to 2026-12.", Urgent: true})
 	if err != nil || len(*calls) != 1 {
 		t.Fatalf("%v %+v", err, *calls)
 	}
 	c := (*calls)[0]
-	if c.path != "/cowguard-x" || c.auth != "Bearer tk_secret" || c.title != "mailcow security update" || c.prio != "urgent" || c.body != "Update to 2026-12." {
+	if c.path != "/bouncer-x" || c.auth != "Bearer tk_secret" || c.title != "bouncer alert" || c.prio != "urgent" || c.body != "Update to 2026-12." {
 		t.Fatalf("call %+v", c)
 	}
 }

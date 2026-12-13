@@ -39,7 +39,9 @@ func TestSetProtected(t *testing.T) {
 }
 
 func TestHomeProtected(t *testing.T) {
-	SetHome(func(p netip.Prefix) (string, bool) { return "home.example.net", p.Contains(netip.MustParseAddr("203.0.113.5")) })
+	SetHome(func(p netip.Prefix) (string, bool) {
+		return "home.example.net", p.Contains(netip.MustParseAddr("203.0.113.5"))
+	})
 	t.Cleanup(func() { SetHome(nil) })
 	if why, p := Protected("203.0.113.5/32", nil); !p || why != "home connection (home.example.net)" {
 		t.Fatalf("got %q %v", why, p)

@@ -188,7 +188,7 @@ footer { padding: 1rem 2rem 2rem; color: var(--ink-2); font-size: .85rem; }
 .fs5 { fill: var(--s5); } .fs6 { fill: var(--s6); } .fs7 { fill: var(--s7); } .fs8 { fill: var(--s8); }
 .bad { color: var(--red); font-weight: 600; }
 
-/* mailcow update banner */
+/* warning banner */
 .notice { margin: .6rem 2rem; padding: .9rem 1.2rem; background: var(--amber-soft); border-left: 4px solid #d99a00; display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between; }
 .notice.urgent { background: var(--red-soft); border-left-color: var(--red); }
 .notice h2 { font-size: 1.1rem; }
