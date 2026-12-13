@@ -1,0 +1,164 @@
+// Package alerts sends bouncer's alerts: a problem once when it starts (and
+// once when it is over), and one summary a day.
+package alerts
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+)
+
+// KV stores small values; *store.Store satisfies it. An empty value is unset.
+type KV interface {
+	Get(key string) (string, error)
+	Put(key, value string) error
+}
+
+// Channel is one alert channel (ntfy, Discord).
+type Channel struct {
+	Name string
+	Send func(ctx context.Context, title, text string, urgent bool) error
+}
+
+type Alerter struct {
+	KV       KV
+	Channels func() []Channel // the configured channels, read at each send
+	Now      func() int64
+	Loc      *time.Location
+	Hour     int // the daily summary goes out at or after this hour
+	Log      interface{ Warn(string, ...any) }
+}
+
+func (a *Alerter) channels() []Channel {
+	if a.Channels == nil {
+		return nil
+	}
+	return a.Channels()
+}
+
+func (a *Alerter) warn(msg string, args ...any) {
+	if a.Log != nil {
+		a.Log.Warn(msg, args...)
+	}
+}
+
+// Problem sends title/text once per channel until Clear. A channel that fails
+// is tried again at the next call.
+func (a *Alerter) Problem(ctx context.Context, key, title, text string) {
+	for _, ch := range a.channels() {
+		flag := "alert:" + ch.Name + ":" + key
+		if v, _ := a.KV.Get(flag); v != "" {
+			continue
+		}
+		if err := ch.Send(ctx, title, text, true); err != nil {
+			a.warn("alert", "channel", ch.Name, "err", err)
+			continue
+		}
+		a.KV.Put(flag, "1")
+	}
+}
+
+// Clear sends "Resolved" on the channels that got the problem, and forgets it.
+func (a *Alerter) Clear(ctx context.Context, key, text string) {
+	for _, ch := range a.channels() {
+		flag := "alert:" + ch.Name + ":" + key
+		if v, _ := a.KV.Get(flag); v == "" {
+			continue
+		}
+		if err := ch.Send(ctx, "Resolved: "+key, text, false); err != nil {
+			a.warn("alert", "channel", ch.Name, "err", err)
+			continue
+		}
+		a.KV.Put(flag, "")
+	}
+}
+
+type SummaryBan struct {
+	Network string `json:"network"`
+	Rule    string `json:"rule"`
+	Reason  string `json:"reason"`
+}
+
+type Summary struct {
+	Bans      []SummaryBan // new bans
+	Protected []SummaryBan // would have been banned, but protected
+	WouldBan  []SummaryBan // dry run: would have been banned
+}
+
+// MaybeDaily sends the summary of the last 24 hours once a day, at or after Hour.
+func (a *Alerter) MaybeDaily(ctx context.Context, build func(since int64) Summary) {
+	loc := a.Loc
+	if loc == nil {
+		loc = time.Local
+	}
+	now := time.Unix(a.Now(), 0).In(loc)
+	if now.Hour() < a.Hour {
+		return
+	}
+	day := now.Format("2006-01-02")
+	var todo []Channel
+	for _, ch := range a.channels() {
+		if v, _ := a.KV.Get("alert:" + ch.Name + ":daily"); v != day {
+			todo = append(todo, ch)
+		}
+	}
+	if len(todo) == 0 {
+		return
+	}
+	title, text := FormatSummary(build(now.Unix() - 86400))
+	for _, ch := range todo {
+		if title != "" {
+			if err := ch.Send(ctx, title, text, false); err != nil {
+				a.warn("daily summary", "channel", ch.Name, "err", err)
+				continue
+			}
+		}
+		a.KV.Put("alert:"+ch.Name+":daily", day)
+	}
+}
+
+// FormatSummary writes the daily message; an empty title means nothing to say.
+func FormatSummary(s Summary) (title, text string) {
+	if len(s.Bans)+len(s.Protected)+len(s.WouldBan) == 0 {
+		return "", ""
+	}
+	var b strings.Builder
+	section := func(head string, xs []SummaryBan) {
+		if len(xs) == 0 {
+			return
+		}
+		count := map[string]int{}
+		for _, x := range xs {
+			count[x.Rule]++
+		}
+		rules := make([]string, 0, len(count))
+		for r := range count {
+			rules = append(rules, r)
+		}
+		sort.Slice(rules, func(i, j int) bool {
+			if count[rules[i]] != count[rules[j]] {
+				return count[rules[i]] > count[rules[j]]
+			}
+			return rules[i] < rules[j]
+		})
+		parts := make([]string, len(rules))
+		for i, r := range rules {
+			parts[i] = fmt.Sprintf("%s %d", r, count[r])
+		}
+		fmt.Fprintf(&b, "%d %s (%s)\n", len(xs), head, strings.Join(parts, ", "))
+		for i, x := range xs {
+			if i == 10 {
+				fmt.Fprintf(&b, "  … and %d more\n", len(xs)-10)
+				break
+			}
+			fmt.Fprintf(&b, "  %s: %s\n", x.Network, x.Reason)
+		}
+	}
+	section("new bans", s.Bans)
+	section("would ban (dry run)", s.WouldBan)
+	section("not banned, protected", s.Protected)
+	title = fmt.Sprintf("bouncer: %d new bans in the last 24 hours", len(s.Bans))
+	return title, strings.TrimRight(b.String(), "\n")
+}

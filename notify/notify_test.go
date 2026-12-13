@@ -87,3 +87,22 @@ func TestDiscordShortensLongAlerts(t *testing.T) {
 		t.Fatalf("content is %d characters", n)
 	}
 }
+
+type memKV map[string]string
+
+func (m memKV) Get(k string) (string, error) { return m[k], nil }
+func (m memKV) Put(k, v string) error        { m[k] = v; return nil }
+
+func TestLoadSave(t *testing.T) {
+	kv := memKV{}
+	if c := Load(kv); c.Configured() {
+		t.Fatal("empty store configured")
+	}
+	want := Config{NtfyURL: "https://ntfy.example.com/t", NtfyToken: "tk"}
+	if err := Save(kv, want); err != nil {
+		t.Fatal(err)
+	}
+	if got := Load(kv); got != want {
+		t.Fatalf("got %+v", got)
+	}
+}

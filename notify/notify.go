@@ -129,3 +129,39 @@ func shorten(s string, n int) string {
 	}
 	return string(r[:n-1]) + "…"
 }
+
+// KV stores small values; *store.Store satisfies it.
+type KV interface {
+	Get(key string) (string, error)
+	Put(key, value string) error
+}
+
+// Load returns the saved alert channels.
+func Load(kv KV) Config {
+	var c Config
+	if raw, _ := kv.Get("notify"); raw != "" {
+		json.Unmarshal([]byte(raw), &c)
+	}
+	return c
+}
+
+// Save stores the alert channels.
+func Save(kv KV, c Config) error {
+	b, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	return kv.Put("notify", string(b))
+}
+
+// Split returns one Config per configured channel, by name ("ntfy", "discord").
+func Split(c Config) map[string]Config {
+	out := map[string]Config{}
+	if c.NtfyURL != "" {
+		out["ntfy"] = Config{NtfyURL: c.NtfyURL, NtfyToken: c.NtfyToken}
+	}
+	if c.DiscordURL != "" {
+		out["discord"] = Config{DiscordURL: c.DiscordURL}
+	}
+	return out
+}
