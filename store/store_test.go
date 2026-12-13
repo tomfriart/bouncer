@@ -1,11 +1,12 @@
 package store
 
 import (
-	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 
-	"bouncer/nflog"
+	"bouncer/detect"
+	"bouncer/event"
 )
 
 func open(t *testing.T) *Store {
@@ -18,35 +19,88 @@ func open(t *testing.T) *Store {
 	return s
 }
 
-func att(ts int64, ip string) nflog.Event {
-	return nflog.Event{Time: ts, Kind: nflog.Attempt, IP: ip, Rule: 3, Message: ip + " matched rule id 3 (x)"}
+func ev(ts int64, ip string) event.Event {
+	return event.Event{Time: ts, Kind: event.SSH, IP: ip, Detail: "root", Source: "sshd", Raw: "Failed password for root from " + ip}
 }
 
-func TestAddEventsIdempotent(t *testing.T) {
+func TestAddEventsWithCursor(t *testing.T) {
 	s := open(t)
-	evs := []nflog.Event{att(1, "1.1.1.1"), att(2, "1.1.1.1"), att(2, "2.2.2.2")}
-	n, err := s.AddEvents(evs)
+	n, err := s.AddEvents("sshd", "1:100", []event.Event{ev(1, "203.0.113.1"), ev(2, "203.0.113.1"), ev(2, "203.0.113.1")})
 	if err != nil || n != 3 {
-		t.Fatalf("first add %d %v", n, err)
+		t.Fatalf("add %d %v", n, err)
 	}
-	n, err = s.AddEvents(append(evs, att(3, "3.3.3.3")))
-	if err != nil || n != 1 {
-		t.Fatalf("second add %d %v", n, err)
+	if c, _ := s.Cursor("sshd"); c != "1:100" {
+		t.Fatalf("cursor %q", c)
 	}
 	all, _ := s.Events(EventQuery{Limit: 100})
-	if len(all) != 4 {
-		t.Fatalf("total %d", len(all))
+	if len(all) != 3 || all[0].Source != "sshd" || all[0].Detail != "root" || all[0].ID == 0 {
+		t.Fatalf("events %+v", all)
+	}
+}
+
+func TestCursorWithEvents(t *testing.T) {
+	s := open(t)
+	s.AddEvents("sshd", "1:10", nil)
+	s.DB().Exec(`DROP TABLE events`) // every insert now fails
+	if _, err := s.AddEvents("sshd", "1:20", []event.Event{ev(1, "203.0.113.1")}); err == nil {
+		t.Fatal("no error")
+	}
+	if c, _ := s.Cursor("sshd"); c != "1:10" {
+		t.Fatalf("cursor moved without its events: %q", c)
+	}
+}
+
+func TestEventsByNetworkAndKind(t *testing.T) {
+	s := open(t)
+	s.AddEvents("x", "", []event.Event{ev(1, "203.0.113.1"), ev(2, "203.0.113.200"), ev(3, "198.51.100.1"),
+		{Time: 4, Kind: event.Scan, IP: "203.0.113.9", Detail: "tcp/22"}, ev(5, "2001:db8::1"), ev(6, "2001:db8:1::1")})
+	got, _ := s.Events(EventQuery{Network: "203.0.113.0/24"})
+	if len(got) != 3 {
+		t.Fatalf("by /24: %d", len(got))
+	}
+	got, _ = s.Events(EventQuery{Network: "203.0.113.0/24", Kind: event.SSH})
+	if len(got) != 2 {
+		t.Fatalf("by kind: %d", len(got))
+	}
+	got, _ = s.Events(EventQuery{Network: "2001:db8::/64"})
+	if len(got) != 1 || got[0].IP != "2001:db8::1" {
+		t.Fatalf("by /64: %+v", got)
+	}
+	got, _ = s.Events(EventQuery{Since: 5})
+	if len(got) != 2 || got[0].Time != 6 {
+		t.Fatalf("since, newest first: %+v", got)
+	}
+}
+
+func TestEventsByIDs(t *testing.T) {
+	s := open(t)
+	s.AddEvents("x", "", []event.Event{ev(1, "203.0.113.1"), ev(2, "203.0.113.2")})
+	all, _ := s.Events(EventQuery{})
+	got, err := s.EventsByID([]int64{all[1].ID})
+	if err != nil || len(got) != 1 || got[0].IP != all[1].IP {
+		t.Fatalf("got %+v %v", got, err)
+	}
+}
+
+func TestPruneEvents(t *testing.T) {
+	s := open(t)
+	s.AddEvents("x", "", []event.Event{ev(1, "203.0.113.1"), ev(100, "203.0.113.1")})
+	if n, err := s.PruneEvents(50); err != nil || n != 1 {
+		t.Fatalf("pruned %d %v", n, err)
+	}
+	if all, _ := s.Events(EventQuery{}); len(all) != 1 || all[0].Time != 100 {
+		t.Fatalf("left %+v", all)
 	}
 }
 
 func TestBanRoundTrip(t *testing.T) {
 	s := open(t)
-	b := &Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "R1", Reason: "r", Created: 10, Active: true}
+	b := &Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "ssh", Reason: "r", Created: 10, Active: true, EvidenceIDs: []int64{4, 5}}
 	if err := s.PutBan(b); err != nil {
 		t.Fatal(err)
 	}
 	act, _ := s.ActiveBans()
-	if len(act) != 1 || act[0].Network != "203.0.113.42/32" || act[0].ID == 0 {
+	if len(act) != 1 || act[0].Network != "203.0.113.42/32" || act[0].ID == 0 || len(act[0].EvidenceIDs) != 2 {
 		t.Fatalf("active %+v", act)
 	}
 	if err := s.Unban("203.0.113.42/32", 20); err != nil {
@@ -59,131 +113,77 @@ func TestBanRoundTrip(t *testing.T) {
 	}
 }
 
+func TestBanStrikes(t *testing.T) {
+	s := open(t)
+	s.PutBan(&Ban{Network: "203.0.113.4/32", Source: "rule", Created: 1, Active: true, Strikes: 2})
+	if b, _ := s.BanByNetwork("203.0.113.4/32"); b.Strikes != 2 {
+		t.Fatalf("got %+v", b)
+	}
+	s.ResetStrikes("203.0.113.4/32")
+	if b, _ := s.BanByNetwork("203.0.113.4/32"); b.Strikes != 0 {
+		t.Fatalf("not reset %+v", b)
+	}
+}
+
 func TestSettingsDefaults(t *testing.T) {
-	st, err := open(t).Settings()
-	want := Settings{DryRun: true, R1Bans: 2, R2IPs: 3, R2Days: 30, R3Attempts: 10, R3Minutes: 60, Escalate: true, FirstDays: 90, SecondDays: 365, RemindDays: 14}
-	if err != nil || st != want {
+	s := open(t)
+	st, err := s.Settings()
+	if err != nil || !st.DryRun || st.SSH.Count != 5 || st.FirstDays != 90 || len(st.ProbePaths) == 0 {
 		t.Fatalf("got %+v %v", st, err)
 	}
 }
 
-func TestSettingsSave(t *testing.T) {
+func TestSettingsSaveKeepsNewDefaults(t *testing.T) {
 	s := open(t)
-	want := Settings{DryRun: false, R1Bans: 3, R2IPs: 4, R2Days: 10, R3Attempts: 20, R3Minutes: 30}
-	if err := s.SaveSettings(want); err != nil {
-		t.Fatal(err)
+	// a stored copy from an older version without "login"
+	s.DB().Exec(`INSERT INTO settings(id,json) VALUES(1,'{"dryRun":false,"ssh":{"count":3,"minutes":5}}')`)
+	st, _ := s.Settings()
+	if st.DryRun || st.SSH.Count != 3 || st.Login.Count != 5 {
+		t.Fatalf("got %+v", st)
 	}
-	if got, _ := s.Settings(); got != want {
-		t.Fatalf("got %+v", got)
-	}
-}
-
-func TestEventsByNetwork(t *testing.T) {
-	s := open(t)
-	s.AddEvents([]nflog.Event{att(1, "192.0.2.83"), att(2, "192.0.2.72"), att(3, "9.9.9.9"),
-		{Time: 4, Kind: nflog.Ban, IP: "192.0.2.83/32", Message: "Banning 192.0.2.83/32 for 1 minutes"}})
-	got, err := s.Events(EventQuery{Network: "192.0.2.0/24", Limit: 10})
-	if err != nil || len(got) != 3 {
-		t.Fatalf("got %d %v", len(got), err)
-	}
-	got, _ = s.Events(EventQuery{Network: "192.0.2.83/32", Kind: nflog.Attempt, Limit: 10})
-	if len(got) != 1 {
-		t.Fatalf("kind filter %d", len(got))
+	st.Web.Count = 99
+	s.SaveSettings(st)
+	if st2, _ := s.Settings(); st2.Web.Count != 99 {
+		t.Fatalf("not saved %+v", st2)
 	}
 }
 
 func TestAllowlist(t *testing.T) {
 	s := open(t)
-	s.SetAllow("1.2.3.0/24", "office", true)
-	s.SetAllow("5.6.7.8/32", "", true)
-	s.SetAllow("5.6.7.8/32", "", false)
-	got, _ := s.Allowlist()
-	if len(got) != 1 || got[0] != "1.2.3.0/24" {
-		t.Fatalf("got %v", got)
+	s.SetAllow("203.0.113.0/24", "office", true)
+	s.SetAllow("198.51.100.1/32", "", true)
+	if l, _ := s.Allowlist(); strings.Join(l, ",") != "198.51.100.1/32,203.0.113.0/24" {
+		t.Fatalf("list %v", l)
+	}
+	s.DeleteAllow("203.0.113.0/24")
+	if e, _ := s.AllowEntries(); len(e) != 1 {
+		t.Fatalf("entries %+v", e)
 	}
 }
 
 func TestDecisions(t *testing.T) {
 	s := open(t)
-	s.AddDecision(Decision{Time: 5, Network: "1.1.1.1/32", Rule: "R1", Reason: "x", EvidenceIDs: []int64{1, 2}})
-	d, err := s.Decisions(10)
-	if err != nil || len(d) != 1 || len(d[0].EvidenceIDs) != 2 {
-		t.Fatalf("got %+v %v", d, err)
-	}
-}
-
-func TestHasDecision(t *testing.T) {
-	s := open(t)
-	s.AddDecision(Decision{Time: 5, Network: "1.1.1.1/32", Rule: "R1", Reason: "x"})
-	if ok, _ := s.HasDecision("1.1.1.1/32", "x", false); !ok {
-		t.Fatal("dry decision not found")
-	}
-	if ok, _ := s.HasDecision("1.1.1.1/32", "x", true); ok {
-		t.Fatal("applied found")
-	}
-	if ok, _ := s.HasDecision("1.1.1.1/32", "other reason", false); ok {
-		t.Fatal("applied found")
-	}
-}
-
-// Identical lines within one second are separate events when their Seq differs.
-func TestAddEventsKeepsRepeats(t *testing.T) {
-	s := open(t)
-	a, b := att(5, "1.1.1.1"), att(5, "1.1.1.1")
-	b.Seq = 1
-	if n, err := s.AddEvents([]nflog.Event{a, b}); err != nil || n != 2 {
-		t.Fatalf("got %d %v", n, err)
-	}
-	if n, _ := s.AddEvents([]nflog.Event{a, b}); n != 0 {
-		t.Fatalf("again %d", n)
-	}
-}
-
-// A database from 1.0 (events unique on time and message) is upgraded in place.
-func TestMigratesOldEvents(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "old.db")
-	db, err := sql.Open("sqlite", "file:"+path)
-	if err != nil {
+	d := Decision{Decision: detect.Decision{Time: 5, Network: "192.0.2.9/32", Rule: "web", Reason: "r", EvidenceIDs: []int64{1}, Protected: "home connection (x)"}}
+	if err := s.AddDecision(d); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`CREATE TABLE events(id INTEGER PRIMARY KEY, time INTEGER, kind TEXT, ip TEXT, addr TEXT, ipnum INTEGER,
-  rule INTEGER, service TEXT, user TEXT, raw TEXT, message TEXT, minutes INTEGER, UNIQUE(time, message));
-  CREATE INDEX events_time ON events(time);
-  INSERT INTO events(id,time,kind,ip,addr,ipnum,rule,service,user,raw,message,minutes) VALUES(7,5,'attempt','1.1.1.1','1.1.1.1',16843009,3,'','','','1.1.1.1 matched rule id 3 (x)',0);`); err != nil {
-		t.Fatal(err)
+	got, _ := s.Decisions(10)
+	if len(got) != 1 || got[0].Protected != "home connection (x)" || got[0].Applied || got[0].EvidenceIDs[0] != 1 {
+		t.Fatalf("got %+v", got)
 	}
-	db.Close()
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
+	if ok, _ := s.HasDecision("192.0.2.9/32", "r", false); !ok {
+		t.Fatal("HasDecision false")
 	}
-	defer s.Close()
-	a, b := att(5, "1.1.1.1"), att(5, "1.1.1.1")
-	b.Seq = 1
-	if n, err := s.AddEvents([]nflog.Event{a, b}); err != nil || n != 1 {
-		t.Fatalf("got %d %v", n, err)
-	}
-	if all, err := s.Events(EventQuery{}); err != nil || len(all) != 2 || all[1].ID != 7 {
-		t.Fatalf("events %+v", all)
-	}
-}
-
-func TestBanStrikes(t *testing.T) {
-	s := open(t)
-	s.PutBan(&Ban{Network: "1.2.3.4/32", Source: "rule", Created: 1, Active: true, Strikes: 2})
-	if b, _ := s.BanByNetwork("1.2.3.4/32"); b.Strikes != 2 {
-		t.Fatalf("got %+v", b)
-	}
-	s.ResetStrikes("1.2.3.4/32")
-	if b, _ := s.BanByNetwork("1.2.3.4/32"); b.Strikes != 0 {
-		t.Fatalf("not reset %+v", b)
+	since, _ := s.DecisionsSince(5)
+	if len(since) != 1 {
+		t.Fatalf("since %+v", since)
 	}
 }
 
 func TestBlocklists(t *testing.T) {
 	s := open(t)
 	ls, err := s.Blocklists()
-	if err != nil || len(ls) != 3 || !ls[0].Builtin || !ls[0].On || ls[0].URL != "https://www.spamhaus.org/drop/drop_v4.json" {
+	if err != nil || len(ls) != 3 || !ls[0].Builtin || !ls[0].On || ls[2].URL != "https://lists.blocklist.de/lists/ssh.txt" {
 		t.Fatalf("defaults %+v %v", ls, err)
 	}
 	id, err := s.AddBlocklist("mine", "https://example.com/bad.txt")
@@ -193,9 +193,7 @@ func TestBlocklists(t *testing.T) {
 	if _, err := s.AddBlocklist("again", "https://example.com/bad.txt"); err == nil {
 		t.Fatal("duplicate URL accepted")
 	}
-	if err := s.SaveBlocklistData(id, "192.0.2.0/24\n", 1, 50); err != nil {
-		t.Fatal(err)
-	}
+	s.SaveBlocklistData(id, "192.0.2.0/24\n", 1, 50)
 	s.SaveBlocklistError(id, 60, "timeout")
 	s.AddDropped(map[int64]uint64{id: 7})
 	s.AddDropped(map[int64]uint64{id: 5})
@@ -203,21 +201,11 @@ func TestBlocklists(t *testing.T) {
 	if b.Entries != 1 || b.Updated != 50 || b.Tried != 60 || b.Error != "timeout" || b.Dropped != 12 || !b.On {
 		t.Fatalf("list %+v", b)
 	}
-	if d, _ := s.BlocklistData(id); d != "192.0.2.0/24\n" {
-		t.Fatalf("data %q", d)
-	}
-	s.SetBlocklistOn(id, false)
-	if b, _ := s.Blocklist(id); b.On {
-		t.Fatal("still on")
-	}
 	if err := s.DeleteBlocklist(ls[0].ID); err == nil {
 		t.Fatal("built-in list deleted")
 	}
 	if err := s.DeleteBlocklist(id); err != nil {
 		t.Fatal(err)
-	}
-	if ls, _ := s.Blocklists(); len(ls) != 3 {
-		t.Fatalf("after delete %d", len(ls))
 	}
 }
 

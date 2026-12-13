@@ -1,324 +1,458 @@
-// Package engine runs cowguard's loops: copy NETFILTER_LOG into the store,
-// evaluate the rules, and mirror bans and the allowlist into mailcow.
+// Package engine runs bouncer's loops: read the logs into the store, run the
+// rules, and keep the firewall table in step with the bans.
 package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"log/slog"
-	"net"
-	"strings"
+	"net/netip"
+	"sort"
 	"sync"
 	"time"
 
-	"bouncer/mailcow"
-	"bouncer/nflog"
-	"bouncer/rules"
+	"bouncer/alerts"
+	"bouncer/detect"
+	"bouncer/event"
+	"bouncer/firewall"
+	"bouncer/home"
+	"bouncer/readers"
 	"bouncer/store"
 )
 
-type Engine struct {
-	st  *store.Store
-	mc  *mailcow.Client
-	log *slog.Logger
-	mu  sync.Mutex // serialises Evaluate/Reconcile with actions from the web page
-	// what the latest Evaluate found in dry run (not yet banned, not covered)
-	pending []store.Decision
-	// when the rules last ran, and how many bans that run added
-	lastCheck int64
-	lastNew   int
-	Now       func() int64
+// Source is one log reader. Poll returns the events after cursor and the new cursor.
+type Source interface {
+	Name() string
+	Poll(ctx context.Context, cursor string) ([]event.Event, string, error)
 }
 
-func New(st *store.Store, mc *mailcow.Client, log *slog.Logger) *Engine {
-	return &Engine{st: st, mc: mc, log: log, Now: func() int64 { return time.Now().Unix() }}
+type fileSource struct {
+	name  string
+	tail  *readers.Tail
+	parse func(string) (event.Event, bool)
+}
+
+// FileSource follows a log file and parses each line.
+func FileSource(name string, t *readers.Tail, parse func(string) (event.Event, bool)) Source {
+	return &fileSource{name, t, parse}
+}
+
+func (f *fileSource) Name() string { return f.name }
+func (f *fileSource) Poll(ctx context.Context, cursor string) ([]event.Event, string, error) {
+	lines, next, err := f.tail.Poll(cursor)
+	if err != nil {
+		return nil, cursor, err
+	}
+	var out []event.Event
+	for _, l := range lines {
+		if ev, ok := f.parse(l); ok {
+			out = append(out, ev)
+		}
+	}
+	return out, next, nil
+}
+
+type nflogSource struct{ n *readers.NFLog }
+
+// NFLogSource hands over the firewall drops the NFLOG reader received.
+func NFLogSource(n *readers.NFLog) Source { return nflogSource{n} }
+
+func (s nflogSource) Name() string { return "nflog" }
+func (s nflogSource) Poll(ctx context.Context, cursor string) ([]event.Event, string, error) {
+	if !s.n.Running() {
+		return s.n.Drain(), "", fmt.Errorf("not receiving firewall drops (NFLOG group %d)", s.n.Group)
+	}
+	return s.n.Drain(), "", nil
+}
+
+// SourceHealth is one reader's state, for the page and the alerts.
+type SourceHealth struct {
+	Name         string `json:"name"`
+	LastActivity int64  `json:"lastActivity"` // new lines or events
+	LastEvent    int64  `json:"lastEvent"`
+	Events       int    `json:"events"` // since start
+	Error        string `json:"error"`
+	ErrorSince   int64  `json:"errorSince"`
+}
+
+type Engine struct {
+	St      *store.Store
+	Sources []Source
+	Table   *firewall.Table
+	Home    *home.Resolver
+	Alerts  *alerts.Alerter
+	// Lists returns the blocklists for the table, without protected networks
+	Lists            func(allow []string) ([]firewall.List, int)
+	OpenTCP, OpenUDP []uint16
+	LogGroup         uint16
+	Log              *slog.Logger
+	Now              func() int64
+
+	mu        sync.Mutex // serialises Evaluate/Reconcile with actions from the web page
+	pending   []store.Decision
+	lastCheck int64
+	lastNew   int
+	lastHash  [32]byte
+	lastApply int64
+	listCount int
+
+	hmu    sync.Mutex
+	health map[string]*SourceHealth
 }
 
 // Lock lets callers (the web API) change bans without racing a reconcile.
 func (e *Engine) Lock()   { e.mu.Lock() }
 func (e *Engine) Unlock() { e.mu.Unlock() }
 
+func (e *Engine) now() int64 {
+	if e.Now != nil {
+		return e.Now()
+	}
+	return time.Now().Unix()
+}
+
 const (
-	logCap   = 10000 // mailcow trims NETFILTER_LOG to this many entries
-	logPage  = 1000
-	logSlack = 5 // seconds; entries are pushed in time order, give or take this much
+	stallAfter = 30 * 60 // a reader with no lines this long, after having had some…
+	stallSeen  = 86400   // …in the day before, is reported
+	errorAfter = 5 * 60  // a reader failing this long is reported
+	homeAfter  = 3600    // a home name failing to resolve this long is reported
 )
 
-// Collect copies new NETFILTER_LOG entries into the store. It reads back from the
-// newest entry until it reaches entries older than the newest one stored, so
-// nothing is skipped after downtime or a flood, and numbers repeated identical
-// entries so that a burst of the same line in one second counts every attempt.
-func (e *Engine) Collect(ctx context.Context) (int, error) {
-	cutoff := int64(-1 << 62) // empty store: read the whole list
-	if last, err := e.st.Events(store.EventQuery{Limit: 1}); err != nil {
-		return 0, err
-	} else if len(last) == 1 {
-		cutoff = last[0].Time - logSlack
+func (e *Engine) problem(ctx context.Context, key, title, text string) {
+	if e.Alerts != nil {
+		e.Alerts.Problem(ctx, key, title, text)
 	}
-	var evs []nflog.Event // newest first
-	for from := int64(0); from < logCap; from += logPage {
-		lines, err := e.mc.ReadLog(ctx, from, logPage)
-		if err != nil {
-			return 0, err
+}
+
+func (e *Engine) clear(ctx context.Context, key, text string) {
+	if e.Alerts != nil {
+		e.Alerts.Clear(ctx, key, text)
+	}
+}
+
+// Collect reads every source into the store, each with its cursor.
+func (e *Engine) Collect(ctx context.Context) error {
+	now := e.now()
+	var firstErr error
+	for _, src := range e.Sources {
+		name := src.Name()
+		e.hmu.Lock()
+		if e.health == nil {
+			e.health = map[string]*SourceHealth{}
 		}
-		reached := false
-		for _, l := range lines {
-			ev, err := nflog.Parse(l)
-			if err != nil {
+		h := e.health[name]
+		if h == nil {
+			h = &SourceHealth{Name: name}
+			e.health[name] = h
+		}
+		e.hmu.Unlock()
+
+		cur, err := e.St.Cursor(name)
+		if err != nil {
+			return err
+		}
+		evs, next, perr := src.Poll(ctx, cur)
+		if len(evs) > 0 || next != cur {
+			if _, err := e.St.AddEvents(name, next, evs); err != nil {
+				firstErr = err
 				continue
 			}
-			evs = append(evs, ev)
-			reached = reached || ev.Time < cutoff
 		}
-		if reached || len(lines) < logPage {
-			break
+		e.hmu.Lock()
+		if len(evs) > 0 || (next != cur && cur != "") {
+			h.LastActivity = now
+		}
+		if len(evs) > 0 {
+			h.LastEvent, h.Events = evs[len(evs)-1].Time, h.Events+len(evs)
+		}
+		if perr != nil {
+			if h.ErrorSince == 0 {
+				h.ErrorSince = now
+			}
+			h.Error = perr.Error()
+		} else {
+			h.Error, h.ErrorSince = "", 0
+		}
+		snap := *h
+		e.hmu.Unlock()
+
+		key := "reader:" + name
+		switch {
+		case snap.Error != "" && now-snap.ErrorSince >= errorAfter:
+			e.problem(ctx, key, "bouncer can't read "+name, snap.Error)
+		case snap.Error == "" && snap.LastActivity > 0 && now-snap.LastActivity >= stallAfter && now-snap.LastActivity < stallSeen:
+			e.problem(ctx, key, "bouncer: "+name+" log is silent",
+				fmt.Sprintf("No new lines from %s for %d minutes. Is the log still written where bouncer reads it?", name, (now-snap.LastActivity)/60))
+		case snap.Error == "" && now-snap.LastActivity < stallAfter:
+			e.clear(ctx, key, name+" is read again.")
 		}
 	}
-	// oldest first, numbering identical entries from the oldest: entries that were
-	// stored earlier keep their number, so only new repeats are added
-	type key struct {
-		t int64
-		m string
+	return firstErr
+}
+
+// Health returns every reader's state.
+func (e *Engine) Health() []SourceHealth {
+	e.hmu.Lock()
+	defer e.hmu.Unlock()
+	out := []SourceHealth{}
+	for _, src := range e.Sources {
+		if h := e.health[src.Name()]; h != nil {
+			out = append(out, *h)
+		} else {
+			out = append(out, SourceHealth{Name: src.Name()})
+		}
 	}
-	seen := map[key]int{}
-	out := make([]nflog.Event, 0, len(evs))
-	for i := len(evs) - 1; i >= 0; i-- {
-		ev := evs[i]
-		k := key{ev.Time, ev.Message}
-		ev.Seq = seen[k]
-		seen[k]++
-		out = append(out, ev)
+	return out
+}
+
+func maxWindow(st store.Settings) int64 {
+	m := 60
+	for _, t := range []detect.Threshold{st.ScanPorts, st.ScanEvents, st.SSH, st.Probe, st.Web, st.Login} {
+		m = max(m, t.Minutes)
 	}
-	return e.st.AddEvents(out)
+	return int64(m) * 60
 }
 
 // Evaluate runs the rules. New decisions are stored; outside dry run they become bans.
+// A decision on a protected network is stored once and never banned.
 func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	st, err := e.st.Settings()
+	st, err := e.St.Settings()
 	if err != nil {
 		return nil, err
 	}
-	now := e.Now()
-	bans, err := e.st.Events(store.EventQuery{Kind: nflog.Ban})
+	now := e.now()
+	evs, err := e.St.Events(store.EventQuery{Since: now - maxWindow(st)})
 	if err != nil {
 		return nil, err
 	}
-	days := st.R2Days
-	if days < 30 {
-		days = 30
-	}
-	atts, err := e.st.Events(store.EventQuery{Kind: nflog.Attempt, Since: now - int64(days)*86400})
+	all, err := e.St.AllBans()
 	if err != nil {
 		return nil, err
 	}
-	all, err := e.st.AllBans()
+	allow, err := e.St.Allowlist()
 	if err != nil {
 		return nil, err
 	}
-	allow, err := e.Allowlist(ctx)
-	if err != nil {
-		return nil, err // never ban without knowing mailcow's allowlist
+	infos := make([]detect.BanInfo, len(all))
+	for i, b := range all {
+		infos[i] = detect.BanInfo{Network: b.Network, Source: b.Source, Created: b.Created, Active: b.Active, Unbanned: b.Unbanned}
 	}
-	seen, err := e.st.RulesByAddr()
-	if err != nil {
-		return nil, err
-	}
-	ds := rules.Evaluate(rules.Input{Now: now, Events: append(bans, atts...), Bans: all, Allow: allow, Settings: st, RulesSeen: seen})
+	ds := detect.Evaluate(detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st})
 	e.pending = nil
-	if st.DryRun {
-		e.pending = append([]store.Decision{}, ds...)
-	}
 	var out []store.Decision
-	for _, d := range ds {
-		d.Applied = !st.DryRun
-		if d.Applied {
-			b := &store.Ban{Network: d.Network, Source: "rule", Rule: d.Rule, Reason: d.Reason, Created: now, Started: now, Active: true, EvidenceIDs: d.EvidenceIDs, Strikes: 1}
-			if old, _ := e.st.BanByNetwork(d.Network); old != nil {
+	for _, dd := range ds {
+		d := store.Decision{Decision: dd}
+		if d.Protected != "" {
+			if seen, _ := e.St.HasDecision(d.Network, d.Reason, false); seen {
+				continue
+			}
+			e.Log.Info("protected, not banned", "network", d.Network, "rule", d.Rule, "why", d.Protected)
+		} else if st.DryRun {
+			e.pending = append(e.pending, d)
+			if seen, _ := e.St.HasDecision(d.Network, d.Reason, false); seen {
+				continue
+			}
+		} else {
+			d.Applied = true
+			b := &store.Ban{Network: d.Network, Source: "rule", Rule: d.Rule, Reason: d.Reason, Created: now, Started: now,
+				Active: true, EvidenceIDs: d.EvidenceIDs, Strikes: 1}
+			if old, _ := e.St.BanByNetwork(d.Network); old != nil {
 				b.Note = old.Note
 				if old.Source == "rule" {
 					b.Strikes = old.Strikes + 1 // it came back after its last ban ended
 				}
 			}
-			if d.Rule == "R2" {
+			if d.Rule == "range" {
 				b.Strikes = max(b.Strikes, 2) // a bad range is a stronger signal
 			}
 			b.Expires = banEnd(st, b)
-			if err := e.st.PutBan(b); err != nil {
+			if err := e.St.PutBan(b); err != nil {
 				return out, err
 			}
-			e.log.Info("ban", "network", d.Network, "rule", d.Rule, "reason", d.Reason)
-		} else if seen, _ := e.st.HasDecision(d.Network, d.Reason, false); seen {
-			continue
+			e.Log.Info("ban", "network", d.Network, "rule", d.Rule, "reason", d.Reason)
 		}
-		if err := e.st.AddDecision(d); err != nil {
+		if err := e.St.AddDecision(d); err != nil {
 			return out, err
 		}
 		out = append(out, d)
 	}
-	e.lastCheck = now
-	e.lastNew = 0
+	e.lastCheck, e.lastNew = now, 0
 	if !st.DryRun {
-		e.lastNew = len(out)
+		for _, d := range out {
+			if d.Applied {
+				e.lastNew++
+			}
+		}
 	}
 	return out, nil
 }
 
-// Reconcile makes mailcow's denylist and allowlist match the store.
+// Allowed returns every network the table must never drop: the fixed ranges,
+// PROTECT, the home connection and the allowlist.
+func (e *Engine) Allowed() ([]netip.Prefix, []string, error) {
+	allow, err := e.St.Allowlist()
+	if err != nil {
+		return nil, nil, err
+	}
+	ps := append(detect.NeverRanges(), detect.Protect()...)
+	if e.Home != nil {
+		ps = append(ps, e.Home.Prefixes()...)
+	}
+	for _, a := range allow {
+		if p, err := detect.ParsePrefix(a); err == nil {
+			ps = append(ps, p)
+		}
+	}
+	return ps, allow, nil
+}
+
+// Reconcile ends expired bans and writes the firewall table when it changed
+// (and every 10 minutes, in case something else removed it).
 func (e *Engine) Reconcile(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	now := e.Now()
-
-	deny, err := e.mc.Denylist(ctx)
-	if err != nil {
-		return err
-	}
-	perm, _ := e.mc.PermBanTimes(ctx)
-
-	// rule bans from before escalating lengths existed get their first step
+	now := e.now()
 	if err := e.applyBanLengths(false); err != nil {
 		return err
 	}
-	// normalized network → every field spelling it in mailcow ("1.2.3.4" and "1.2.3.4/32")
-	inRedis := map[string][]string{}
-	for _, raw := range deny {
-		n := key(raw)
-		inRedis[n] = append(inRedis[n], raw)
-	}
-
-	// expire
-	act, err := e.st.ActiveBans()
+	act, err := e.St.ActiveBans()
 	if err != nil {
 		return err
+	}
+	var bans []netip.Prefix
+	allowP, allow, err := e.Allowed()
+	if err != nil {
+		return err // never write the table without knowing what must not be dropped
 	}
 	for _, b := range act {
 		if b.Expires != nil && *b.Expires <= now {
-			if err := e.st.Unban(b.Network, now); err != nil {
+			if err := e.St.Unban(b.Network, now); err != nil {
 				return err
 			}
-			e.log.Info("expired", "network", b.Network)
+			e.Log.Info("expired", "network", b.Network)
+			continue
 		}
-	}
-
-	// import entries made in mailcow; remove the ones cowguard unbanned
-	for n, raws := range inRedis {
-		b, err := e.st.BanByNetwork(n)
+		p, err := detect.ParsePrefix(b.Network)
 		if err != nil {
-			return err
+			continue
 		}
-		switch {
-		case b == nil:
-			var created int64
-			for _, raw := range raws {
-				created = max(created, perm[raw])
+		if why, prot := detect.Protected(b.Network, allow); prot {
+			e.Log.Debug("ban not applied, protected", "network", b.Network, "why", why)
+			continue
+		}
+		bans = append(bans, p)
+	}
+	spec := firewall.Spec{Allow: allowP, Bans: bans, OpenTCP: e.OpenTCP, OpenUDP: e.OpenUDP, LogGroup: e.LogGroup}
+	if e.Lists != nil {
+		spec.Lists, e.listCount = e.Lists(allow)
+	}
+
+	if e.Home != nil {
+		for _, h := range e.Home.Status() {
+			key := "home:" + h.Name
+			if h.FailingSince > 0 && now-h.FailingSince >= homeAfter {
+				e.problem(ctx, key, "bouncer can't look up "+h.Name,
+					fmt.Sprintf("Looking up %s has failed since %s (%s). The last known address stays protected.", h.Name, time.Unix(h.FailingSince, 0).Format(time.RFC3339), h.Error))
+			} else if h.FailingSince == 0 {
+				e.clear(ctx, key, h.Name+" resolves again.")
 			}
-			if created == 0 {
-				created = now
-			}
-			if err := e.st.PutBan(&store.Ban{Network: n, Source: "mailcow", Reason: "added in mailcow", Created: created, Active: true}); err != nil {
-				return err
-			}
-			e.log.Info("imported", "network", n)
-		case !b.Active && !b.Cleared:
-			// unbanned or expired in cowguard: remove it from mailcow once
-			for _, raw := range raws {
-				if err := e.mc.SetDeny(ctx, raw, false); err != nil {
-					return err
-				}
-			}
-			if err := e.st.MarkCleared(n); err != nil {
-				return err
-			}
-			e.log.Info("removed from denylist", "network", n)
-		case !b.Active:
-			// added again in mailcow after cowguard removed it
-			nb := &store.Ban{Network: n, Source: "mailcow", Reason: "added in mailcow", Note: b.Note, Created: now, Active: true}
-			if err := e.st.PutBan(nb); err != nil {
-				return err
-			}
-			e.log.Info("imported again", "network", n)
 		}
 	}
 
-	// every active ban must be in the denylist
-	act, err = e.st.ActiveBans()
-	if err != nil {
+	hash := sha256.Sum256([]byte(firewall.Script(spec)))
+	if hash == e.lastHash && now-e.lastApply < 600 {
+		return nil
+	}
+	if err := e.Table.Apply(spec); err != nil {
+		e.lastHash = [32]byte{}
+		e.problem(ctx, "nft", "bouncer can't write the firewall table", err.Error()+"\nThe previous table stays in place.")
 		return err
 	}
-	for _, b := range act {
-		if _, ok := inRedis[b.Network]; ok {
-			continue
-		}
-		if b.Source == "mailcow" {
-			// the owner deleted it in mailcow's admin page: respect that
-			if err := e.st.Unban(b.Network, now); err != nil {
-				return err
-			}
-			if err := e.st.MarkCleared(b.Network); err != nil {
-				return err
-			}
-			e.log.Info("deleted in mailcow", "network", b.Network)
-			continue
-		}
-		if err := e.mc.SetDeny(ctx, b.Network, true); err != nil {
-			return err
-		}
-	}
-
-	// allowlist mirror
-	entries, err := e.st.AllowEntries()
-	if err != nil {
-		return err
-	}
-	mcAllow, err := e.mc.Allowlist(ctx)
-	if err != nil {
-		return err
-	}
-	have := map[string]bool{}
-	for _, raw := range mcAllow {
-		have[key(raw)] = true
-	}
-	for _, a := range entries {
-		switch {
-		case a.On && !have[key(a.Network)]:
-			if err := e.mc.SetAllow(ctx, a.Network, true); err != nil {
-				return err
-			}
-			if err := e.st.MarkAllowOurs(a.Network); err != nil {
-				return err
-			}
-		case !a.On && a.Ours:
-			// only remove what cowguard put there; an entry made in mailcow stays
-			if err := e.mc.SetAllow(ctx, a.Network, false); err != nil {
-				return err
-			}
-		}
-		if !a.On {
-			if err := e.st.DeleteAllow(a.Network); err != nil {
-				return err
-			}
-		}
-	}
+	e.lastHash, e.lastApply = hash, now
+	e.clear(ctx, "nft", "The firewall table was written again.")
 	return nil
 }
 
-// Run collects every 10 s and evaluates + reconciles every 30 s until ctx ends.
+// SaveDropped keeps the packet counts of a table about to be replaced (Table.OnReset).
+func (e *Engine) SaveDropped(c firewall.Counters) {
+	lists := map[int64]uint64{}
+	for name, n := range c {
+		if id, ok := firewall.ListID(name); ok {
+			lists[id] += n
+			continue
+		}
+		if name == "ban" || name == "scan" {
+			var old uint64
+			if v, _ := e.St.Get("dropped:" + name); v != "" {
+				fmt.Sscan(v, &old)
+			}
+			e.St.Put("dropped:"+name, fmt.Sprint(old+n))
+		}
+	}
+	e.St.AddDropped(lists)
+}
+
+// ListCount returns how many blocklist networks the table holds.
+func (e *Engine) ListCount() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.listCount
+}
+
+// Summary is the daily alert's content.
+func (e *Engine) Summary(since int64) alerts.Summary {
+	var s alerts.Summary
+	bans, _ := e.St.AllBans()
+	for _, b := range bans {
+		if b.Source == "rule" && b.Created >= since {
+			s.Bans = append(s.Bans, alerts.SummaryBan{Network: b.Network, Rule: b.Rule, Reason: b.Reason})
+		}
+	}
+	sort.Slice(s.Bans, func(i, j int) bool { return s.Bans[i].Network < s.Bans[j].Network })
+	ds, _ := e.St.DecisionsSince(since)
+	for _, d := range ds {
+		sb := alerts.SummaryBan{Network: d.Network, Rule: d.Rule, Reason: d.Reason}
+		switch {
+		case d.Protected != "":
+			sb.Reason = d.Protected
+			s.Protected = append(s.Protected, sb)
+		case !d.Applied:
+			s.WouldBan = append(s.WouldBan, sb)
+		}
+	}
+	return s
+}
+
+// Run collects every 10 s, evaluates and reconciles every 30 s, sends the daily
+// summary and prunes old events, until ctx ends.
 func (e *Engine) Run(ctx context.Context) {
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
+	var lastPrune int64
 	for i := 0; ; i++ {
-		if n, err := e.Collect(ctx); err != nil {
-			e.log.Warn("collect", "err", err)
-		} else if n > 0 {
-			e.log.Debug("collected", "events", n)
+		if err := e.Collect(ctx); err != nil {
+			e.Log.Warn("collect", "err", err)
 		}
 		if i%3 == 0 {
 			if _, err := e.Evaluate(ctx); err != nil {
-				e.log.Warn("evaluate", "err", err)
+				e.Log.Warn("evaluate", "err", err)
 			}
 			if err := e.Reconcile(ctx); err != nil {
-				e.log.Warn("reconcile", "err", err)
+				e.Log.Warn("reconcile", "err", err)
+			}
+			if e.Alerts != nil {
+				e.Alerts.MaybeDaily(ctx, e.Summary)
+			}
+			if now := e.now(); now-lastPrune >= 86400 {
+				if n, err := e.St.PruneEvents(now - 90*86400); err != nil {
+					e.Log.Warn("prune", "err", err)
+				} else if n > 0 {
+					e.Log.Info("pruned old events", "events", n)
+				}
+				lastPrune = now
 			}
 		}
 		select {
@@ -327,34 +461,6 @@ func (e *Engine) Run(ctx context.Context) {
 		case <-tick.C:
 		}
 	}
-}
-
-// Allowlist returns cowguard's allowlist plus mailcow's own F2B_WHITELIST.
-// Host names in mailcow's list are resolved, as mailcow's netfilter does.
-func (e *Engine) Allowlist(ctx context.Context) ([]string, error) {
-	out, err := e.st.Allowlist()
-	if err != nil {
-		return nil, err
-	}
-	mc, err := e.mc.Allowlist(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range mc {
-		if _, err := store.ParsePrefix(entry); err == nil {
-			out = append(out, entry)
-			continue
-		}
-		rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		addrs, err := net.DefaultResolver.LookupHost(rctx, entry)
-		cancel()
-		if err != nil {
-			e.log.Warn("can't resolve mailcow allowlist entry", "entry", entry, "err", err)
-			continue
-		}
-		out = append(out, addrs...)
-	}
-	return out, nil
 }
 
 // Pending returns what the latest evaluation would ban in dry run.
@@ -371,16 +477,11 @@ func (e *Engine) LastCheck() (int64, int) {
 	return e.lastCheck, e.lastNew
 }
 
-// key names a mailcow list field the way cowguard stores networks. Networks wider
-// than cowguard accepts for new bans are still parsed, so they can be unbanned.
-func key(raw string) string {
-	if n, err := rules.Normalize(raw); err == nil {
-		return n
-	}
-	if p, err := store.ParsePrefix(strings.TrimSpace(raw)); err == nil {
-		return p.String()
-	}
-	return raw
+// Rewrite forces the table to be written at the next Reconcile.
+func (e *Engine) Rewrite() {
+	e.mu.Lock()
+	e.lastHash = [32]byte{}
+	e.mu.Unlock()
 }
 
 // banEnd returns when a rule ban on step b.Strikes ends, counted from when the step started:
@@ -417,11 +518,11 @@ func (e *Engine) ApplyBanLengths() error {
 // applyBanLengths gives rule bans without a step their first one (a range its
 // second), with its end date. With all, it also recomputes every rule ban's end date.
 func (e *Engine) applyBanLengths(all bool) error {
-	st, err := e.st.Settings()
+	st, err := e.St.Settings()
 	if err != nil {
 		return err
 	}
-	act, err := e.st.ActiveBans()
+	act, err := e.St.ActiveBans()
 	if err != nil {
 		return err
 	}
@@ -430,16 +531,14 @@ func (e *Engine) applyBanLengths(all bool) error {
 			continue
 		}
 		if b.Strikes == 0 {
-			// made before ban lengths existed: the first step starts now, so an
-			// upgrade never lifts an old ban by itself
-			b.Started = e.Now()
+			b.Started = e.now()
 			b.Strikes = 1
-			if b.Rule == "R2" {
+			if b.Rule == "range" {
 				b.Strikes = 2
 			}
 		}
 		b.Expires = banEnd(st, &b)
-		if err := e.st.PutBan(&b); err != nil {
+		if err := e.St.PutBan(&b); err != nil {
 			return err
 		}
 	}

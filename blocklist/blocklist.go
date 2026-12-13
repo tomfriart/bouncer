@@ -1,26 +1,22 @@
-// Package blocklist drops traffic from public lists of bad networks with an
-// nftables table of cowguard's own (inet cowguard), separate from mailcow's
-// denylist so list size costs nothing.
+// Package blocklist fetches public lists of bad networks for bouncer's firewall table.
 package blocklist
 
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/netip"
-	"os/exec"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 
-	"bouncer/rules"
+	"bouncer/detect"
+	"bouncer/firewall"
 	"bouncer/store"
 )
 
@@ -91,183 +87,20 @@ func Compact(ps []netip.Prefix) []netip.Prefix {
 	return out
 }
 
-// Set is one list's networks, by family.
-type Set struct {
-	ID     int64
-	V4, V6 []netip.Prefix
-}
-
-func elements(ps []netip.Prefix) string {
-	if len(ps) == 0 {
-		return ""
-	}
-	s := make([]string, len(ps))
-	for i, p := range ps {
-		s[i] = p.String()
-	}
-	return " elements = { " + strings.Join(s, ", ") + " }"
-}
-
-// Script returns an nft script that replaces table inet cowguard in one
-// transaction. Without sets it only removes the table.
-func Script(iface string, sets []Set) string {
-	var b strings.Builder
-	b.WriteString("table inet cowguard\ndelete table inet cowguard\n")
-	if len(sets) == 0 {
-		return b.String()
-	}
-	b.WriteString("table inet cowguard {\n")
-	for _, s := range sets {
-		fmt.Fprintf(&b, "\tset l%dv4 { type ipv4_addr; flags interval; auto-merge;%s }\n", s.ID, elements(s.V4))
-		fmt.Fprintf(&b, "\tset l%dv6 { type ipv6_addr; flags interval; auto-merge;%s }\n", s.ID, elements(s.V6))
-	}
-	// mangle priority runs after connection tracking (and before Docker's DNAT), so
-	// "ct state new" drops only connections opened from a listed network; replies to
-	// connections this server opened, such as outgoing mail, still pass
-	b.WriteString("\tchain pre {\n\t\ttype filter hook prerouting priority mangle; policy accept;\n")
-	in := ""
-	if iface != "" {
-		in = fmt.Sprintf("iifname %q ", iface)
-	}
-	for _, s := range sets {
-		fmt.Fprintf(&b, "\t\t%sct state new ip saddr @l%dv4 counter drop comment \"l%d\"\n", in, s.ID, s.ID)
-		fmt.Fprintf(&b, "\t\t%sct state new ip6 saddr @l%dv6 counter drop comment \"l%d\"\n", in, s.ID, s.ID)
-	}
-	b.WriteString("\t}\n}\n")
-	return b.String()
-}
-
-// ValidIface reports whether s can be used as an interface name (empty: all).
-func ValidIface(s string) bool {
-	return s == "" || regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`).MatchString(s)
-}
-
-// parseCounters reads `nft -j list table inet cowguard` and sums the packet
-// counters of the rules of each list (comment "l<id>").
-func parseCounters(js []byte) (map[int64]uint64, error) {
-	var doc struct {
-		Nftables []map[string]json.RawMessage `json:"nftables"`
-	}
-	if err := json.Unmarshal(js, &doc); err != nil {
-		return nil, err
-	}
-	out := map[int64]uint64{}
-	for _, item := range doc.Nftables {
-		raw, ok := item["rule"]
-		if !ok {
-			continue
-		}
-		var r struct {
-			Comment string                       `json:"comment"`
-			Expr    []map[string]json.RawMessage `json:"expr"`
-		}
-		if json.Unmarshal(raw, &r) != nil || !strings.HasPrefix(r.Comment, "l") {
-			continue
-		}
-		id, err := strconv.ParseInt(r.Comment[1:], 10, 64)
-		if err != nil {
-			continue
-		}
-		for _, e := range r.Expr {
-			if c, ok := e["counter"]; ok {
-				var cnt struct {
-					Packets uint64 `json:"packets"`
-				}
-				json.Unmarshal(c, &cnt)
-				out[id] += cnt.Packets
-			}
-		}
-	}
-	return out, nil
-}
-
-// Firewall applies scripts and reads counters.
-type Firewall interface {
-	Apply(script string) error
-	Counters() (map[int64]uint64, error)
-}
-
-// NFT runs the nft command (needs the NET_ADMIN capability).
-type NFT struct{ Bin string }
-
-func (n NFT) bin() string {
-	if n.Bin != "" {
-		return n.Bin
-	}
-	return "nft"
-}
-
-func (n NFT) Apply(script string) error {
-	cmd := exec.Command(n.bin(), "-f", "-")
-	cmd.Stdin = strings.NewReader(script)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if len(msg) > 300 {
-			msg = msg[:300] + "…"
-		}
-		return fmt.Errorf("%v: %s", err, msg)
-	}
-	return nil
-}
-
-func (n NFT) Counters() (map[int64]uint64, error) {
-	out, err := exec.Command(n.bin(), "-j", "list", "table", "inet", "cowguard").Output()
-	if err != nil {
-		return nil, err // no table yet
-	}
-	return parseCounters(out)
-}
-
-// Status is the firewall side, for the page.
-type Status struct {
-	Applied int64  `json:"applied"` // when the table was last written
-	Entries int    `json:"entries"` // networks in it
-	Error   string `json:"error"`
-	Iface   string `json:"iface"`
-}
-
-// Manager fetches the lists and keeps the firewall table in step with them.
+// Manager fetches the lists and keeps good copies in the store; the engine puts
+// them in the firewall table (Lists).
 type Manager struct {
-	St     *store.Store
-	FW     Firewall
-	Client *http.Client
-	Iface  string // only traffic coming in here is dropped; empty: all interfaces
-	UA     string
-	Allow  func(context.Context) ([]string, error) // allowlists; never blocked
-	Now    func() int64
-	Log    *slog.Logger
+	St       *store.Store
+	Client   *http.Client
+	UA       string
+	Now      func() int64
+	Log      *slog.Logger
+	OnChange func() // after a refresh: rewrite the firewall table
 
 	MaxBytes int64 // largest list accepted; 0: 64 MiB
 
 	fetchMu  sync.Mutex   // one round of fetching at a time
 	fetching atomic.Int32 // fetches under way (tests)
-	mu       sync.Mutex   // one rebuild of the table at a time
-	smu      sync.Mutex
-	status   Status
-}
-
-func (m *Manager) Status() Status {
-	m.smu.Lock()
-	defer m.smu.Unlock()
-	s := m.status
-	s.Iface = m.Iface
-	return s
-}
-
-func (m *Manager) setStatus(s Status) {
-	m.smu.Lock()
-	m.status = s
-	m.smu.Unlock()
-}
-
-// Live returns the packet counters since the table was last written.
-func (m *Manager) Live() map[int64]uint64 {
-	c, err := m.FW.Counters()
-	if err != nil {
-		return map[int64]uint64{}
-	}
-	return c
 }
 
 func (m *Manager) fetch(ctx context.Context, url string) ([]netip.Prefix, error) {
@@ -303,9 +136,9 @@ func (m *Manager) fetch(ctx context.Context, url string) ([]netip.Prefix, error)
 // Refresh fetches lists that are switched on and older than a day (all of them
 // with force), then rewrites the firewall table. A failed fetch keeps the last
 // good copy and is retried after an hour.
+// Refresh fetches lists that are switched on and older than a day (all of them
+// with force). A failed fetch keeps the last good copy and is retried after an hour.
 func (m *Manager) Refresh(ctx context.Context, force bool) error {
-	// fetching can take minutes; it does not hold the table lock, so a rebuild
-	// after an allowlist change is not kept waiting
 	m.fetchMu.Lock()
 	defer m.fetchMu.Unlock()
 	ls, err := m.St.Blocklists()
@@ -339,27 +172,21 @@ func (m *Manager) Refresh(ctx context.Context, force bool) error {
 			return err
 		}
 	}
-	return m.Rebuild(ctx)
-}
-
-// Rebuild rewrites the firewall table from the stored copies, e.g. after a list
-// was switched or the allowlist changed.
-func (m *Manager) Rebuild(ctx context.Context) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.rebuild(ctx)
-}
-
-func (m *Manager) rebuild(ctx context.Context) error {
-	allow, err := m.Allow(ctx)
-	if err != nil {
-		return err // never write the table without knowing what must not be blocked
+	if m.OnChange != nil {
+		m.OnChange()
 	}
+	return nil
+}
+
+// Lists returns the switched-on lists from their stored copies, without any
+// network that overlaps a protected one (private ranges, PROTECT, the home
+// connection, allow), and the number of networks in them.
+func (m *Manager) Lists(allow []string) ([]firewall.List, int) {
 	ls, err := m.St.Blocklists()
 	if err != nil {
-		return err
+		return nil, 0
 	}
-	var sets []Set
+	var out []firewall.List
 	total := 0
 	for _, l := range ls {
 		if !l.On {
@@ -372,34 +199,22 @@ func (m *Manager) rebuild(ctx context.Context) error {
 		ps, _ := Parse(strings.NewReader(data), MaxEntries)
 		var keep []netip.Prefix
 		for _, p := range ps {
-			if _, prot := rules.Protected(p.String(), allow); !prot {
+			if _, prot := detect.Protected(p.String(), allow); !prot {
 				keep = append(keep, p)
 			}
 		}
-		s := Set{ID: l.ID}
+		fl := firewall.List{ID: l.ID}
 		for _, p := range Compact(keep) {
 			if p.Addr().Is4() {
-				s.V4 = append(s.V4, p)
+				fl.V4 = append(fl.V4, p)
 			} else {
-				s.V6 = append(s.V6, p)
+				fl.V6 = append(fl.V6, p)
 			}
 		}
-		total += len(s.V4) + len(s.V6)
-		sets = append(sets, s)
+		total += len(fl.V4) + len(fl.V6)
+		out = append(out, fl)
 	}
-	// the counts of the table that is about to be replaced; kept only once it is
-	counts, cerr := m.FW.Counters()
-	if err := m.FW.Apply(Script(m.Iface, sets)); err != nil {
-		st := m.Status()
-		st.Error = "cowguard can't change the firewall (does the container have the NET_ADMIN capability?): " + err.Error()
-		m.setStatus(st)
-		return err
-	}
-	if cerr == nil {
-		m.St.AddDropped(counts)
-	}
-	m.setStatus(Status{Applied: m.Now(), Entries: total})
-	return nil
+	return out, total
 }
 
 // capped reads at most left bytes and fails past that, so a cut-off list is
