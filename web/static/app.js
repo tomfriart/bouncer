@@ -8,11 +8,14 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const fmtN = (n) => (n ?? 0).toLocaleString("en-GB");
 
 // fixed kind → colour slot order (never cycled)
-const KIND_ORDER = ["scan", "ssh", "probe", "web", "login"];
-const KIND_NAMES = { scan: "port scan", ssh: "SSH login", probe: "probe", web: "web error", login: "Pangolin login" };
+// new kinds are appended, so the colours of the older ones stay
+const KIND_ORDER = ["scan", "ssh", "probe", "web", "login", "exploit", "agent", "nohost"];
+const KIND_NAMES = { scan: "port scan", ssh: "SSH login", probe: "probe", web: "web error", login: "Pangolin login",
+  exploit: "exploit string", agent: "scanner tool", nohost: "no matching site" };
 const slot = (k) => { const i = KIND_ORDER.indexOf(k); return "s" + (i < 0 ? 8 : i + 1); };
 const kindName = (k) => KIND_NAMES[k] || k;
-const RULE_NAMES = { scan: "port scan", ssh: "SSH", probe: "probe", web: "web errors", login: "Pangolin login", range: "bad range" };
+const RULE_NAMES = { scan: "port scan", ssh: "SSH", probe: "probe", web: "web errors", login: "Pangolin login", range: "bad range",
+  trap: "trap port", nohost: "no matching site", exploit: "exploit string", agent: "scanner tool", sshuser: "unused user name", multi: "several kinds" };
 const ruleName = (r) => RULE_NAMES[r] || r;
 
 const state = { bans: [], summary: null, tab: "bans" };
@@ -80,8 +83,8 @@ function showTab(name) {
   if (name === "stats") loadStats();
   if (name === "activity") loadActivity();
   if (name === "allow") loadAllow();
-  if (name === "settings") { loadSettings(); loadNotify(); }
-  if (name === "blocklists") loadBlocklists();
+  if (name === "settings") { loadServices(); loadSettings(); loadEnvProtect(); loadNotify(); }
+  if (name === "blocklists") { loadBlocklists(); loadCountries(); }
   if (name === "bans") loadBans();
 }
 $$(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -126,6 +129,8 @@ async function loadSummary() {
     }
     state.lastSeenCheck = s.lastCheck;
     renderHealth(s);
+    $("#noAgent").hidden = !s.traefikNoAgent;
+    loadNewPorts();
     const fw = s.firewall || {};
     $("#fwBanner").hidden = !fw.error;
     $("#fwText").textContent = fw.error ? `${fw.error} (since ${fmtTime(fw.errorAt)}). The previous table stays in place.` : "";
@@ -426,6 +431,9 @@ async function loadStats() {
     hbars($("#topUsers"), s.users, (x) => `<code>${esc(x.key)}</code>`);
     hbars($("#topCountries"), s.topCountries, (x) => stamp(x.key) + (x.key === "??" ? "unknown" : ""));
     hbars($("#topKinds"), s.kinds, (x) => esc(kindName(x.key)), (x) => slot(x.key));
+    $("#suggestBox").hidden = !s.suggest?.length;
+    $("#suggest").innerHTML = (s.suggest || []).map((x) =>
+      `<li><code>${esc(x.port)}</code> <span class="muted">${fmtN(x.addresses)} addresses</span> <button class="small" data-port="${esc(x.port)}">Add as service</button></li>`).join("");
   } catch (e) { toast(e.message, true); }
 }
 $("#days").addEventListener("change", loadStats);
@@ -483,16 +491,18 @@ $("#allowTable").addEventListener("click", async (ev) => {
 });
 
 // ---- settings
-const THRESHOLDS = ["scanPorts", "scanEvents", "ssh", "probe", "web", "login"];
-const NUMBERS = ["rangeIPs", "rangeDays", "firstDays", "secondDays"];
+const THRESHOLDS = ["scanPorts", "scanEvents", "ssh", "probe", "web", "login", "trap", "sshUser", "exploit", "agent", "nohost", "multi"];
+const NUMBERS = ["rangeIPs", "rangeDays", "firstDays", "secondDays", "scanRate", "scanBurst"];
+// textareas, one entry per line; exploit strings keep their spaces (";cat ")
+const LISTS = ["probePaths", "webIgnore", "trapPorts", "sshUsers", "agents", "catchAll", "protect", "exploits"];
 async function loadSettings() {
   try {
     const s = await api("GET", "/api/v1/settings");
     const f = $("#settings");
     for (const k of THRESHOLDS) { f[k + ".count"].value = s[k].count; f[k + ".minutes"].value = s[k].minutes; }
     for (const k of NUMBERS) f[k].value = s[k];
-    f.probePaths.value = (s.probePaths || []).join("\n");
-    f.webIgnore.value = (s.webIgnore || []).join("\n");
+    for (const k of LISTS) f[k].value = (s[k] || []).join("\n");
+    f.webCodes.value = (s.webCodes || []).join(", ");
     f.dryRun.checked = s.dryRun;
     f.escalate.checked = s.escalate;
   } catch (e) { toast(e.message, true); }
@@ -501,7 +511,8 @@ $("#settings").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = ev.target;
   const body = { dryRun: f.dryRun.checked, escalate: f.escalate.checked,
-    probePaths: f.probePaths.value.split("\n"), webIgnore: f.webIgnore.value.split("\n") };
+    webCodes: f.webCodes.value.split(",").map((x) => x.trim()).filter(Boolean).map(Number) };
+  for (const k of LISTS) body[k] = f[k].value.split("\n").filter((x) => x.trim());
   for (const k of THRESHOLDS) body[k] = { count: Number(f[k + ".count"].value), minutes: Number(f[k + ".minutes"].value) };
   for (const k of NUMBERS) body[k] = Number(f[k].value);
   if (state.summary?.dryRun && !body.dryRun && !confirm("Turn off dry run? The rules will start blocking addresses right away.")) return;
@@ -511,6 +522,157 @@ $("#settings").addEventListener("submit", async (ev) => {
     loadSettings(); loadSummary();
   }
   catch (e) { toast(e.message, true); }
+});
+
+// ---- services
+const FOUND = { forward: "found in the firewall", listening: "listening", manual: "added by you" };
+const MAIL_PORTS = "25/tcp, 110/tcp, 143/tcp, 465/tcp, 587/tcp, 993/tcp, 995/tcp, 4190/tcp";
+state.services = [];
+async function loadServices() {
+  try {
+    const r = await api("GET", "/api/v1/services");
+    state.services = r.services;
+    $("#svcError").hidden = !r.error;
+    $("#svcError").textContent = r.error ? `Finding services failed: ${r.error}. The last ports found stay open.` : "";
+    $("#svcTable tbody").innerHTML = r.services.map((s) => {
+      const manual = s.source === "manual";
+      const ports = manual
+        ? `<input data-act="ports" value="${esc(s.ports.join(", "))}" aria-label="Ports of ${esc(s.name)}">`
+        : esc(s.ports.join(", "));
+      const gone = s.gone?.length ? `<div class="muted small">not found now, kept open for a day: ${esc(s.gone.join(", "))}</div>` : "";
+      return `<tr data-id="${esc(s.id)}">
+        <td><input data-act="name" value="${esc(s.name)}" aria-label="Name of ${esc(s.name)}"></td>
+        <td>${ports}${gone}</td>
+        <td class="muted">${esc(FOUND[s.source] || s.source)}</td>
+        <td><input type="checkbox" data-act="country" ${s.country ? "checked" : ""} aria-label="Country blocking for ${esc(s.name)}"></td>
+        <td><input type="checkbox" data-act="lists" ${s.lists ? "checked" : ""} aria-label="Blocklists for ${esc(s.name)}"></td>
+        <td class="actions">${manual ? '<button class="small danger" data-act="del">Remove</button>' : ""}</td></tr>`;
+    }).join("") || '<tr><td colspan="6" class="muted">No services found yet. Add one below.</td></tr>';
+  } catch (e) { toast(e.message, true); }
+}
+async function saveService(tr) {
+  const s = state.services.find((x) => x.id === tr.dataset.id);
+  if (!s) return;
+  const body = { id: s.id, name: $("[data-act=name]", tr).value.trim(), country: $("[data-act=country]", tr).checked, lists: $("[data-act=lists]", tr).checked };
+  const p = $("[data-act=ports]", tr);
+  if (p) body.ports = p.value;
+  try { await api("PUT", "/api/v1/services", body); toast(`Saved ${body.name || "the service"}.`); }
+  catch (e) { toast(e.message, true); }
+  loadServices(); loadNewPorts();
+}
+$("#svcTable tbody").addEventListener("change", (ev) => {
+  const tr = ev.target.closest("tr[data-id]");
+  if (tr && ev.target.dataset.act) saveService(tr);
+});
+$("#svcTable tbody").addEventListener("click", async (ev) => {
+  const tr = ev.target.closest("tr[data-id]");
+  if (!tr || ev.target.dataset.act !== "del") return;
+  const s = state.services.find((x) => x.id === tr.dataset.id);
+  if (!confirm(`Remove the service ${s ? s.name : ""}? Its ports count as closed again, unless they are found.`)) return;
+  try { await api("DELETE", "/api/v1/services?id=" + encodeURIComponent(tr.dataset.id)); toast("Service removed."); }
+  catch (e) { toast(e.message, true); }
+  loadServices();
+});
+$("#addSvc").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  try {
+    await api("POST", "/api/v1/services", { name: f.name.value.trim(), ports: f.ports.value, country: f.country.checked, lists: f.lists.checked });
+    toast(`Added ${f.name.value.trim()}.`);
+    f.reset();
+    loadServices(); loadNewPorts();
+  } catch (e) { toast(e.message, true); }
+});
+$("#mailPreset").addEventListener("click", () => {
+  const f = $("#addSvc");
+  f.name.value = f.name.value || "Mail";
+  f.ports.value = MAIL_PORTS;
+  f.country.checked = false;
+  f.lists.checked = true;
+});
+$("#suggest").addEventListener("click", (ev) => {
+  const port = ev.target.dataset.port;
+  if (!port) return;
+  showTab("settings");
+  const f = $("#addSvc");
+  f.ports.value = port;
+  f.name.focus();
+  f.scrollIntoView({ behavior: "smooth" });
+});
+
+// new found ports: ask once whether country blocking applies
+async function loadNewPorts() {
+  try {
+    const r = await api("GET", "/api/v1/services");
+    state.newPorts = r.new || [];
+    $("#newPorts").hidden = !state.newPorts.length;
+    $("#newPortsText").textContent = state.newPorts.length
+      ? `${state.newPorts.join(", ")}. Country blocking applies to them now. Exempt them, so people in blocked countries can still reach them?`
+      : "";
+  } catch { /* the summary line shows when bouncer doesn't answer */ }
+}
+async function answerPorts(exempt) {
+  try {
+    await api("POST", "/api/v1/services/answer", { ports: state.newPorts, exempt });
+    toast(exempt ? "Exempted from country blocking." : "Country blocking stays on for them.");
+  } catch (e) { toast(e.message, true); }
+  loadNewPorts();
+  if (state.tab === "settings") loadServices();
+}
+$("#exemptPorts").addEventListener("click", () => answerPorts(true));
+$("#keepPorts").addEventListener("click", () => answerPorts(false));
+
+// what the container's PROTECT setting protects (read only here)
+async function loadEnvProtect() {
+  try {
+    const a = await api("GET", "/api/v1/allow");
+    const env = a.protected.filter((x) => x.why.startsWith("protected by the PROTECT setting")).map((x) => x.network);
+    $("#envProtect").textContent = env.length ? `From the container's PROTECT setting: ${env.join(", ")}.` : "";
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---- countries
+state.countries = [];
+state.chosen = [];
+async function loadCountries() {
+  try {
+    const [list, s] = await Promise.all([api("GET", "/api/v1/countries"), api("GET", "/api/v1/settings")]);
+    state.countries = list;
+    state.chosen = s.countries || [];
+    $("#cState").textContent = list.length ? "" : "The country list appears once the country database is downloaded.";
+    renderCountries();
+  } catch (e) { toast(e.message, true); }
+}
+const countryName = (c) => state.countries.find((x) => x.code === c)?.name || c;
+function renderCountries() {
+  $("#chosen").innerHTML = state.chosen.length
+    ? state.chosen.map((c) => `<span class="tag">${esc(countryName(c))} <button type="button" class="link" data-rm="${esc(c)}" aria-label="Remove ${esc(countryName(c))}">remove</button></span>`).join("")
+    : '<span class="muted">No country is blocked.</span>';
+  const q = $("#cFind").value.trim().toLowerCase();
+  const shown = state.countries.filter((c) => !q || c.name.toLowerCase().includes(q) || c.code.toLowerCase() === q);
+  $("#cList").innerHTML = shown.map((c) =>
+    `<label class="check"><input type="checkbox" value="${esc(c.code)}" ${state.chosen.includes(c.code) ? "checked" : ""}> ${esc(c.name)} <span class="muted small">${esc(c.code)}</span></label>`).join("");
+}
+$("#cFind").addEventListener("input", renderCountries);
+$("#cList").addEventListener("change", (ev) => {
+  const c = ev.target.value;
+  state.chosen = ev.target.checked ? [...state.chosen, c] : state.chosen.filter((x) => x !== c);
+  renderCountries();
+});
+$("#chosen").addEventListener("click", (ev) => {
+  const c = ev.target.dataset.rm;
+  if (!c) return;
+  state.chosen = state.chosen.filter((x) => x !== c);
+  renderCountries();
+});
+$("#countries").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if (state.chosen.length && !confirm(`Block new connections from ${state.chosen.map(countryName).join(", ")}? Services with country blocking off stay reachable.`)) return;
+  try {
+    await api("PUT", "/api/v1/settings", { countries: state.chosen });
+    toast(state.chosen.length ? "Saved countries." : "No country is blocked now.");
+    loadCountries();
+  } catch (e) { toast(e.message, true); }
 });
 
 // ---- blocklists

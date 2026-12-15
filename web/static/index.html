@@ -45,6 +45,24 @@
   </div>
 </section>
 
+<section id="newPorts" class="notice" hidden>
+  <div>
+    <h2>New forwarded ports</h2>
+    <p id="newPortsText"></p>
+  </div>
+  <div class="dry-actions">
+    <button id="keepPorts" class="ghost">Keep country blocking</button>
+    <button id="exemptPorts" class="primary">Exempt them</button>
+  </div>
+</section>
+
+<section id="noAgent" class="notice" hidden>
+  <div>
+    <h2>Traefik logs no User-Agent</h2>
+    <p>The scanner tool rule sees nothing until Traefik keeps that header in its access log. See the README.</p>
+  </div>
+</section>
+
 <section class="counters" aria-label="Summary">
   <div><b id="cBans">–</b><span>banned networks</span></div>
   <div><b id="cNew">–</b><span>new bans in 24 h</span></div>
@@ -82,7 +100,7 @@
 
   <div class="bar filters">
     <label>Source <select id="fSource"><option value="">any</option><option value="rule">rule</option><option value="manual">by hand</option></select></label>
-    <label>Rule <select id="fRule"><option value="">any</option><option>scan</option><option>ssh</option><option>probe</option><option>web</option><option>login</option><option>range</option></select></label>
+    <label>Rule <select id="fRule"><option value="">any</option><option>scan</option><option>ssh</option><option>probe</option><option>web</option><option>login</option><option>trap</option><option>nohost</option><option>exploit</option><option>agent</option><option>sshuser</option><option>multi</option><option>range</option></select></label>
     <label class="grow">Search <input id="fText" type="search" placeholder="address, country, reason or note"></label>
     <span id="banCount" class="muted"></span>
   </div>
@@ -120,7 +138,8 @@
     <figure><h2>Most active addresses</h2><ol id="topIPs" class="hbars"></ol></figure>
     <figure><h2>Most active ranges</h2><ol id="topNets" class="hbars"></ol></figure>
     <figure><h2>Closed ports tried (7 days)</h2><ol id="topPorts" class="hbars"></ol>
-      <p class="muted small">A port you use near the top? Add it to OPEN_PORTS.</p></figure>
+      <div id="suggestBox" hidden><p class="muted small">Many addresses tried these in the last day. If one is a service of yours, add it so its connections stop counting as scans.</p>
+      <ul id="suggest" class="plain"></ul></div></figure>
     <figure><h2>Probe paths</h2><ol id="topPaths" class="hbars"></ol></figure>
     <figure><h2>Usernames tried</h2><ol id="topUsers" class="hbars"></ol></figure>
     <figure><h2>Countries</h2><ol id="topCountries" class="hbars"></ol></figure>
@@ -132,7 +151,7 @@
 <section id="tab-activity" class="tab" hidden>
   <div class="bar">
     <label>Show <select id="aKind"><option value="">everything</option><option value="decision">rule decisions</option>
-      <option value="scan">port scans</option><option value="ssh">SSH</option><option value="probe">probes</option><option value="web">web errors</option><option value="login">Pangolin logins</option></select></label>
+      <option value="scan">port scans</option><option value="ssh">SSH</option><option value="probe">probes</option><option value="exploit">exploit strings</option><option value="agent">scanner tools</option><option value="nohost">no matching site</option><option value="web">web errors</option><option value="login">Pangolin logins</option></select></label>
     <span class="muted">Refreshes every 10 seconds</span>
   </div>
   <ol id="feed" class="feed"></ol>
@@ -148,7 +167,7 @@
   </form>
   <table id="allowTable"><thead><tr><th>Network</th><th>Note</th><th><span class="sr">Actions</span></th></tr></thead><tbody></tbody></table>
   <h2 class="sub-h">Always protected</h2>
-  <p class="muted">Your home connection, the PROTECT setting and private ranges. These come from the container settings and can't be changed here.</p>
+  <p class="muted">Your home connection, the protection settings and private ranges. Change what you protected yourself on the Settings tab; the rest comes from the container settings.</p>
   <table id="protList"><thead><tr><th>Network</th><th>Why</th></tr></thead><tbody></tbody></table>
 </section>
 
@@ -166,30 +185,85 @@
   <p class="muted">A list is any text file with one address or network per line; comments after # or ; are ignored. Lists are fetched once a day.
     Protected networks and the allowlist are never blocked, even when a list names them.
     <button id="blRefresh" class="link" type="button">Fetch all lists now</button></p>
+
+  <h2 class="sub-h">Countries</h2>
+  <form id="countries" class="settings">
+    <fieldset>
+      <legend>Block countries</legend>
+      <p class="muted">Block new connections from these countries, except to services where country blocking is off (Settings, Services). Your home connection, the allowlist and protected networks are never blocked.</p>
+      <p id="chosen" class="chosen"></p>
+      <label>Find a country <input id="cFind" type="search" placeholder="name or code, like NL" autocomplete="off"></label>
+      <div id="cList" class="clist"></div>
+      <p id="cState" class="muted small"></p>
+    </fieldset>
+    <button class="primary">Save countries</button>
+  </form>
 </section>
 
 <!-- Settings -->
 <section id="tab-settings" class="tab" hidden>
+  <div id="services" class="settings">
+    <fieldset>
+      <legend>Services</legend>
+      <p class="muted">Ports in use on this server. Connections to them are never port scans. Choose per service whether country blocking and the blocklists apply to new connections. Bans always apply to every port.</p>
+      <p id="svcError" class="err" hidden></p>
+      <div class="scroll"><table id="svcTable"><thead><tr>
+        <th>Service</th><th>Ports</th><th>Found</th><th>Country blocking</th><th>Blocklists</th><th><span class="sr">Actions</span></th>
+      </tr></thead><tbody></tbody></table></div>
+      <form id="addSvc" class="bar">
+        <label>Name <input name="name" placeholder="Mail" required autocomplete="off"></label>
+        <label class="grow">Ports <input name="ports" placeholder="25/tcp, 587/tcp, 8000-8010/tcp" required autocomplete="off"></label>
+        <label class="check"><input name="country" type="checkbox" checked> Country blocking</label>
+        <label class="check"><input name="lists" type="checkbox" checked> Blocklists</label>
+        <button type="button" id="mailPreset">Mail preset</button>
+        <button class="primary">Add service</button>
+      </form>
+    </fieldset>
+  </div>
   <form id="settings" class="settings">
     <fieldset>
       <legend>Port scans</legend>
       <p>Ban an address that tries <input name="scanPorts.count" type="number" min="0" max="100000"> different closed ports within <input name="scanPorts.minutes" type="number" min="1" max="10080"> minutes,</p>
       <p>or connects to closed ports <input name="scanEvents.count" type="number" min="0" max="100000"> times within <input name="scanEvents.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p>Ban after <input name="trap.count" type="number" min="0" max="100000"> connections to trap ports within <input name="trap.minutes" type="number" min="1" max="10080"> minutes. A trap port that is one of your services never counts.</p>
+      <p>Log at most <input name="scanRate" type="number" min="1" max="1000"> connections a minute per address, in bursts of up to <input name="scanBurst" type="number" min="1" max="5000">.</p>
+      <div class="lists">
+        <label>Trap ports, one per line <textarea name="trapPorts" rows="6" spellcheck="false"></textarea>
+          <span class="muted small">Like 23/tcp or 8000-8010/tcp: ports nobody has a reason to try here.</span></label>
+      </div>
     </fieldset>
     <fieldset>
       <legend>SSH</legend>
       <p>Ban after <input name="ssh.count" type="number" min="0" max="100000"> failed SSH logins within <input name="ssh.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p>Ban after <input name="sshUser.count" type="number" min="0" max="100000"> logins as an unused user name within <input name="sshUser.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <div class="lists">
+        <label>Unused user names, one per line <textarea name="sshUsers" rows="6" spellcheck="false"></textarea>
+          <span class="muted small">Only counts when the user doesn't exist on this server.</span></label>
+      </div>
     </fieldset>
     <fieldset>
       <legend>Web</legend>
       <p>Ban after <input name="probe.count" type="number" min="0" max="100000"> requests for probe paths within <input name="probe.minutes" type="number" min="1" max="10080"> minutes.</p>
-      <p>Ban after <input name="web.count" type="number" min="0" max="100000"> error answers (400, 401, 403, 404) within <input name="web.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p>Ban after <input name="exploit.count" type="number" min="0" max="100000"> requests with exploit strings within <input name="exploit.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p>Ban after <input name="agent.count" type="number" min="0" max="100000"> requests from scanner tools within <input name="agent.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p>Ban after <input name="nohost.count" type="number" min="0" max="100000"> requests for sites this server doesn't have within <input name="nohost.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p>Ban after <input name="web.count" type="number" min="0" max="100000"> error answers within <input name="web.minutes" type="number" min="1" max="10080"> minutes. Error answers: <input name="webCodes" class="codes" placeholder="400, 401, 403, 404" autocomplete="off"></p>
       <p>Ban after <input name="login.count" type="number" min="0" max="100000"> failed Pangolin logins within <input name="login.minutes" type="number" min="1" max="10080"> minutes.</p>
       <div class="lists">
         <label>Probe paths, one per line <textarea name="probePaths" rows="8" spellcheck="false"></textarea>
           <span class="muted small">/path matches the start, *.ext the end, anything else matches anywhere.</span></label>
         <label>Paths that never count as web errors <textarea name="webIgnore" rows="8" spellcheck="false"></textarea></label>
+        <label>Exploit strings, one per line <textarea name="exploits" rows="8" spellcheck="false"></textarea>
+          <span class="muted small">Matched anywhere in the path and query, after decoding.</span></label>
+        <label>Scanner tools, one per line <textarea name="agents" rows="8" spellcheck="false"></textarea>
+          <span class="muted small">Matched anywhere in the User-Agent.</span></label>
+        <label>Catch-all routers, one per line <textarea name="catchAll" rows="3" spellcheck="false"></textarea>
+          <span class="muted small">Traefik router names that answer requests for unknown sites. A request no router took always counts.</span></label>
       </div>
+    </fieldset>
+    <fieldset>
+      <legend>Several kinds</legend>
+      <p>Ban an address that tries <input name="multi.count" type="number" min="0" max="100000"> different kinds of attack within <input name="multi.minutes" type="number" min="1" max="10080"> minutes: port scans, SSH, probes, exploit strings, scanner tools and requests for unknown sites.</p>
     </fieldset>
     <fieldset>
       <legend>Bad range</legend>
@@ -200,6 +274,15 @@
       <label class="check"><input name="escalate" type="checkbox"> Rule bans end, and last longer each time an address comes back</label>
       <p>The first ban lasts <input name="firstDays" type="number" min="1" max="3650"> days, the second <input name="secondDays" type="number" min="1" max="3650"> days, and the third is for good. A banned /24 starts at the second length.</p>
       <p class="muted">Bans you add by hand never end unless you give them an end date. Changing these lengths moves the end dates of current rule bans. Unbanning an address starts its count over.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Protection</legend>
+      <p class="muted">These are never banned or blocked, on top of your home connection and private ranges.</p>
+      <p id="envProtect" class="muted small"></p>
+      <div class="lists">
+        <label>Addresses, networks and host names, one per line <textarea name="protect" rows="4" spellcheck="false"></textarea>
+          <span class="muted small">Host names are looked up every few minutes, like a dynamic DNS name.</span></label>
+      </div>
     </fieldset>
     <fieldset>
       <legend>Enforcement</legend>

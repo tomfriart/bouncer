@@ -337,3 +337,20 @@ func TestCountriesEmptyWithoutDB(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+func TestPageHasServicesAndCountries(t *testing.T) {
+	v := setup(t)
+	page := v.do("GET", "/", "", lan, nil).Body.String()
+	for _, want := range []string{`id="services"`, `id="countries"`, `Mail preset`, `id="newPorts"`, `name="trap.count"`, `name="multi.count"`, `name="protect"`, `id="suggest"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("page lacks %s", want)
+		}
+	}
+	if strings.Contains(page, "OPEN_PORTS") {
+		t.Error("page still sends people to OPEN_PORTS")
+	}
+	js := v.do("GET", "/app.js", "", lan, nil).Body.String()
+	if strings.Contains(js, `"/api/`+`summary`) {
+		t.Error("app.js calls the old API")
+	}
+}

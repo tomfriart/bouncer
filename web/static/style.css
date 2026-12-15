@@ -206,9 +206,23 @@ a.button { display: inline-block; text-decoration: none; border-radius: 4px; pad
 .src { display: inline-flex; align-items: center; gap: .3rem; }
 .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: #9aa3ad; }
 .dot.green { background: var(--s6); } .dot.red { background: var(--s8); }
-.tag.s1, .tag.s2, .tag.s3, .tag.s4, .tag.s5, .tag.s8 { color: #fff; border-color: transparent; }
+.tag.s1, .tag.s2, .tag.s3, .tag.s4, .tag.s5, .tag.s6, .tag.s7, .tag.s8 { color: #fff; border-color: transparent; }
 .small { font-size: .85rem; }
 .sub-h { margin-top: 2rem; }
 .settings .lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; }
 .settings textarea { width: 100%; font-family: var(--mono); font-size: .85rem; }
 .evs .raw { display: block; font-family: var(--mono); font-size: .8rem; color: var(--ink-2); word-break: break-all; }
+
+/* services, countries, port suggestions */
+.bar label.check { flex-direction: row; align-items: center; color: var(--ink); font-size: 1rem; }
+#services fieldset { max-width: none; }
+#svcTable input:not([type="checkbox"]) { width: 100%; min-width: 10rem; }
+#services .bar { margin-top: 1rem; }
+input.codes { width: 12em; }
+.plain { list-style: none; margin: .4rem 0 0; padding: 0; }
+.plain li { display: flex; flex-wrap: wrap; gap: .3rem .6rem; align-items: center; margin-bottom: .35rem; }
+.chosen { display: flex; flex-wrap: wrap; gap: .4rem; margin: .5rem 0; }
+.chosen .tag { margin-left: 0; color: var(--ink); font-size: .9rem; padding: .1rem .5rem; }
+.chosen .tag button { font-size: .85rem; margin-left: .3rem; }
+.clist { max-height: 16rem; overflow-y: auto; border: 1px solid var(--line); padding: .3rem .6rem; columns: 14rem; }
+.clist label.check { margin: .15rem 0; break-inside: avoid; }
