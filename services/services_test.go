@@ -254,3 +254,13 @@ func TestParseNATIptablesNft(t *testing.T) {
 		t.Fatalf("names %v", names)
 	}
 }
+
+func TestCountNATRules(t *testing.T) {
+	b, _ := os.ReadFile("testdata/nat-iptables-nft.json")
+	if n := CountNATRules(b, nil); n != 18 {
+		t.Fatalf("got %d rules", n)
+	}
+	if n := CountNATRules([]byte("{bad")); n != 0 {
+		t.Fatalf("bad json: %d", n)
+	}
+}

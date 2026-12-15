@@ -83,7 +83,8 @@ function showTab(name) {
   if (name === "stats") loadStats();
   if (name === "activity") loadActivity();
   if (name === "allow") loadAllow();
-  if (name === "settings") { loadServices(); loadSettings(); loadEnvProtect(); loadNotify(); }
+  if (name === "services") loadServices();
+  if (name === "settings") { loadSettings(); loadEnvProtect(); loadNotify(); }
   if (name === "blocklists") { loadBlocklists(); loadCountries(); }
   if (name === "bans") loadBans();
 }
@@ -532,6 +533,11 @@ async function loadServices() {
   try {
     const r = await api("GET", "/api/v1/services");
     state.services = r.services;
+    const rd = r.read || {};
+    $("#svcRead").textContent = rd.listed
+      ? `Read ${rd.natRules} NAT rules: ${rd.forwarded} forwarded ports. Listening on this server: ${rd.listening} ports.` +
+        (rd.forwarded ? "" : " No forwarded port was found: if this server forwards ports, add them below.")
+      : "The NAT rules couldn't be read yet. Listening ports are still found.";
     $("#svcError").hidden = !r.error;
     $("#svcError").textContent = r.error ? `Finding services failed: ${r.error}. The last ports found stay open.` : "";
     $("#svcTable tbody").innerHTML = r.services.map((s) => {
@@ -594,7 +600,7 @@ $("#mailPreset").addEventListener("click", () => {
 $("#suggest").addEventListener("click", (ev) => {
   const port = ev.target.dataset.port;
   if (!port) return;
-  showTab("settings");
+  showTab("services");
   const f = $("#addSvc");
   f.ports.value = port;
   f.name.focus();
@@ -618,7 +624,7 @@ async function answerPorts(exempt) {
     toast(exempt ? "Exempted from country blocking." : "Country blocking stays on for them.");
   } catch (e) { toast(e.message, true); }
   loadNewPorts();
-  if (state.tab === "settings") loadServices();
+  if (state.tab === "services") loadServices();
 }
 $("#exemptPorts").addEventListener("click", () => answerPorts(true));
 $("#keepPorts").addEventListener("click", () => answerPorts(false));

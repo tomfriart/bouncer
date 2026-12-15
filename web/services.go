@@ -26,7 +26,7 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []services.Service{}
 	}
-	writeJSON(w, 200, map[string]any{"services": list, "new": portStrings(res.New), "error": msg})
+	writeJSON(w, 200, map[string]any{"services": list, "new": portStrings(res.New), "error": msg, "read": s.eng.Read()})
 }
 
 type serviceIn struct {

@@ -74,6 +74,7 @@
   <button role="tab" data-tab="bans" aria-selected="true">Ban list</button>
   <button role="tab" data-tab="stats" aria-selected="false">Statistics</button>
   <button role="tab" data-tab="activity" aria-selected="false">Activity</button>
+  <button role="tab" data-tab="services" aria-selected="false">Services</button>
   <button role="tab" data-tab="allow" aria-selected="false">Allowlist</button>
   <button role="tab" data-tab="blocklists" aria-selected="false">Blocklists</button>
   <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
@@ -158,6 +159,28 @@
 </section>
 
 <!-- Allowlist -->
+<section id="tab-services" class="tab" hidden>
+  <div id="services" class="settings">
+    <fieldset>
+      <legend>Services</legend>
+      <p class="muted">Ports in use on this server. Connections to them are never port scans. Choose per service whether country blocking and the blocklists apply to new connections. Bans always apply to every port.</p>
+      <p id="svcRead" class="muted small"></p>
+      <p id="svcError" class="err" hidden></p>
+      <div class="scroll"><table id="svcTable"><thead><tr>
+        <th>Service</th><th>Ports</th><th>Found</th><th>Country blocking</th><th>Blocklists</th><th><span class="sr">Actions</span></th>
+      </tr></thead><tbody></tbody></table></div>
+      <form id="addSvc" class="bar">
+        <label>Name <input name="name" placeholder="Mail" required autocomplete="off"></label>
+        <label class="grow">Ports <input name="ports" placeholder="25/tcp, 587/tcp, 8000-8010/tcp" required autocomplete="off"></label>
+        <label class="check"><input name="country" type="checkbox" checked> Country blocking</label>
+        <label class="check"><input name="lists" type="checkbox" checked> Blocklists</label>
+        <button type="button" id="mailPreset">Mail preset</button>
+        <button class="primary">Add service</button>
+      </form>
+    </fieldset>
+  </div>
+</section>
+
 <section id="tab-allow" class="tab" hidden>
   <p class="intro">Addresses here are never banned or blocked. Adding one lifts any ban that overlaps it.</p>
   <form id="addAllow" class="bar">
@@ -210,24 +233,6 @@
 
 <!-- Settings -->
 <section id="tab-settings" class="tab" hidden>
-  <div id="services" class="settings">
-    <fieldset>
-      <legend>Services</legend>
-      <p class="muted">Ports in use on this server. Connections to them are never port scans. Choose per service whether country blocking and the blocklists apply to new connections. Bans always apply to every port.</p>
-      <p id="svcError" class="err" hidden></p>
-      <div class="scroll"><table id="svcTable"><thead><tr>
-        <th>Service</th><th>Ports</th><th>Found</th><th>Country blocking</th><th>Blocklists</th><th><span class="sr">Actions</span></th>
-      </tr></thead><tbody></tbody></table></div>
-      <form id="addSvc" class="bar">
-        <label>Name <input name="name" placeholder="Mail" required autocomplete="off"></label>
-        <label class="grow">Ports <input name="ports" placeholder="25/tcp, 587/tcp, 8000-8010/tcp" required autocomplete="off"></label>
-        <label class="check"><input name="country" type="checkbox" checked> Country blocking</label>
-        <label class="check"><input name="lists" type="checkbox" checked> Blocklists</label>
-        <button type="button" id="mailPreset">Mail preset</button>
-        <button class="primary">Add service</button>
-      </form>
-    </fieldset>
-  </div>
   <form id="settings" class="settings">
     <fieldset>
       <legend>Port scans</legend>

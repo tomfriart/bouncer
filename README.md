@@ -64,7 +64,7 @@ apply to it. It finds them by itself, every 5 minutes:
   those are grouped as "Forwarded by the firewall" and "Published by Docker";
 - **listening ports** of the host itself, such as SSH: "Listening: 22/tcp".
 
-You can add services by hand (Settings, Services), with a **Mail preset** for
+You can add services by hand on the Services tab, with a **Mail preset** for
 the usual mail ports. Per port, a service you added wins over a forward, and a
 forward over a listening socket.
 
@@ -175,7 +175,7 @@ On the VPS, in the folder with Pangolin's `docker-compose.yml`:
    ```
 5. **The page.** Set `LISTEN` to the server's tunnel address and allow the port
    on the tunnel interface only, e.g. `ufw allow in on wg0 to any port 47233 proto tcp`.
-6. **Watch it.** Leave it in dry run for a few days. Check Settings, Services:
+6. **Watch it.** Leave it in dry run for a few days. Check the Services tab:
    every port you use should be there. Check the ban list's *would be banned*
    table and the ports suggested on the Statistics tab. Then press *Start enforcing*.
 
@@ -293,7 +293,7 @@ banned, one per line, on top of `PROTECT`.
 **Alerts**: an [ntfy](https://ntfy.sh) topic URL (with an optional access token)
 and a Discord webhook, each with a test button.
 
-**Services** (Settings): the ports in use, found or added by you, each with
+**Services** (its own tab): the ports in use, found or added by you, each with
 *Country blocking* and *Blocklists* switches. See [Services](#services).
 
 **Blocklists** and **Countries** (Blocklists tab): which lists are on, your own

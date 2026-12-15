@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -409,5 +410,21 @@ func TestHomeCountryAffected(t *testing.T) {
 		if got := homeAffected(c.home, c.chosen, c.allow); got != c.want {
 			t.Errorf("%v %v allow=%v: got %q want %q", c.home, c.chosen, c.allow, got, c.want)
 		}
+	}
+}
+
+func TestServicesRead(t *testing.T) {
+	v := setup(t)
+	v.fw.nat = [][]byte{[]byte(`{"nftables":[{"rule":{"family":"ip","table":"nat","chain":"PREROUTING","expr":[{"match":{"op":"==","left":{"payload":{"protocol":"tcp","field":"dport"}},"right":25}},{"dnat":{"addr":"10.9.0.2"}}]}},{"rule":{"family":"ip","table":"nat","chain":"POSTROUTING","expr":[]}}]}`)}
+	v.eng.Detect(context.Background())
+	var got struct {
+		Read struct {
+			Listed                         bool
+			NATRules, Forwarded, Listening int
+		}
+	}
+	v.get(t, "/api/v1/services", &got)
+	if r := got.Read; !r.Listed || r.NATRules != 2 || r.Forwarded != 1 {
+		t.Fatalf("read %+v", r)
 	}
 }

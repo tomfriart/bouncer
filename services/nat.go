@@ -166,3 +166,23 @@ func rightPorts(proto string, raw json.RawMessage) []Port {
 	}
 	return out
 }
+
+// CountNATRules counts the rules in `nft -j list table` output, for the page's
+// "what was read" line; unreadable output counts 0.
+func CountNATRules(tables ...[]byte) int {
+	n := 0
+	for _, t := range tables {
+		var doc struct {
+			Nftables []map[string]json.RawMessage `json:"nftables"`
+		}
+		if json.Unmarshal(t, &doc) != nil {
+			continue
+		}
+		for _, obj := range doc.Nftables {
+			if _, ok := obj["rule"]; ok {
+				n++
+			}
+		}
+	}
+	return n
+}
