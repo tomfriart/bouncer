@@ -18,6 +18,7 @@ import (
 	"bouncer/firewall"
 	"bouncer/home"
 	"bouncer/readers"
+	"bouncer/services"
 	"bouncer/store"
 )
 
@@ -85,9 +86,17 @@ type Engine struct {
 	// Lists returns the blocklists for the table, without protected networks
 	Lists            func(allow []string) ([]firewall.List, int)
 	OpenTCP, OpenUDP []uint16
-	LogGroup         uint16
-	Log              *slog.Logger
-	Now              func() int64
+	// Listening reads the ports listening on the host (/proc/net)
+	Listening func() ([]services.Port, error)
+	// Countries returns the networks of countries (geo.DB.Networks)
+	Countries func(codes []string) (v4, v6 []netip.Prefix, err error)
+	// Country returns an address's country code, for alerts (geo.DB.Country)
+	Country func(ip string) string
+	// EnvProtectHosts: the host names of PROTECT; the page adds its own
+	EnvProtectHosts []string
+	LogGroup        uint16
+	Log             *slog.Logger
+	Now             func() int64
 
 	mu        sync.Mutex // serialises Evaluate/Reconcile with actions from the web page
 	pending   []store.Decision
@@ -100,6 +109,9 @@ type Engine struct {
 
 	hmu    sync.Mutex
 	health map[string]*SourceHealth
+
+	smu sync.Mutex
+	det detected
 }
 
 // Lock lets callers (the web API) change bans without racing a reconcile.
@@ -209,7 +221,8 @@ func (e *Engine) Health() []SourceHealth {
 
 func maxWindow(st store.Settings) int64 {
 	m := 60
-	for _, t := range []detect.Threshold{st.ScanPorts, st.ScanEvents, st.SSH, st.Probe, st.Web, st.Login} {
+	for _, t := range []detect.Threshold{st.ScanPorts, st.ScanEvents, st.SSH, st.Probe, st.Web, st.Login,
+		st.Trap, st.NoHost, st.Exploit, st.Agent, st.SSHUser, st.Multi} {
 		m = max(m, t.Minutes)
 	}
 	return int64(m) * 60
@@ -241,7 +254,11 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	for i, b := range all {
 		infos[i] = detect.BanInfo{Network: b.Network, Source: b.Source, Created: b.Created, Active: b.Active, Unbanned: b.Unbanned}
 	}
-	ds := detect.Evaluate(detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st})
+	svc, err := e.buildServices(now, false)
+	if err != nil {
+		return nil, err
+	}
+	ds := detect.Evaluate(detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc)})
 	e.pending, e.protected = nil, nil
 	var out []store.Decision
 	for _, dd := range ds {
@@ -354,7 +371,17 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 	for _, p := range e.OpenUDP {
 		open = append(open, firewall.PortRange{Proto: "udp", From: p, To: p})
 	}
-	spec := firewall.Spec{Allow: allowP, Bans: bans, Open: open, LogGroup: e.LogGroup}
+	st, err := e.St.Settings()
+	if err != nil {
+		return err
+	}
+	svc, err := e.buildServices(now, true)
+	if err != nil {
+		return err
+	}
+	spec := firewall.Spec{Allow: allowP, Bans: bans, Open: append(open, ranges(svc.Open)...), LogGroup: e.LogGroup,
+		ListsExempt: ranges(svc.ListsExempt), CountryExempt: ranges(svc.CountryExempt), ScanRate: st.ScanRate, ScanBurst: st.ScanBurst}
+	e.country(ctx, st, &spec)
 	if e.Lists != nil {
 		spec.Lists, e.listCount = e.Lists(allow)
 	}
@@ -442,6 +469,9 @@ func (e *Engine) Run(ctx context.Context) {
 	defer tick.Stop()
 	var lastPrune int64
 	for i := 0; ; i++ {
+		if i%30 == 0 { // every 5 minutes
+			e.Detect(ctx)
+		}
 		if err := e.Collect(ctx); err != nil {
 			e.Log.Warn("collect", "err", err)
 		}

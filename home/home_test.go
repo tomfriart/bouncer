@@ -113,3 +113,22 @@ func TestFailingSince(t *testing.T) {
 		t.Fatalf("not cleared: %+v", st)
 	}
 }
+
+func TestSetNamesKeepsState(t *testing.T) {
+	now := int64(1000)
+	dns := &fakeDNS{addrs: []netip.Addr{netip.MustParseAddr("203.0.113.5")}}
+	r := newRes(memKV{}, dns, &now)
+	r.Refresh(context.Background())
+	dns.err = errors.New("down")
+	r.SetNames([]string{"home.example.net", "other.example.net"})
+	if ps := r.Prefixes(); !has(ps, "203.0.113.5/32") {
+		t.Fatalf("state lost: %v", ps)
+	}
+	if st := r.Status(); len(st) != 2 || st[1].Name != "other.example.net" {
+		t.Fatalf("status %+v", st)
+	}
+	r.SetNames([]string{"other.example.net"})
+	if ps := r.Prefixes(); len(ps) != 0 {
+		t.Fatalf("removed name still protects: %v", ps)
+	}
+}

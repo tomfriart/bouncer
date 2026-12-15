@@ -46,6 +46,8 @@ func (f *fakeSource) Poll(ctx context.Context, cursor string) ([]event.Event, st
 type fakeRunner struct {
 	applied  []string
 	checkErr error
+	nat      [][]byte
+	natErr   error
 }
 
 func (f *fakeRunner) Check(s string) error { return f.checkErr }
@@ -53,7 +55,7 @@ func (f *fakeRunner) Apply(s string) error { f.applied = append(f.applied, s); r
 func (f *fakeRunner) ListJSON() ([]byte, error) {
 	return nil, errors.New("no table")
 }
-func (f *fakeRunner) ListNAT() ([][]byte, error) { return nil, nil }
+func (f *fakeRunner) ListNAT() ([][]byte, error) { return f.nat, f.natErr }
 func (f *fakeRunner) last() string {
 	if len(f.applied) == 0 {
 		return ""
@@ -102,7 +104,7 @@ func setup(t *testing.T, dryRun bool) *env {
 		}}}
 	}}
 	v.e = &Engine{St: st, Sources: []Source{v.src}, Table: &firewall.Table{R: v.fw}, Home: res, Alerts: al,
-		Lists: func([]string) ([]firewall.List, int) { return nil, 0 }, OpenTCP: []uint16{22}, LogGroup: 7,
+		Lists: func([]string) ([]firewall.List, int) { return nil, 0 }, OpenTCP: []uint16{22}, LogGroup: 7, EnvProtectHosts: []string{"home.example.net"},
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: clock}
 	return v
 }

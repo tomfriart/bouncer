@@ -130,3 +130,13 @@ func TestFormatSummary(t *testing.T) {
 		t.Fatalf("%q\n%s", title, text)
 	}
 }
+
+func TestNotifyEveryTime(t *testing.T) {
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	al, a, b := setup(&now)
+	al.Notify(context.Background(), "t", "x")
+	al.Notify(context.Background(), "t", "x")
+	if len(a.msgs) != 2 || len(b.msgs) != 2 {
+		t.Fatalf("ntfy %v discord %v", a.msgs, b.msgs)
+	}
+}

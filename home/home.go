@@ -84,7 +84,10 @@ func (r *Resolver) Refresh(ctx context.Context) {
 			return net.DefaultResolver.LookupNetIP(ctx, "ip", h)
 		}
 	}
-	for _, n := range r.Names {
+	r.mu.Lock()
+	names := append([]string(nil), r.Names...)
+	r.mu.Unlock()
+	for _, n := range names {
 		lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		addrs, err := lookup(lctx, n)
 		cancel()
@@ -92,6 +95,10 @@ func (r *Resolver) Refresh(ctx context.Context) {
 		r.mu.Lock()
 		r.load()
 		s := r.state[n]
+		if s == nil { // the name was removed meanwhile
+			r.mu.Unlock()
+			continue
+		}
 		if err == nil && len(addrs) == 0 {
 			err = errEmpty
 		}
@@ -198,4 +205,26 @@ func (r *Resolver) Status() []NameStatus {
 		out = append(out, ns)
 	}
 	return out
+}
+
+// SetNames replaces the names to protect. Names that stay keep their state.
+func (r *Resolver) SetNames(names []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.load()
+	r.Names = append([]string(nil), names...)
+	keep := map[string]*nameState{}
+	for _, n := range r.Names {
+		s := r.state[n]
+		if s == nil {
+			s = &nameState{}
+			if r.KV != nil {
+				if raw, _ := r.KV.Get("home:" + n); raw != "" {
+					json.Unmarshal([]byte(raw), s)
+				}
+			}
+		}
+		keep[n] = s
+	}
+	r.state = keep
 }

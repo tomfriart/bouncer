@@ -162,3 +162,13 @@ func FormatSummary(s Summary) (title, text string) {
 	title = fmt.Sprintf("bouncer: %d new bans in the last 24 hours", len(s.Bans))
 	return title, strings.TrimRight(b.String(), "\n")
 }
+
+// Notify sends title/text to every channel, every time (an event, not a
+// problem that stays until cleared).
+func (a *Alerter) Notify(ctx context.Context, title, text string) {
+	for _, ch := range a.channels() {
+		if err := ch.Send(ctx, title, text, true); err != nil {
+			a.warn("alert", "channel", ch.Name, "err", err)
+		}
+	}
+}

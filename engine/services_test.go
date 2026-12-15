@@ -1,0 +1,164 @@
+package engine
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"strings"
+	"testing"
+
+	"bouncer/detect"
+	"bouncer/event"
+	"bouncer/readers"
+	"bouncer/services"
+)
+
+// natJSON is `nft -j list table ip nat` with one DNAT rule per port.
+func natJSON(dest string, ports ...int) []byte {
+	var rules []string
+	for _, p := range ports {
+		rules = append(rules, fmt.Sprintf(`{"rule":{"family":"ip","table":"nat","chain":"PREROUTING","expr":[{"match":{"op":"==","left":{"payload":{"protocol":"tcp","field":"dport"}},"right":%d}},{"dnat":{"addr":%q}}]}}`, p, dest))
+	}
+	return []byte(`{"nftables":[` + strings.Join(rules, ",") + `]}`)
+}
+
+func setLine(t *testing.T, script, name string) string {
+	t.Helper()
+	for _, l := range strings.Split(script, "\n") {
+		if strings.Contains(l, "set "+name+" ") {
+			return l
+		}
+	}
+	return ""
+}
+
+func TestServicesOpenPorts(t *testing.T) {
+	v := setup(t, false)
+	v.fw.nat = [][]byte{natJSON("10.9.0.2", 25)}
+	v.e.Detect(v.ctx)
+	v.round(t)
+	if l := setLine(t, v.fw.last(), "open_tcp"); !strings.Contains(l, "25") {
+		t.Fatalf("open_tcp: %q", l)
+	}
+}
+
+func TestDetectErrorKeepsLast(t *testing.T) {
+	v := setup(t, false)
+	v.fw.nat = [][]byte{natJSON("10.9.0.2", 25)}
+	v.e.Detect(v.ctx)
+	v.fw.nat, v.fw.natErr = nil, errors.New("nft: permission denied")
+	v.e.Detect(v.ctx)
+	v.round(t)
+	if l := setLine(t, v.fw.last(), "open_tcp"); !strings.Contains(l, "25") {
+		t.Fatalf("open_tcp after a failed listing: %q", l)
+	}
+	if _, msg := v.e.Services(); !strings.Contains(msg, "permission denied") {
+		t.Fatalf("error %q", msg)
+	}
+}
+
+func TestCountryBlocking(t *testing.T) {
+	v := setup(t, false)
+	s, _ := v.st.Settings()
+	s.Countries = []string{"NL"}
+	v.st.SaveSettings(s)
+	v.e.Countries = func(codes []string) ([]netip.Prefix, []netip.Prefix, error) {
+		if len(codes) != 1 || codes[0] != "NL" {
+			t.Fatalf("codes %v", codes)
+		}
+		return []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}, nil, nil
+	}
+	mail := services.Service{Name: "Mail", Ports: []services.Port{{Proto: "tcp", From: 25, To: 25}}, Country: false, Lists: true}
+	v.st.PutService(&mail)
+	v.round(t)
+	if l := setLine(t, v.fw.last(), "country4"); !strings.Contains(l, "198.51.100.0/24") {
+		t.Fatalf("country4: %q\n%s", l, v.fw.last())
+	}
+	if l := setLine(t, v.fw.last(), "cx_tcp"); !strings.Contains(l, "{ 25 }") {
+		t.Fatalf("cx_tcp: %q", l)
+	}
+}
+
+func TestCountryNeverBlocksHome(t *testing.T) {
+	v := setup(t, false)
+	s, _ := v.st.Settings()
+	s.Countries = []string{"NL"}
+	v.st.SaveSettings(s)
+	v.e.Countries = func([]string) ([]netip.Prefix, []netip.Prefix, error) {
+		return []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, nil, nil
+	}
+	v.round(t)
+	sc := v.fw.last()
+	if !strings.Contains(setLine(t, sc, "allow4"), "192.0.2.77") {
+		t.Fatalf("home not in allow4: %s", setLine(t, sc, "allow4"))
+	}
+	if strings.Index(sc, `comment "allow"`) > strings.Index(sc, `comment "country"`) {
+		t.Fatal("country rule before allow")
+	}
+}
+
+func TestCountryErrorRaisesAlert(t *testing.T) {
+	v := setup(t, false)
+	s, _ := v.st.Settings()
+	s.Countries = []string{"NL"}
+	v.st.SaveSettings(s)
+	v.e.Countries = func([]string) ([]netip.Prefix, []netip.Prefix, error) {
+		return nil, nil, errors.New("the country database isn't downloaded yet")
+	}
+	v.round(t)
+	if strings.Contains(v.fw.last(), "country4") || len(*v.sent) != 1 {
+		t.Fatalf("sent %v", *v.sent)
+	}
+}
+
+func TestSettingsChangedProtects(t *testing.T) {
+	v := setup(t, false)
+	t.Cleanup(func() { detect.SetExtraProtected(nil) })
+	s, _ := v.st.Settings()
+	s.Protect = []string{"198.51.100.4", "other.example.net"}
+	if err := v.e.SettingsChanged(v.ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := detect.Protected("198.51.100.4", nil); !ok {
+		t.Fatal("page address not protected")
+	}
+	names := map[string]bool{}
+	for _, n := range v.e.Home.Status() {
+		names[n.Name] = true
+	}
+	if !names["home.example.net"] || !names["other.example.net"] {
+		t.Fatalf("names %v", names)
+	}
+}
+
+func TestSeenLoginAlerts(t *testing.T) {
+	v := setup(t, false)
+	l := readers.SSHLogin{Time: v.now, User: "deploy", IP: "203.0.113.7"}
+	v.e.SeenLogin(v.ctx, l)
+	if len(*v.sent) != 1 || (*v.sent)[0].title != "bouncer: SSH login from a new address" {
+		t.Fatalf("sent %v", *v.sent)
+	}
+	l.Time += 30 * days
+	v.e.SeenLogin(v.ctx, l)
+	v.e.SeenLogin(v.ctx, readers.SSHLogin{Time: v.now, User: "deploy", IP: "192.0.2.77"})
+	if len(*v.sent) != 1 {
+		t.Fatalf("sent %v", *v.sent)
+	}
+	l.Time += 91 * days
+	v.e.SeenLogin(v.ctx, l)
+	if len(*v.sent) != 2 {
+		t.Fatalf("not alerted after 91 days away: %v", *v.sent)
+	}
+}
+
+func TestTrapUsesOpenPorts(t *testing.T) {
+	v := setup(t, false)
+	v.fw.nat = [][]byte{natJSON("10.9.0.2", 6379)}
+	v.e.Detect(v.ctx)
+	v.src.queue = []event.Event{{Time: v.now, Kind: event.Scan, IP: "203.0.113.5", Detail: "tcp/6379", Source: "nflog"}}
+	v.round(t)
+	if bans, _ := v.st.ActiveBans(); len(bans) != 0 {
+		t.Fatalf("banned for a forwarded port: %+v", bans)
+	}
+}
+
