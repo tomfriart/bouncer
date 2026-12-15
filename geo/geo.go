@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -21,8 +22,16 @@ import (
 type DB struct {
 	mu  sync.RWMutex
 	r   *maxminddb.Reader
+	gen int // counts database loads, for the caches
 	dir string
 	log *slog.Logger
+
+	cmu       sync.Mutex
+	countries []Country
+	cGen      int
+	netKey    string
+	netGen    int
+	v4, v6    []netip.Prefix
 }
 
 const file = "country.mmdb"
@@ -45,6 +54,7 @@ func (d *DB) load() {
 	d.mu.Lock()
 	old := d.r
 	d.r = r
+	d.gen++
 	d.mu.Unlock()
 	if old != nil {
 		old.Close()
@@ -135,4 +145,141 @@ func (d *DB) Country(ip string) string {
 		return "??"
 	}
 	return rec.Country.ISO
+}
+
+// Country is a country of the database.
+type Country struct {
+	Code string `json:"code"` // ISO 3166 alpha-2
+	Name string `json:"name"` // in English
+}
+
+// walk calls f for every network of the database with data, with its record's
+// offset (networks of one country share a record).
+func (d *DB) walk(f func(p netip.Prefix, r maxminddb.Result) bool) error {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.r == nil {
+		return fmt.Errorf("the country database isn't downloaded yet")
+	}
+	for res := range d.r.Networks() {
+		if res.Err() != nil {
+			return res.Err()
+		}
+		if !f(res.Prefix(), res) {
+			break
+		}
+	}
+	return nil
+}
+
+// Countries lists the countries of the database by name; empty without one.
+func (d *DB) Countries() []Country {
+	d.cmu.Lock()
+	defer d.cmu.Unlock()
+	d.mu.RLock()
+	gen, ok := d.gen, d.r != nil
+	d.mu.RUnlock()
+	if !ok {
+		return nil
+	}
+	if d.countries != nil && d.cGen == gen {
+		return d.countries
+	}
+	seen := map[uintptr]bool{}
+	byCode := map[string]string{}
+	d.walk(func(_ netip.Prefix, r maxminddb.Result) bool {
+		if seen[r.Offset()] {
+			return true
+		}
+		seen[r.Offset()] = true
+		var rec struct {
+			Country struct {
+				ISO   string            `maxminddb:"iso_code"`
+				Names map[string]string `maxminddb:"names"`
+			} `maxminddb:"country"`
+		}
+		if r.Decode(&rec) == nil && rec.Country.ISO != "" {
+			name := rec.Country.Names["en"]
+			if name == "" {
+				name = rec.Country.ISO
+			}
+			byCode[rec.Country.ISO] = name
+		}
+		return true
+	})
+	out := make([]Country, 0, len(byCode))
+	for c, n := range byCode {
+		out = append(out, Country{c, n})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	d.countries, d.cGen = out, gen
+	return out
+}
+
+// Networks returns the networks of the given countries (ISO codes). The result
+// is kept until the codes or the database change.
+func (d *DB) Networks(codes []string) (v4, v6 []netip.Prefix, err error) {
+	want := map[string]bool{}
+	for _, c := range codes {
+		want[strings.ToUpper(strings.TrimSpace(c))] = true
+	}
+	keys := make([]string, 0, len(want))
+	for c := range want {
+		keys = append(keys, c)
+	}
+	sort.Strings(keys)
+	key := strings.Join(keys, ",")
+	d.cmu.Lock()
+	defer d.cmu.Unlock()
+	d.mu.RLock()
+	gen, ok := d.gen, d.r != nil
+	d.mu.RUnlock()
+	if !ok {
+		return nil, nil, fmt.Errorf("the country database isn't downloaded yet")
+	}
+	if key == d.netKey && gen == d.netGen {
+		return d.v4, d.v6, nil
+	}
+	codeAt := map[uintptr]string{}
+	var werr error
+	nets := func(yield func(netip.Prefix, string) bool) {
+		werr = d.walk(func(p netip.Prefix, r maxminddb.Result) bool {
+			code, ok := codeAt[r.Offset()]
+			if !ok {
+				r.DecodePath(&code, "country", "iso_code")
+				codeAt[r.Offset()] = code
+			}
+			return yield(p, code)
+		})
+	}
+	v4, v6 = pick(nets, want)
+	if werr != nil {
+		return nil, nil, werr
+	}
+	d.netKey, d.netGen, d.v4, d.v6 = key, gen, v4, v6
+	return v4, v6, nil
+}
+
+// pick returns the networks whose country is wanted; IPv4-mapped IPv6 networks
+// become IPv4 ones.
+func pick(nets func(yield func(netip.Prefix, string) bool), want map[string]bool) (v4, v6 []netip.Prefix) {
+	nets(func(p netip.Prefix, code string) bool {
+		if !want[code] {
+			return true
+		}
+		if a := p.Addr(); a.Is4In6() {
+			bits := p.Bits() - 96
+			if bits < 0 {
+				return true
+			}
+			p = netip.PrefixFrom(a.Unmap(), bits)
+		}
+		if p.Addr().Is4() {
+			v4 = append(v4, p.Masked())
+		} else {
+			v6 = append(v6, p.Masked())
+		}
+		return true
+	})
+	return v4, v6
 }
