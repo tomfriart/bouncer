@@ -229,3 +229,32 @@ func TestOwnAddressesAccepted(t *testing.T) {
 		t.Fatalf("own addresses not accepted before the bans:\n%s", s)
 	}
 }
+
+// Allow mode: everything outside the chosen countries is dropped, still after
+// the server's own addresses and the allow set, and never to exempt ports.
+func TestCountryAllowMode(t *testing.T) {
+	sp := full
+	sp.CountryAllow = true
+	s := Script(sp)
+	for _, want := range []string{
+		`ct state new ip saddr != @country4 meta l4proto tcp tcp dport != @cx_tcp counter drop comment "country"`,
+		`ct state new ip6 saddr != @country6 meta l4proto udp udp dport != @cx_udp counter drop comment "country"`,
+		`ct state new ip saddr != @country4 meta l4proto != { tcp, udp } counter drop comment "country"`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("missing %q in\n%s", want, s)
+		}
+	}
+	if i := strings.Index(s, `comment "country"`); i < strings.Index(s, `comment "allow"`) || i < strings.Index(s, `comment "self"`) {
+		t.Fatal("country rule before the accepts")
+	}
+}
+
+// No countries chosen: no rule, whichever mode (allow mode must not drop everyone).
+func TestCountryAllowEmpty(t *testing.T) {
+	sp := full
+	sp.CountryAllow, sp.Country = true, List{}
+	if strings.Contains(Script(sp), `comment "country"`) {
+		t.Fatal("allow mode without countries writes a rule")
+	}
+}

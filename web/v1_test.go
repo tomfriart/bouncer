@@ -375,3 +375,39 @@ func TestAllowNamesProtectSource(t *testing.T) {
 		t.Fatalf("got %v", why)
 	}
 }
+
+func TestSettingsCountryMode(t *testing.T) {
+	v := setup(t)
+	st, _ := v.st.Settings()
+	if st.CountryMode != "block" {
+		t.Fatalf("default %q", st.CountryMode)
+	}
+	if code, _ := putSettings(v, func(m map[string]any) { m["countryMode"] = "deny" }); code != 400 {
+		t.Fatalf("bad mode: %d", code)
+	}
+	if code, msg := putSettings(v, func(m map[string]any) { m["countryMode"] = "allow" }); code != 200 {
+		t.Fatalf("allow: %d %s", code, msg)
+	}
+	if st, _ := v.st.Settings(); st.CountryMode != "allow" {
+		t.Fatalf("stored %q", st.CountryMode)
+	}
+}
+
+func TestHomeCountryAffected(t *testing.T) {
+	for _, c := range []struct {
+		home, chosen []string
+		allow        bool
+		want         string
+	}{
+		{[]string{"BE"}, []string{"BE", "NL"}, false, "BE"}, // blocking home's country
+		{[]string{"BE"}, []string{"NL"}, false, ""},
+		{[]string{"BE"}, []string{"NL"}, true, "BE"}, // allowing only others
+		{[]string{"BE"}, []string{"BE"}, true, ""},
+		{[]string{"BE"}, nil, true, ""},          // no countries: no rule
+		{[]string{""}, []string{"NL"}, true, ""}, // unknown country
+	} {
+		if got := homeAffected(c.home, c.chosen, c.allow); got != c.want {
+			t.Errorf("%v %v allow=%v: got %q want %q", c.home, c.chosen, c.allow, got, c.want)
+		}
+	}
+}

@@ -190,3 +190,17 @@ func TestFailedListingDoesNotAgeStoredPorts(t *testing.T) {
 		t.Fatalf("a failed listing closed the stored port: %q", l)
 	}
 }
+
+func TestCountryAllowModePassed(t *testing.T) {
+	v := setup(t, false)
+	s, _ := v.st.Settings()
+	s.Countries, s.CountryMode = []string{"NL"}, "allow"
+	v.st.SaveSettings(s)
+	v.e.Countries = func([]string) ([]netip.Prefix, []netip.Prefix, error) {
+		return []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}, nil, nil
+	}
+	v.round(t)
+	if !strings.Contains(v.fw.last(), "ip saddr != @country4") {
+		t.Fatalf("allow mode not written:\n%s", v.fw.last())
+	}
+}

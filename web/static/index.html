@@ -189,10 +189,18 @@
   <h2 class="sub-h">Countries</h2>
   <form id="countries" class="settings">
     <fieldset>
-      <legend>Block countries</legend>
-      <p class="muted">Block new connections from these countries, except to services where country blocking is off (Settings, Services). Your home connection, the allowlist and protected networks are never blocked.</p>
+      <legend>Countries</legend>
+      <p class="radios" role="radiogroup" aria-label="Country mode">
+        <label class="check"><input type="radio" name="countryMode" value="block" checked> Block these countries</label>
+        <label class="check"><input type="radio" name="countryMode" value="allow"> Allow only these countries</label>
+      </p>
+      <p id="cHelp" class="muted">Block new connections from these countries, except to services where country blocking is off (Services tab). Your home connection, the allowlist and protected networks are never blocked.</p>
       <p id="chosen" class="chosen"></p>
-      <label>Find a country <input id="cFind" type="search" placeholder="name or code, like NL" autocomplete="off"></label>
+      <div class="bar">
+        <label class="grow">Find a country <input id="cFind" type="search" placeholder="name or code, like NL" autocomplete="off"></label>
+        <button type="button" id="cAll">Select all</button>
+        <button type="button" id="cNone">Select none</button>
+      </div>
       <div id="cList" class="clist"></div>
       <p id="cState" class="muted small"></p>
     </fieldset>

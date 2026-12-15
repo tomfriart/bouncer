@@ -226,3 +226,4 @@ input.codes { width: 12em; }
 .chosen .tag button { font-size: .85rem; margin-left: .3rem; }
 .clist { max-height: 16rem; overflow-y: auto; border: 1px solid var(--line); padding: .3rem .6rem; columns: 14rem; }
 .clist label.check { margin: .15rem 0; break-inside: avoid; }
+.radios { display: flex; flex-wrap: wrap; gap: .4rem 1.4rem; margin: .2rem 0 .6rem; }

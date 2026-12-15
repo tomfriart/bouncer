@@ -788,6 +788,13 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 		codes = append(codes, c)
 	}
 	st.Countries = codes
+	switch st.CountryMode {
+	case "":
+		st.CountryMode = "block"
+	case "block", "allow":
+	default:
+		return fmt.Errorf("countryMode: %q is not block or allow", st.CountryMode)
+	}
 	return nil
 }
 
@@ -839,21 +846,36 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	warning := s.reconcile(r)
-	if home := s.homeCountry(st.Countries); home != "" {
+	if home := s.homeCountry(st.Countries, st.CountryMode == "allow"); home != "" {
 		warning = strings.TrimSpace(warning + " Your home address is in " + home + ". It stays protected.")
 	}
 	writeJSON(w, 200, map[string]any{"settings": st, "banned": banned, "warning": warning})
 }
 
-// homeCountry returns the name of a chosen country that holds a home address.
-func (s *Server) homeCountry(codes []string) string {
+// homeAffected returns the first home country that the country rule would hit:
+// a blocked one, or in allow mode one that isn't allowed. "" for none.
+func homeAffected(home, chosen []string, allow bool) string {
+	if len(chosen) == 0 {
+		return ""
+	}
+	for _, c := range home {
+		if c != "" && slices.Contains(chosen, c) != allow {
+			return c
+		}
+	}
+	return ""
+}
+
+// homeCountry returns the name of a home address's country that the country
+// rule would hit.
+func (s *Server) homeCountry(codes []string, allow bool) string {
 	if s.geo == nil || s.eng.Home == nil || len(codes) == 0 {
 		return ""
 	}
 	for _, h := range s.eng.Home.Status() {
 		for _, a := range h.Addrs {
-			c := s.geo.Country(a)
-			if !slices.Contains(codes, c) {
+			c := homeAffected([]string{s.geo.Country(a)}, codes, allow)
+			if c == "" {
 				continue
 			}
 			for _, k := range s.geo.Countries() {

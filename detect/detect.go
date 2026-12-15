@@ -54,6 +54,8 @@ type Settings struct {
 	ScanBurst int       `json:"scanBurst"` // and its burst
 	Protect   []string  `json:"protect"`   // extra protected addresses, networks and host names
 	Countries []string  `json:"countries"` // ISO codes whose new connections are dropped
+	// CountryMode: "block" drops the Countries; "allow" drops everything else
+	CountryMode string `json:"countryMode"`
 }
 
 var DefaultTrapPorts = []string{"23/tcp", "2323/tcp", "135/tcp", "139/tcp", "445/tcp", "1433/tcp", "3306/tcp", "3389/tcp",
@@ -69,7 +71,7 @@ var DefaultSettings = Settings{DryRun: true,
 	Trap: Threshold{1, 60}, TrapPorts: DefaultTrapPorts, NoHost: Threshold{2, 60}, CatchAll: []string{},
 	Exploit: Threshold{1, 60}, Exploits: readers.DefaultExploits, Agent: Threshold{1, 60}, Agents: readers.DefaultAgents,
 	SSHUser: Threshold{1, 60}, SSHUsers: DefaultSSHUsers, Multi: Threshold{2, 60},
-	WebCodes: readers.DefaultCodes, ScanRate: 10, ScanBurst: 20, Protect: []string{}, Countries: []string{}}
+	WebCodes: readers.DefaultCodes, ScanRate: 10, ScanBurst: 20, Protect: []string{}, Countries: []string{}, CountryMode: "block"}
 
 // Stored is an event with its database id.
 type Stored struct {

@@ -149,6 +149,7 @@ func (e *Engine) country(ctx context.Context, st store.Settings, spec *firewall.
 		return
 	}
 	spec.Country = firewall.List{V4: v4, V6: v6}
+	spec.CountryAllow = st.CountryMode == "allow"
 	e.clear(ctx, "country", "Country blocking works again.")
 }
 

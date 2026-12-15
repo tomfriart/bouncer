@@ -640,21 +640,33 @@ async function loadCountries() {
     const [list, s] = await Promise.all([api("GET", "/api/v1/countries"), api("GET", "/api/v1/settings")]);
     state.countries = list;
     state.chosen = s.countries || [];
+    $("#countries").countryMode.value = s.countryMode || "block";
     $("#cState").textContent = list.length ? "" : "The country list appears once the country database is downloaded.";
     renderCountries();
   } catch (e) { toast(e.message, true); }
 }
 const countryName = (c) => state.countries.find((x) => x.code === c)?.name || c;
 function renderCountries() {
+  const allow = $("#countries").countryMode.value === "allow";
+  $("#cHelp").textContent = allow
+    ? "Allow new connections only from these countries; block the rest, except to services where country blocking is off (Services tab). Your home connection, the allowlist and protected networks are never blocked. With no country chosen, nothing is blocked."
+    : "Block new connections from these countries, except to services where country blocking is off (Services tab). Your home connection, the allowlist and protected networks are never blocked.";
   $("#chosen").innerHTML = state.chosen.length
     ? state.chosen.map((c) => `<span class="tag">${esc(countryName(c))} <button type="button" class="link" data-rm="${esc(c)}" aria-label="Remove ${esc(countryName(c))}">remove</button></span>`).join("")
-    : '<span class="muted">No country is blocked.</span>';
+    : '<span class="muted">No country chosen. Nothing is blocked.</span>';
   const q = $("#cFind").value.trim().toLowerCase();
   const shown = state.countries.filter((c) => !q || c.name.toLowerCase().includes(q) || c.code.toLowerCase() === q);
   $("#cList").innerHTML = shown.map((c) =>
     `<label class="check"><input type="checkbox" value="${esc(c.code)}" ${state.chosen.includes(c.code) ? "checked" : ""}> ${esc(c.name)} <span class="muted small">${esc(c.code)}</span></label>`).join("");
 }
 $("#cFind").addEventListener("input", renderCountries);
+$("#countries").addEventListener("change", (ev) => { if (ev.target.name === "countryMode") renderCountries(); });
+// select all: every country the search shows (all of them when it is empty)
+$("#cAll").addEventListener("click", () => {
+  for (const x of $$("#cList input")) if (!state.chosen.includes(x.value)) state.chosen.push(x.value);
+  renderCountries();
+});
+$("#cNone").addEventListener("click", () => { state.chosen = []; renderCountries(); });
 $("#cList").addEventListener("change", (ev) => {
   const c = ev.target.value;
   state.chosen = ev.target.checked ? [...state.chosen, c] : state.chosen.filter((x) => x !== c);
@@ -668,10 +680,15 @@ $("#chosen").addEventListener("click", (ev) => {
 });
 $("#countries").addEventListener("submit", async (ev) => {
   ev.preventDefault();
-  if (state.chosen.length && !confirm(`Block new connections from ${state.chosen.map(countryName).join(", ")}? Services with country blocking off stay reachable.`)) return;
+  const mode = $("#countries").countryMode.value;
+  const names = state.chosen.length > 8 ? `${state.chosen.length} countries` : state.chosen.map(countryName).join(", ");
+  const ask = mode === "allow"
+    ? `Allow new connections only from ${names}, and block every other country? Services with country blocking off stay reachable.`
+    : `Block new connections from ${names}? Services with country blocking off stay reachable.`;
+  if (state.chosen.length && !confirm(ask)) return;
   try {
-    await api("PUT", "/api/v1/settings", { countries: state.chosen });
-    toast(state.chosen.length ? "Saved countries." : "No country is blocked now.");
+    const r = await api("PUT", "/api/v1/settings", { countries: state.chosen, countryMode: mode });
+    toast(r.warning || (state.chosen.length ? "Saved countries." : "No country is chosen now. Nothing is blocked."));
     loadCountries();
   } catch (e) { toast(e.message, true); }
 });

@@ -41,6 +41,9 @@ type Spec struct {
 	Bans    []netip.Prefix // every packet dropped
 	Lists   []List         // new connections dropped, except to ListsExempt ports
 	Country List           // new connections dropped, except to CountryExempt ports; ID unused; empty: off
+	// CountryAllow: Country holds the allowed countries; new connections from
+	// everywhere else are dropped (same exempt ports). Empty Country: no rule.
+	CountryAllow bool
 	// Open: service ports, connections to them are not scans
 	Open, ListsExempt, CountryExempt []PortRange
 	LogGroup                         uint16 // NFLOG group for connections to closed ports; 0 = off
@@ -160,20 +163,24 @@ func Script(s Spec) string {
 	b.WriteString("\t\tip saddr @ban4 counter drop comment \"ban\"\n")
 	b.WriteString("\t\tip6 saddr @ban6 counter drop comment \"ban\"\n")
 	// new connections from a set, except to the exempt ports; other protocols always
-	drops := func(set4, set6, exempt, comment string) {
+	drops := func(set4, set6, exempt, comment string, outside bool) {
+		op := ""
+		if outside {
+			op = "!= "
+		}
 		for _, f := range []struct{ fam, set string }{{"ip", set4}, {"ip6", set6}} {
 			for _, proto := range []string{"tcp", "udp"} {
-				fmt.Fprintf(&b, "\t\tct state new %s saddr @%s meta l4proto %s %s dport != @%s_%s counter drop comment %q\n",
-					f.fam, f.set, proto, proto, exempt, proto, comment)
+				fmt.Fprintf(&b, "\t\tct state new %s saddr %s@%s meta l4proto %s %s dport != @%s_%s counter drop comment %q\n",
+					f.fam, op, f.set, proto, proto, exempt, proto, comment)
 			}
-			fmt.Fprintf(&b, "\t\tct state new %s saddr @%s meta l4proto != { tcp, udp } counter drop comment %q\n", f.fam, f.set, comment)
+			fmt.Fprintf(&b, "\t\tct state new %s saddr %s@%s meta l4proto != { tcp, udp } counter drop comment %q\n", f.fam, op, f.set, comment)
 		}
 	}
 	for _, l := range s.Lists {
-		drops(fmt.Sprintf("l%dv4", l.ID), fmt.Sprintf("l%dv6", l.ID), "lx", fmt.Sprintf("l%d", l.ID))
+		drops(fmt.Sprintf("l%dv4", l.ID), fmt.Sprintf("l%dv6", l.ID), "lx", fmt.Sprintf("l%d", l.ID), false)
 	}
 	if country {
-		drops("country4", "country6", "cx", "country")
+		drops("country4", "country6", "cx", "country", s.CountryAllow)
 	}
 	if s.LogGroup > 0 {
 		rate, burst := s.ScanRate, s.ScanBurst
