@@ -15,12 +15,12 @@ func TestParseSSH(t *testing.T) {
 		name, line, ip, detail string
 	}{
 		{"failed password", "2026-12-13T10:00:01.123456+01:00 vps sshd[12]: Failed password for root from 203.0.113.5 port 50122 ssh2", "203.0.113.5", "root"},
-		{"failed invalid", "2026-12-13T10:00:01+01:00 vps sshd[12]: Failed password for invalid user admin from 203.0.113.6 port 1 ssh2", "203.0.113.6", "admin"},
+		{"failed invalid", "2026-12-13T10:00:01+01:00 vps sshd[12]: Failed password for invalid user admin from 203.0.113.6 port 1 ssh2", "203.0.113.6", "invalid user admin"},
 		{"failed publickey", "2026-12-13T10:00:01+01:00 vps sshd-session[9]: Failed publickey for git from 2001:db8::7 port 1 ssh2", "2001:db8::7", "git"},
-		{"invalid user", "2026-12-13T10:00:01+01:00 vps sshd[12]: Invalid user oracle from 198.51.100.9 port 4242", "198.51.100.9", "oracle"},
-		{"invalid empty user", "2026-12-13T10:00:01+01:00 vps sshd[12]: Invalid user  from 198.51.100.9 port 4242", "198.51.100.9", ""},
+		{"invalid user", "2026-12-13T10:00:01+01:00 vps sshd[12]: Invalid user oracle from 198.51.100.9 port 4242", "198.51.100.9", "invalid user oracle"},
+		{"invalid empty user", "2026-12-13T10:00:01+01:00 vps sshd[12]: Invalid user  from 198.51.100.9 port 4242", "198.51.100.9", "invalid user"},
 		{"closed preauth", "2026-12-13T10:00:01+01:00 vps sshd[12]: Connection closed by authenticating user root 203.0.113.8 port 6 [preauth]", "203.0.113.8", "root"},
-		{"disconnected", "2026-12-13T10:00:01+01:00 vps sshd[12]: Disconnected from invalid user test 203.0.113.9 port 7 [preauth]", "203.0.113.9", "test"},
+		{"disconnected", "2026-12-13T10:00:01+01:00 vps sshd[12]: Disconnected from invalid user test 203.0.113.9 port 7 [preauth]", "203.0.113.9", "invalid user test"},
 		{"negotiate", "2026-12-13T10:00:01+01:00 vps sshd[12]: Unable to negotiate with 192.0.2.10 port 8: no matching key exchange method found.", "192.0.2.10", "negotiate"},
 		{"banner", "2026-12-13T10:00:01+01:00 vps sshd[12]: banner exchange: Connection from 192.0.2.11 port 9: invalid format", "192.0.2.11", "banner"},
 	}
@@ -92,5 +92,55 @@ func TestParseSSHGarbage(t *testing.T) {
 		if ok && strings.Contains(l, "not.an.ip") {
 			t.Fatal("non-address accepted")
 		}
+	}
+}
+
+func sshLine(msg string) string { return "2026-12-13T10:00:01+01:00 vps sshd[12]: " + msg }
+
+func TestParseSSHInvalidUserDetail(t *testing.T) {
+	for _, l := range []string{
+		"Invalid user admin from 203.0.113.5 port 1",
+		"Failed password for invalid user admin from 203.0.113.5 port 1 ssh2",
+		"Connection closed by invalid user admin 203.0.113.5 port 1 [preauth]",
+		"Disconnected from invalid user admin 203.0.113.5 port 1 [preauth]",
+	} {
+		ev, ok := ParseSSH(sshLine(l), sshNow)
+		if !ok || ev.Detail != "invalid user admin" {
+			t.Errorf("%q: got %q %v", l, ev.Detail, ok)
+		}
+	}
+	if ev, _ := ParseSSH(sshLine("Failed password for root from 203.0.113.5 port 1 ssh2"), sshNow); ev.Detail != "root" {
+		t.Errorf("root: %q", ev.Detail)
+	}
+}
+
+func TestParseSSHMaxAuth(t *testing.T) {
+	ev, ok := ParseSSH(sshLine("error: maximum authentication attempts exceeded for invalid user pi from 203.0.113.5 port 22 ssh2 [preauth]"), sshNow)
+	if !ok || ev.Kind != event.SSH || ev.IP != "203.0.113.5" || ev.Detail != "invalid user pi" {
+		t.Fatalf("got %+v %v", ev, ok)
+	}
+	ev, ok = ParseSSH(sshLine("error: maximum authentication attempts exceeded for root from 203.0.113.6 port 22 ssh2 [preauth]"), sshNow)
+	if !ok || ev.Detail != "root" {
+		t.Fatalf("got %+v %v", ev, ok)
+	}
+}
+
+func TestParseSSHBadProtocol(t *testing.T) {
+	ev, ok := ParseSSH(sshLine("Bad protocol version identification 'GET / HTTP/1.1' from 198.51.100.3 port 40000"), sshNow)
+	if !ok || ev.IP != "198.51.100.3" || ev.Detail != "bad protocol" {
+		t.Fatalf("got %+v %v", ev, ok)
+	}
+}
+
+func TestParseSSHLogin(t *testing.T) {
+	l, ok := ParseSSHLogin(sshLine("Accepted publickey for deploy from 203.0.113.7 port 5000 ssh2: ED25519 SHA256:abc"), sshNow)
+	if !ok || l.User != "deploy" || l.IP != "203.0.113.7" || l.Time != 1797152401 {
+		t.Fatalf("got %+v %v", l, ok)
+	}
+	if _, ok := ParseSSHLogin(sshLine("Failed password for root from 203.0.113.5 port 1 ssh2"), sshNow); ok {
+		t.Fatal("failed line read as login")
+	}
+	if _, ok := ParseSSH(sshLine("Accepted password for deploy from 203.0.113.7 port 5000 ssh2"), sshNow); ok {
+		t.Fatal("accepted line read as a failure")
 	}
 }

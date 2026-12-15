@@ -15,17 +15,21 @@ var (
 	reSSHProg = regexp.MustCompile(`\ssshd(?:-session)?\[\d+\]: `)
 	sshRules  = []struct {
 		re     *regexp.Regexp
+		inv    int // submatch starting with "invalid" when the user doesn't exist (-1: always)
 		user   int // submatch holding the user (0: fixed detail)
 		addr   int
 		detail string
 	}{
-		{regexp.MustCompile(`^Failed (?:password|publickey|keyboard-interactive/pam) for (?:invalid user )?(\S*) from ` + addrRe + ` port`), 1, 2, ""},
-		{regexp.MustCompile(`^Invalid user (\S*) ?from ` + addrRe + ` port`), 1, 2, ""},
-		{regexp.MustCompile(`^Connection closed by (?:authenticating|invalid) user (\S*) ` + addrRe + ` port \d+ \[preauth\]`), 1, 2, ""},
-		{regexp.MustCompile(`^Disconnected from (?:authenticating|invalid) user (\S*) ` + addrRe + ` port`), 1, 2, ""},
-		{regexp.MustCompile(`^Unable to negotiate with ` + addrRe + ` port`), 0, 1, "negotiate"},
-		{regexp.MustCompile(`^banner exchange: Connection from ` + addrRe + ` port \d+: invalid format`), 0, 1, "banner"},
+		{regexp.MustCompile(`^Failed (?:password|publickey|keyboard-interactive/pam) for (invalid user )?(\S*) from ` + addrRe + ` port`), 1, 2, 3, ""},
+		{regexp.MustCompile(`^Invalid user (\S*) ?from ` + addrRe + ` port`), -1, 1, 2, ""},
+		{regexp.MustCompile(`^Connection closed by (authenticating|invalid) user (\S*) ` + addrRe + ` port \d+ \[preauth\]`), 1, 2, 3, ""},
+		{regexp.MustCompile(`^Disconnected from (authenticating|invalid) user (\S*) ` + addrRe + ` port`), 1, 2, 3, ""},
+		{regexp.MustCompile(`^error: maximum authentication attempts exceeded for (invalid user )?(\S*) from ` + addrRe + ` port`), 1, 2, 3, ""},
+		{regexp.MustCompile(`^Unable to negotiate with ` + addrRe + ` port`), 0, 0, 1, "negotiate"},
+		{regexp.MustCompile(`^banner exchange: Connection from ` + addrRe + ` port \d+: invalid format`), 0, 0, 1, "banner"},
+		{regexp.MustCompile(`^Bad protocol version identification .* from ` + addrRe + ` port`), 0, 0, 1, "bad protocol"},
 	}
+	reAccepted = regexp.MustCompile(`^Accepted (?:password|publickey|keyboard-interactive/pam) for (\S+) from ` + addrRe + ` port`)
 )
 
 // maxDetail caps a user name or path kept as an event's detail.
@@ -58,11 +62,38 @@ func ParseSSH(line string, now time.Time) (event.Event, bool) {
 		detail := r.detail
 		if r.user > 0 {
 			detail = cut(m[r.user], maxDetail)
+			if r.inv == -1 || (r.inv > 0 && strings.HasPrefix(m[r.inv], "invalid")) {
+				detail = strings.TrimSpace("invalid user " + detail)
+			}
 		}
 		return event.Event{Time: logTime(line[:loc[0]], now), Kind: event.SSH, IP: a.Unmap().String(),
 			Detail: detail, Source: "sshd", Raw: event.Clean(line)}, true
 	}
 	return event.Event{}, false
+}
+
+// SSHLogin is a successful SSH login.
+type SSHLogin struct {
+	Time     int64
+	User, IP string
+}
+
+// ParseSSHLogin reads an "Accepted … for USER from ADDR port" sshd line.
+func ParseSSHLogin(line string, now time.Time) (SSHLogin, bool) {
+	line = strings.ToValidUTF8(line, "�")
+	loc := reSSHProg.FindStringIndex(line)
+	if loc == nil {
+		return SSHLogin{}, false
+	}
+	m := reAccepted.FindStringSubmatch(line[loc[1]:])
+	if m == nil {
+		return SSHLogin{}, false
+	}
+	a, err := netip.ParseAddr(m[2])
+	if err != nil {
+		return SSHLogin{}, false
+	}
+	return SSHLogin{Time: logTime(line[:loc[0]], now), User: cut(m[1], maxDetail), IP: a.Unmap().String()}, true
 }
 
 // logTime reads the time at the start of a syslog line ("<time> <host>"): RFC 3339,
