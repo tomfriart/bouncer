@@ -159,8 +159,8 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	group := 7
-	if g := env("NFLOG_GROUP", "7"); g != "" {
+	group := 0 // off: scans come from UFW's log; a group turns bouncer's own scan log on
+	if g := env("NFLOG_GROUP", "0"); g != "" {
 		if group, err = strconv.Atoi(g); err != nil || group < 0 || group > 65535 {
 			return fmt.Errorf("NFLOG_GROUP: %q is not a group number (0 turns it off)", g)
 		}
@@ -208,6 +208,12 @@ func run(log *slog.Logger) error {
 				return event.Event{}, false
 			}
 			return readers.ParseSSH(l, time.Now())
+		}))
+	}
+	// connections UFW blocked: scans
+	if p := env("UFW_LOG", "/host/log/ufw.log"); p != "" {
+		sources = append(sources, engine.FileSource("ufw", &readers.Tail{Path: p}, func(l string) (event.Event, bool) {
+			return readers.ParseUFW(l, time.Now())
 		}))
 	}
 	var traefikLines, traefikAgents atomic.Int64

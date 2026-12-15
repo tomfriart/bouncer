@@ -5,8 +5,7 @@
 Keeps repeat attackers off a VPS.
 
 bouncer reads the server's logs: failed SSH logins, Traefik's access log,
-Pangolin's failed logins, and the connections its own firewall table sees to
-closed ports. It decides who keeps coming back and bans them in an nftables
+Pangolin's failed logins, and the connections UFW blocked (UFW's log). It decides who keeps coming back and bans them in an nftables
 table of its own. It can also block whole countries, except for the services
 you choose. A web page, reachable only through your tunnel, shows statistics,
 every ban with the reason and the log lines behind it, and lets you change
@@ -19,8 +18,8 @@ any Linux server with nftables.
 
 | Rule | Default | Read from |
 |---|---|---|
-| **Port scan** | 5 different closed ports within 10 minutes, or 30 connections to closed ports within 60 minutes | bouncer's own firewall log |
-| **Trap port** | 1 connection to a port nobody has a reason to try here (telnet, SMB, RDP, databases…) within 60 minutes | bouncer's own firewall log |
+| **Port scan** | 5 different closed ports within 10 minutes, or 30 connections to closed ports within 60 minutes | UFW's log (`/var/log/ufw.log`) |
+| **Trap port** | 1 connection to a port nobody has a reason to try here (telnet, SMB, RDP, databases…) within 60 minutes | UFW's log |
 | **SSH** | 5 failed logins within 10 minutes | `/var/log/auth.log` |
 | **Unused user name** | 1 login as a user that doesn't exist and is on the list (`admin`, `test`, `pi`…) within 60 minutes | `/var/log/auth.log` |
 | **Probe** | 2 requests for paths like `/.env` or `/wp-login.php` within 60 minutes | Traefik's access log |
@@ -132,9 +131,16 @@ covers ports Docker publishes (those bypass UFW). In order:
 2. banned networks are dropped, every packet;
 3. blocklist networks are dropped, new connections only, except to services exempted from the blocklists;
 4. country blocking: new connections from blocked countries (or, in allow mode, from every country not allowed) are dropped, except to services exempted from country blocking;
-5. a new connection to a port that is not a service is logged to NFLOG group 7
-   (at most 10 per minute per address), where bouncer reads it as a scan. UFW
-   still drops it as before.
+5. only with `NFLOG_GROUP` set: a new connection to a port that is not a service
+   is logged to that NFLOG group (at most 10 per minute per address), where
+   bouncer reads it as a scan. UFW still drops it as before.
+
+By default bouncer reads scans from UFW's own log instead: every new inbound
+connection UFW blocks (`[UFW BLOCK]`, TCP with SYN and UDP) counts. Leftover
+packets of the server's own connections, which UFW also blocks and logs, don't.
+UFW logs at its default level (`low`); check with `sudo ufw status verbose`
+(`Logging: on`). Ports Docker publishes bypass UFW, so connections to them are
+never scans.
 
 The table is gone after a reboot until bouncer starts again; it writes it at
 start and every 10 minutes. If bouncer stops, the last table stays in place.
@@ -219,7 +225,8 @@ log paths that turns that reader off.
 | `SSH_LOG` | `/host/log/auth.log` | sshd's log inside the container. Empty turns the SSH reader off. |
 | `TRAEFIK_LOG` | `/host/traefik/access.log` | Traefik's JSON access log inside the container. Empty turns the web rules off. |
 | `PANGOLIN_LOG` | `/host/pangolin/pangolin.log` | Pangolin's log inside the container. A glob such as `/host/pangolin/*.log` follows the newest matching file. Empty turns the Pangolin login rule off. |
-| `NFLOG_GROUP` | `7` | NFLOG group bouncer's table logs new connections to closed ports to, and reads them back from. 0 turns scan detection off, along with the trap port rule. Change it only if another program on the server uses group 7. |
+| `UFW_LOG` | `/host/log/ufw.log` | UFW's log: blocked connections are scans. Empty turns this reader off. |
+| `NFLOG_GROUP` | `0` (off) | Only for servers without UFW logging: an NFLOG group (such as `7`) makes bouncer's own table log new connections to closed ports and read them back as scans. With UFW's log also on, scans count twice. |
 | `NFT_BIN` | `nft` | The nft program. The image includes it; there's no reason to change this. |
 | `DATA_DIR` | `/data` | Where the database (`bouncer.db`) and the country data are kept. Mount a volume here, or bans and settings are lost when the container is recreated. |
 | `TZ` | `UTC` | Time zone for the morning summary (sent at 8) and the times in the container log, such as `Europe/Brussels`. The page shows times in your browser's time zone. |
@@ -234,7 +241,7 @@ red dot at the top of the page; after 5 minutes an alert goes out.
 | `network_mode: host` | bouncer sees real client addresses and the host's listening ports. |
 | `cap_add: NET_ADMIN` | Lets it write its own nftables table and read the NAT rules and NFLOG. It changes no other table. |
 | `./bouncer-data:/data` | The database: bans, settings, services, history. |
-| `/var/log:/host/log:ro` | sshd's log. Mount the folder, not `auth.log` itself: logrotate replaces the file, and a file mount would keep showing the old one. |
+| `/var/log:/host/log:ro` | sshd's and UFW's logs. Mount the folder, not `auth.log` itself: logrotate replaces the file, and a file mount would keep showing the old one. |
 | `./config/traefik/logs:/host/traefik:ro` | Traefik's access log. |
 | `./config/logs:/host/pangolin:ro` | Pangolin's log. |
 
@@ -251,7 +258,7 @@ reached in. These defaults apply until you change them.
 | Connections to closed ports | 30 within 60 minutes | an address trying the same closed port over and over |
 | Trap ports | 1 within 60 minutes | connections to ports in the trap list that aren't a service here |
 | Trap port list | telnet, SMB, RDP, VNC, databases and other ports nobody needs on this server | one per line, such as `23/tcp` or `8000-8010/tcp` |
-| Log rate | 10 a minute per address, bursts of 20 | how many closed-port connections per address the table logs; more are dropped by UFW as usual but not counted |
+| Log rate | 10 a minute per address, bursts of 20 | only with `NFLOG_GROUP` set: how many closed-port connections per address bouncer's table logs |
 
 **SSH**
 
@@ -382,8 +389,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.3.0` | exactly that release |
-| `0.3` | patch releases of 0.3 (recommended while bouncer is 0.x) |
+| `0.4.0` | exactly that release |
+| `0.4` | patch releases of 0.4 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor
