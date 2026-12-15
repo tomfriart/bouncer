@@ -1,0 +1,6 @@
+services:
+  bouncer:
+    image: ghcr.io/tomfriart/bouncer:0.3
+    container_name: bouncer
+    environment:
+      LISTEN: 10.0.0.1:47233

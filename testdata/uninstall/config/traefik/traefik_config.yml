@@ -1,0 +1,15 @@
+api:
+  insecure: true
+  dashboard: true
+
+accessLog:
+  filePath: /var/log/traefik/access.log
+  format: json
+  fields:
+    headers:
+      names:
+        User-Agent: keep
+
+entryPoints:
+  web:
+    address: ":80"
