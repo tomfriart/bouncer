@@ -3,6 +3,7 @@ package detect
 import (
 	"fmt"
 	"net/netip"
+	"regexp"
 	"strings"
 	"sync"
 )
@@ -56,11 +57,11 @@ func SetProtected(entries []string) error {
 	return nil
 }
 
-// Protect returns the PROTECT addresses and networks.
+// Protect returns the protected addresses and networks: PROTECT, then the page's.
 func Protect() []netip.Prefix {
 	protMu.RLock()
 	defer protMu.RUnlock()
-	return append([]netip.Prefix(nil), extra...)
+	return append(append([]netip.Prefix(nil), extra...), page...)
 }
 
 // SetHome sets the check for the home connection (home.Resolver.Covers); nil: none.
@@ -87,6 +88,12 @@ func Protected(network string, allow []string) (string, bool) {
 		if x.Overlaps(p) {
 			protMu.RUnlock()
 			return "protected by the PROTECT setting (" + x.String() + ")", true
+		}
+	}
+	for _, x := range page {
+		if x.Overlaps(p) {
+			protMu.RUnlock()
+			return "protected on the page (" + x.String() + ")", true
 		}
 	}
 	protMu.RUnlock()
@@ -139,4 +146,55 @@ func Normalize(s string) (string, error) {
 		return "", fmt.Errorf("%s is too wide: IPv6 networks must be /48 or smaller", p)
 	}
 	return p.String(), nil
+}
+
+var (
+	page    []netip.Prefix // protected addresses added on the page
+	hostRe  = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
+	looksIP = func(e string) bool {
+		return strings.ContainsAny(e, ":/") || (e != "" && e[0] >= '0' && e[0] <= '9' && strings.Count(e, ".") == 3)
+	}
+)
+
+// SplitProtect separates protected entries into addresses or networks and host
+// names (resolved again every few minutes, e.g. a home connection's dynamic DNS
+// name). Empty entries are skipped.
+func SplitProtect(entries []string) (nets, hosts []string, err error) {
+	for _, e := range entries {
+		if e = strings.TrimSpace(e); e == "" {
+			continue
+		}
+		if looksIP(e) {
+			if _, err := ParsePrefix(e); err != nil {
+				return nil, nil, fmt.Errorf("protect: %q: %w", e, err)
+			}
+			nets = append(nets, e)
+			continue
+		}
+		h := strings.TrimSuffix(strings.ToLower(e), ".")
+		if !hostRe.MatchString(h) {
+			return nil, nil, fmt.Errorf("protect: %q is not an address, a network or a host name", e)
+		}
+		hosts = append(hosts, h)
+	}
+	return nets, hosts, nil
+}
+
+// SetExtraProtected replaces the addresses and networks protected on the page.
+func SetExtraProtected(entries []string) error {
+	var out []netip.Prefix
+	for _, e := range entries {
+		if e = strings.TrimSpace(e); e == "" {
+			continue
+		}
+		p, err := ParsePrefix(e)
+		if err != nil {
+			return fmt.Errorf("protect: %q is not an IP address or network", e)
+		}
+		out = append(out, p)
+	}
+	protMu.Lock()
+	page = out
+	protMu.Unlock()
+	return nil
 }

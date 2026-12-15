@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/netip"
 	"sort"
+	"strconv"
+	"strings"
 
 	"bouncer/event"
 	"bouncer/readers"
@@ -33,13 +35,40 @@ type Settings struct {
 	SecondDays int      `json:"secondDays"`
 	ProbePaths []string `json:"probePaths"`
 	WebIgnore  []string `json:"webIgnore"`
+
+	// 0.2 rules
+	Trap      Threshold `json:"trap"`      // connections to trap ports (scan events)
+	TrapPorts []string  `json:"trapPorts"` // "23/tcp", "8000-8010/tcp"
+	NoHost    Threshold `json:"nohost"`    // requests for sites this server doesn't have
+	CatchAll  []string  `json:"catchAll"`  // Traefik router names that mean "no site matched"
+	Exploit   Threshold `json:"exploit"`
+	Exploits  []string  `json:"exploits"`
+	Agent     Threshold `json:"agent"`
+	Agents    []string  `json:"agents"`
+	SSHUser   Threshold `json:"sshUser"` // logins as user names that don't exist and are in SSHUsers
+	SSHUsers  []string  `json:"sshUsers"`
+	Multi     Threshold `json:"multi"`     // Count different kinds of attack
+	WebCodes  []int     `json:"webCodes"`  // statuses counted as refused web requests
+	ScanRate  int       `json:"scanRate"`  // scan log limit per source, per minute
+	ScanBurst int       `json:"scanBurst"` // and its burst
+	Protect   []string  `json:"protect"`   // extra protected addresses, networks and host names
+	Countries []string  `json:"countries"` // ISO codes whose new connections are dropped
 }
+
+var DefaultTrapPorts = []string{"23/tcp", "2323/tcp", "135/tcp", "139/tcp", "445/tcp", "1433/tcp", "3306/tcp", "3389/tcp",
+	"5432/tcp", "5900/tcp", "6379/tcp", "9200/tcp", "11211/tcp", "27017/tcp", "2375/tcp", "2376/tcp"}
+
+var DefaultSSHUsers = []string{"admin", "test", "ubnt", "oracle", "guest", "pi", "support", "user", "ftpuser", "postgres"}
 
 var DefaultSettings = Settings{DryRun: true,
 	ScanPorts: Threshold{5, 10}, ScanEvents: Threshold{30, 60}, SSH: Threshold{5, 10}, Probe: Threshold{2, 60},
 	Web: Threshold{40, 10}, Login: Threshold{5, 15}, RangeIPs: 3, RangeDays: 30,
 	Escalate: true, FirstDays: 90, SecondDays: 365,
-	ProbePaths: readers.DefaultProbePaths, WebIgnore: readers.DefaultIgnore}
+	ProbePaths: readers.DefaultProbePaths, WebIgnore: readers.DefaultIgnore,
+	Trap: Threshold{1, 60}, TrapPorts: DefaultTrapPorts, NoHost: Threshold{2, 60}, CatchAll: []string{},
+	Exploit: Threshold{1, 60}, Exploits: readers.DefaultExploits, Agent: Threshold{1, 60}, Agents: readers.DefaultAgents,
+	SSHUser: Threshold{1, 60}, SSHUsers: DefaultSSHUsers, Multi: Threshold{2, 60},
+	WebCodes: readers.DefaultCodes, ScanRate: 10, ScanBurst: 20, Protect: []string{}, Countries: []string{}}
 
 // Stored is an event with its database id.
 type Stored struct {
@@ -62,6 +91,9 @@ type Input struct {
 	Bans     []BanInfo
 	Allow    []string
 	Settings Settings
+	// IsOpen says whether a port is a service port now (connections to it are
+	// never trap hits); nil: none is
+	IsOpen func(proto string, port uint16) bool
 }
 
 type Decision struct {
@@ -190,30 +222,91 @@ func Evaluate(in Input) []Decision {
 
 	type rule struct {
 		name, format string
-		kind         event.Kind
+		evs          func(k netip.Prefix) []Stored
 		th           Threshold
-		distinct     bool
+		key          func(Stored) string // nil: count events; else count distinct keys
+		both         bool                // reason takes events and distinct keys
+	}
+	of := func(kind event.Kind) func(netip.Prefix) []Stored {
+		return func(k netip.Prefix) []Stored { return byKind[kind][k] }
+	}
+	detail := func(s Stored) string { return s.Detail }
+	kindKey := func(s Stored) string { return string(s.Kind) }
+	traps := trapPorts(st.TrapPorts)
+	unused := map[string]bool{}
+	for _, u := range st.SSHUsers {
+		unused[strings.ToLower(strings.TrimSpace(u))] = true
+	}
+	filter := func(kind event.Kind, keep func(Stored) bool) func(netip.Prefix) []Stored {
+		return func(k netip.Prefix) []Stored {
+			var out []Stored
+			for _, ev := range byKind[kind][k] {
+				if keep(ev) {
+					out = append(out, ev)
+				}
+			}
+			return out
+		}
+	}
+	isTrap := func(ev Stored) bool {
+		proto, port, ok := scanPort(ev.Detail)
+		if !ok || (in.IsOpen != nil && in.IsOpen(proto, port)) {
+			return false
+		}
+		for _, t := range traps {
+			if t.proto == proto && port >= t.from && port <= t.to {
+				return true
+			}
+		}
+		return false
+	}
+	isUnused := func(ev Stored) bool {
+		u, ok := strings.CutPrefix(ev.Detail, "invalid user ")
+		return ok && unused[strings.ToLower(u)]
+	}
+	multiKinds := []event.Kind{event.Scan, event.SSH, event.Probe, event.Exploit, event.Agent, event.NoHost}
+	multi := func(k netip.Prefix) []Stored {
+		var out []Stored
+		for _, kind := range multiKinds {
+			out = append(out, byKind[kind][k]...)
+		}
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].Time != out[j].Time {
+				return out[i].Time < out[j].Time
+			}
+			return out[i].ID < out[j].ID
+		})
+		return out
 	}
 	rules := []rule{
-		{"scan", "%d connections to %d closed ports within %d minutes", event.Scan, st.ScanPorts, true},
-		{"scan", "%d connections to closed ports within %d minutes", event.Scan, st.ScanEvents, false},
-		{"ssh", "%d failed SSH logins within %d minutes", event.SSH, st.SSH, false},
-		{"probe", "%d probes for known weak spots within %d minutes", event.Probe, st.Probe, false},
-		{"web", "%d refused web requests within %d minutes", event.Web, st.Web, false},
-		{"login", "%d failed Pangolin logins within %d minutes", event.Login, st.Login, false},
+		{"scan", "%d connections to %d closed ports within %d minutes", of(event.Scan), st.ScanPorts, detail, true},
+		{"scan", "%d connections to closed ports within %d minutes", of(event.Scan), st.ScanEvents, nil, false},
+		{"ssh", "%d failed SSH logins within %d minutes", of(event.SSH), st.SSH, nil, false},
+		{"probe", "%d probes for known weak spots within %d minutes", of(event.Probe), st.Probe, nil, false},
+		{"web", "%d refused web requests within %d minutes", of(event.Web), st.Web, nil, false},
+		{"login", "%d failed Pangolin logins within %d minutes", of(event.Login), st.Login, nil, false},
+		{"trap", "%d connections to trap ports within %d minutes", filter(event.Scan, isTrap), st.Trap, nil, false},
+		{"nohost", "%d requests for sites this server doesn't have within %d minutes", of(event.NoHost), st.NoHost, nil, false},
+		{"exploit", "%d requests with exploit strings within %d minutes", of(event.Exploit), st.Exploit, nil, false},
+		{"agent", "%d requests from scanner tools within %d minutes", of(event.Agent), st.Agent, nil, false},
+		{"sshuser", "%d logins as unused user names within %d minutes", filter(event.SSH, isUnused), st.SSHUser, nil, false},
+		{"multi", "%d different kinds of attack within %d minutes", multi, st.Multi, kindKey, false},
 	}
 	for _, k := range keys {
 		for _, r := range rules {
 			if r.th.Count <= 0 || r.th.Minutes <= 0 {
 				continue
 			}
-			w, n := window(byKind[r.kind][k], int64(r.th.Minutes)*60, r.th.Count, r.distinct)
+			w, n := window(r.evs(k), int64(r.th.Minutes)*60, r.th.Count, r.key)
 			if w == nil {
 				continue
 			}
-			reason := fmt.Sprintf(r.format, len(w), r.th.Minutes)
-			if r.distinct {
+			var reason string
+			switch {
+			case r.both:
 				reason = fmt.Sprintf(r.format, len(w), n, r.th.Minutes)
+			default:
+				reason = fmt.Sprintf(r.format, n, r.th.Minutes)
 			}
 			e.add(k, r.name, reason, w)
 		}
@@ -221,27 +314,78 @@ func Evaluate(in Input) []Decision {
 	return e.out
 }
 
+type portRange struct {
+	proto    string
+	from, to uint16
+}
+
+// trapPorts reads "23/tcp" and "8000-8010/tcp"; entries it can't read are skipped
+// (the settings check refuses them before they get here).
+func trapPorts(list []string) []portRange {
+	var out []portRange
+	for _, s := range list {
+		num, proto, ok := strings.Cut(strings.ToLower(strings.TrimSpace(s)), "/")
+		if !ok || (proto != "tcp" && proto != "udp") {
+			continue
+		}
+		a, b, isRange := strings.Cut(num, "-")
+		if !isRange {
+			b = a
+		}
+		from, err1 := strconv.ParseUint(a, 10, 16)
+		to, err2 := strconv.ParseUint(b, 10, 16)
+		if err1 != nil || err2 != nil || from == 0 || to < from {
+			continue
+		}
+		out = append(out, portRange{proto, uint16(from), uint16(to)})
+	}
+	return out
+}
+
+// scanPort reads a scan event's detail, "tcp/23".
+func scanPort(d string) (string, uint16, bool) {
+	proto, num, ok := strings.Cut(d, "/")
+	if !ok {
+		return "", 0, false
+	}
+	n, err := strconv.ParseUint(num, 10, 16)
+	if err != nil {
+		return "", 0, false
+	}
+	return proto, uint16(n), true
+}
+
 // window finds the first stretch shorter than win holding count events (with
-// distinct: count different details) and returns it with the number counted.
-func window(evs []Stored, win int64, count int, distinct bool) ([]Stored, int) {
+// key: count different keys) and returns it with the number counted.
+func window(evs []Stored, win int64, count int, key func(Stored) string) ([]Stored, int) {
 	if len(evs) < count {
+		return nil, 0
+	}
+	if key == nil {
+		seen := 0
+		for i, j := 0, 0; j < len(evs); j++ {
+			seen++
+			for evs[j].Time-evs[i].Time >= win {
+				seen--
+				i++
+			}
+			if seen >= count {
+				return evs[i : j+1], seen
+			}
+		}
 		return nil, 0
 	}
 	seen := map[string]int{}
 	for i, j := 0, 0; j < len(evs); j++ {
-		seen[evs[j].Detail]++
+		seen[key(evs[j])]++
 		for evs[j].Time-evs[i].Time >= win {
-			if seen[evs[i].Detail]--; seen[evs[i].Detail] == 0 {
-				delete(seen, evs[i].Detail)
+			if seen[key(evs[i])]--; seen[key(evs[i])] == 0 {
+				delete(seen, key(evs[i]))
 			}
 			i++
 		}
-		n := j - i + 1
-		if distinct {
-			n = len(seen)
-		}
-		if n >= count {
-			return evs[i : j+1], n
+		if len(seen) >= count {
+			return evs[i : j+1], len(seen)
 		}
 	}
 	return nil, 0
