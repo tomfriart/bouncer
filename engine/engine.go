@@ -332,6 +332,12 @@ func (e *Engine) Allowed() ([]netip.Prefix, []string, error) {
 func (e *Engine) Reconcile(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.Off() { // turned off on the page: keep the table gone (deleted once per start)
+		if e.Table.Removed() {
+			return nil
+		}
+		return e.Table.Remove()
+	}
 	now := e.now()
 	if err := e.applyBanLengths(false); err != nil {
 		return err
@@ -581,4 +587,31 @@ func (e *Engine) applyBanLengths(all bool) error {
 		}
 	}
 	return nil
+}
+
+// Off reports whether bouncer was turned off on the page: its table is gone and
+// isn't written until it is turned on again. Stored, so a restart stays off.
+func (e *Engine) Off() bool {
+	v, _ := e.St.Get("off")
+	return v == "1"
+}
+
+// SetOff turns bouncer off (deletes its table) or on (writes it again).
+func (e *Engine) SetOff(ctx context.Context, off bool) error {
+	v := ""
+	if off {
+		v = "1"
+	}
+	if err := e.St.Put("off", v); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.lastHash = [32]byte{}
+	e.mu.Unlock()
+	if off {
+		e.Log.Info("turned off: firewall table removed")
+	} else {
+		e.Log.Info("turned on")
+	}
+	return e.Reconcile(ctx)
 }

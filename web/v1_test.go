@@ -428,3 +428,22 @@ func TestServicesRead(t *testing.T) {
 		t.Fatalf("read %+v", r)
 	}
 }
+
+func TestPowerAPI(t *testing.T) {
+	v := setup(t)
+	if w := v.do("POST", "/api/v1/power", `{"on":false}`, lan, nil); w.Code != 200 {
+		t.Fatalf("off: %d %s", w.Code, w.Body)
+	}
+	var s struct{ Off bool }
+	v.get(t, "/api/v1/summary", &s)
+	if !s.Off || v.fw.deleted == 0 {
+		t.Fatalf("summary off=%v deleted=%d", s.Off, v.fw.deleted)
+	}
+	if w := v.do("POST", "/api/v1/power", `{"on":true}`, lan, nil); w.Code != 200 {
+		t.Fatalf("on: %d", w.Code)
+	}
+	v.get(t, "/api/v1/summary", &s)
+	if s.Off {
+		t.Fatal("still off")
+	}
+}

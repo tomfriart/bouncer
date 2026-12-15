@@ -135,7 +135,10 @@ async function loadSummary() {
     const fw = s.firewall || {};
     $("#fwBanner").hidden = !fw.error;
     $("#fwText").textContent = fw.error ? `${fw.error} (since ${fmtTime(fw.errorAt)}). The previous table stays in place.` : "";
-    $("#dry").hidden = !s.dryRun;
+    $("#dry").hidden = !s.dryRun || s.off;
+    $("#offBanner").hidden = !s.off;
+    state.off = s.off;
+    renderPower();
     $("#dryText").textContent = s.pending
       ? `The rules found ${fmtN(s.pending)} addresses or ranges they would ban. Look through them, then start enforcing.`
       : "The rules have not found anything to ban yet.";
@@ -696,6 +699,25 @@ $("#countries").addEventListener("submit", async (ev) => {
     const r = await api("PUT", "/api/v1/settings", { countries: state.chosen, countryMode: mode });
     toast(r.warning || (state.chosen.length ? "Saved countries." : "No country is chosen now. Nothing is blocked."));
     loadCountries();
+  } catch (e) { toast(e.message, true); }
+});
+
+// ---- turn off / on
+function renderPower() {
+  $("#powerState").textContent = state.off
+    ? "bouncer is turned off: its firewall table is removed and stays removed, also after a restart."
+    : "bouncer is on: its firewall table is in place.";
+  for (const b of $$("#remove [data-power]")) b.hidden = (b.dataset.power === "off") === !!state.off;
+}
+document.addEventListener("click", async (ev) => {
+  const p = ev.target.closest("[data-power]")?.dataset.power;
+  if (!p) return;
+  if (p === "off" && !confirm("Turn bouncer off? Its firewall table is removed: no bans, no blocklists and no country blocking until you turn it on again.")) return;
+  try {
+    const r = await api("POST", "/api/v1/power", { on: p === "on" });
+    state.off = r.off;
+    toast(r.off ? "Turned off. The firewall table is removed." : "Turned on. The firewall table is written again.");
+    loadSummary();
   } catch (e) { toast(e.message, true); }
 });
 

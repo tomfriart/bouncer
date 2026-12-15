@@ -56,6 +56,16 @@
   </div>
 </section>
 
+<section id="offBanner" class="notice" hidden>
+  <div>
+    <h2>bouncer is turned off</h2>
+    <p>Its firewall table is removed: nothing is banned, blocked or logged as a scan. Logs are still read.</p>
+  </div>
+  <div class="dry-actions">
+    <button type="button" class="primary" data-power="on">Turn on</button>
+  </div>
+</section>
+
 <section id="noAgent" class="notice" hidden>
   <div>
     <h2>Traefik logs no User-Agent</h2>
@@ -323,6 +333,22 @@
       <button type="button" data-clear="discord" class="danger">Remove Discord</button>
     </div>
   </form>
+  <div id="remove" class="settings">
+    <fieldset>
+      <legend>Remove bouncer</legend>
+      <p class="muted">bouncer changes one thing on this server by itself: its firewall table, <code>inet bouncer</code>. It stays in place when the container stops, so bans keep working through a restart.</p>
+      <p id="powerState"></p>
+      <div class="bar">
+        <button type="button" class="danger" data-power="off">Turn off</button>
+        <button type="button" data-power="on">Turn on</button>
+      </div>
+      <p>To remove bouncer completely, run the uninstall script on the server, in the folder with <code>bouncer.yml</code>. It asks before each step, and backs up every file it changes:</p>
+      <pre><code>curl -fsSLO https://raw.githubusercontent.com/tomfriart/bouncer/main/uninstall.sh
+less uninstall.sh
+sudo sh uninstall.sh</code></pre>
+      <p class="muted">It stops and removes the container, deletes the firewall table, removes the UFW rules for this page, reverts the Traefik access log and Pangolin failed-login settings made for bouncer, and deletes <code>bouncer-data</code>, <code>bouncer.yml</code> and the image.</p>
+    </fieldset>
+  </div>
 </section>
 </main>
 

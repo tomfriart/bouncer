@@ -64,7 +64,7 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 	lastCheck, lastNew := s.eng.LastCheck()
 	fwErr, fwErrAt := s.eng.Table.LastError()
 	out := map[string]any{
-		"version": s.info.Version, "now": now(), "dryRun": st.DryRun,
+		"version": s.info.Version, "now": now(), "dryRun": st.DryRun, "off": s.eng.Off(),
 		"banned": len(act), "newBans24h": newBans, "events24h": events,
 		"pending": len(s.eng.Pending()), "lastCheck": lastCheck, "lastNewBans": lastNew,
 		"sources":  s.eng.Health(),

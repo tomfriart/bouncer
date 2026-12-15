@@ -75,6 +75,7 @@ func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, g *geo.
 	mux.HandleFunc("DELETE /api/v1/services", s.delService)
 	mux.HandleFunc("POST /api/v1/services/answer", s.answerPorts)
 	mux.HandleFunc("GET /api/v1/countries", s.countries)
+	mux.HandleFunc("POST /api/v1/power", s.power)
 	return s.guard(mux)
 }
 

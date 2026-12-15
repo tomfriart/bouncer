@@ -9,6 +9,7 @@ import (
 
 	"bouncer/detect"
 	"bouncer/event"
+	"bouncer/firewall"
 	"bouncer/readers"
 	"bouncer/services"
 )
@@ -202,5 +203,51 @@ func TestCountryAllowModePassed(t *testing.T) {
 	v.round(t)
 	if !strings.Contains(v.fw.last(), "ip saddr != @country4") {
 		t.Fatalf("allow mode not written:\n%s", v.fw.last())
+	}
+}
+
+func TestOffDeletesTable(t *testing.T) {
+	v := setup(t, false)
+	v.round(t)
+	n := len(v.fw.applied)
+	if err := v.e.SetOff(v.ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if v.fw.deleted == 0 {
+		t.Fatal("table not deleted")
+	}
+	v.round(t)
+	if len(v.fw.applied) != n {
+		t.Fatal("table written while off")
+	}
+	if !v.e.Off() {
+		t.Fatal("not off")
+	}
+	v.e.SetOff(v.ctx, false)
+	if len(v.fw.applied) == n {
+		t.Fatal("table not written again when turned on")
+	}
+}
+
+// Off is stored: a restart (a new engine on the same database) stays off.
+func TestOffStaysOff(t *testing.T) {
+	v := setup(t, false)
+	v.e.SetOff(v.ctx, true)
+	fresh := &fakeRunner{}
+	v.e.Table = &firewall.Table{R: fresh} // a restart
+	v.e.lastHash = [32]byte{}
+	v.round(t)
+	if len(fresh.applied) != 0 || fresh.deleted == 0 {
+		t.Fatalf("applied %d deleted %d", len(fresh.applied), fresh.deleted)
+	}
+}
+
+func TestOffDeletesOnce(t *testing.T) {
+	v := setup(t, false)
+	v.e.SetOff(v.ctx, true)
+	v.round(t)
+	v.round(t)
+	if v.fw.deleted != 1 {
+		t.Fatalf("deleted %d times", v.fw.deleted)
 	}
 }

@@ -3,7 +3,9 @@ package firewall
 import (
 	"errors"
 	"net/netip"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -92,6 +94,7 @@ func TestScriptSyntax(t *testing.T) {
 }
 
 type fakeRunner struct {
+	deleted            int
 	checkErr, applyErr error
 	applied            []string
 	json               string
@@ -105,6 +108,7 @@ func (f *fakeRunner) Apply(s string) error {
 	f.applied = append(f.applied, s)
 	return nil
 }
+func (f *fakeRunner) Delete() error              { f.deleted++; return nil }
 func (f *fakeRunner) ListJSON() ([]byte, error)  { return []byte(f.json), nil }
 func (f *fakeRunner) ListNAT() ([][]byte, error) { return nil, nil }
 
@@ -256,5 +260,26 @@ func TestCountryAllowEmpty(t *testing.T) {
 	sp.CountryAllow, sp.Country = true, List{}
 	if strings.Contains(Script(sp), `comment "country"`) {
 		t.Fatal("allow mode without countries writes a rule")
+	}
+}
+
+// Deleting a table that's already gone is not an error.
+func TestNFTDeleteMissing(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "nft")
+	os.WriteFile(bin, []byte("#!/bin/sh\necho 'Error: No such file or directory; did you mean table bouncer in family inet?' >&2\nexit 1\n"), 0o755)
+	if err := (NFT{Bin: bin}).Delete(); err != nil {
+		t.Fatalf("got %v", err)
+	}
+	os.WriteFile(bin, []byte("#!/bin/sh\necho 'Error: Operation not permitted' >&2\nexit 1\n"), 0o755)
+	if err := (NFT{Bin: bin}).Delete(); err == nil {
+		t.Fatal("a real error was hidden")
+	}
+}
+
+func TestTableRemove(t *testing.T) {
+	f := &fakeRunner{}
+	tb := &Table{R: f}
+	if err := tb.Remove(); err != nil || f.deleted != 1 {
+		t.Fatalf("err %v deleted %d", err, f.deleted)
 	}
 }

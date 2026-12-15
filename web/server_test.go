@@ -23,12 +23,14 @@ import (
 )
 
 type fakeRunner struct {
+	deleted int
 	scripts []string
 	nat     [][]byte
 }
 
 func (f *fakeRunner) Check(s string) error { return nil }
 func (f *fakeRunner) Apply(s string) error { f.scripts = append(f.scripts, s); return nil }
+func (f *fakeRunner) Delete() error        { f.deleted++; return nil }
 func (f *fakeRunner) ListJSON() ([]byte, error) {
 	return nil, errors.New("no table")
 }

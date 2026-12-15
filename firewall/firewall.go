@@ -256,6 +256,8 @@ type Runner interface {
 	ListJSON() ([]byte, error)
 	// ListNAT lists `ip nat` and `ip6 nat` (read only); a table that doesn't exist is left out
 	ListNAT() ([][]byte, error)
+	// Delete removes the table inet bouncer; one that doesn't exist is no error
+	Delete() error
 }
 
 // NFT runs the nft command (needs CAP_NET_ADMIN).
@@ -290,6 +292,14 @@ func (n NFT) ListJSON() ([]byte, error) {
 	return n.run("", "-j", "list", "table", "inet", "bouncer")
 }
 
+func (n NFT) Delete() error {
+	_, err := n.run("", "delete", "table", "inet", "bouncer")
+	if err != nil && strings.Contains(err.Error(), "No such file or directory") {
+		return nil
+	}
+	return err
+}
+
 func (n NFT) ListNAT() ([][]byte, error) {
 	var out [][]byte
 	for _, fam := range []string{"ip", "ip6"} {
@@ -316,6 +326,7 @@ type Table struct {
 	errMsg  string
 	errAt   int64
 	applied int64
+	removed bool // deleted by Remove, not written since
 }
 
 // Apply checks the script, then writes it. On failure the old table stays.
@@ -341,8 +352,27 @@ func (t *Table) Apply(s Spec) error {
 		}
 		return err
 	}
-	t.errMsg, t.errAt, t.applied = "", 0, now
+	t.errMsg, t.errAt, t.applied, t.removed = "", 0, now, false
 	return nil
+}
+
+// Remove deletes the table: nothing is dropped or logged until the next Apply.
+func (t *Table) Remove() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err := t.R.Delete(); err != nil {
+		t.errMsg, t.errAt = err.Error(), time.Now().Unix()
+		return err
+	}
+	t.errMsg, t.errAt, t.applied, t.removed = "", 0, 0, true
+	return nil
+}
+
+// Removed reports whether the table was deleted and not written since.
+func (t *Table) Removed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.removed
 }
 
 // LastError returns the error of the last write and when it happened ("" when it worked).

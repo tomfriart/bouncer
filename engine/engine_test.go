@@ -44,6 +44,7 @@ func (f *fakeSource) Poll(ctx context.Context, cursor string) ([]event.Event, st
 }
 
 type fakeRunner struct {
+	deleted  int
 	applied  []string
 	checkErr error
 	nat      [][]byte
@@ -52,6 +53,7 @@ type fakeRunner struct {
 
 func (f *fakeRunner) Check(s string) error { return f.checkErr }
 func (f *fakeRunner) Apply(s string) error { f.applied = append(f.applied, s); return nil }
+func (f *fakeRunner) Delete() error        { f.deleted++; return nil }
 func (f *fakeRunner) ListJSON() ([]byte, error) {
 	return nil, errors.New("no table")
 }

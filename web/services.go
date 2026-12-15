@@ -205,3 +205,22 @@ func (s *Server) countries(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, list)
 }
+
+// power turns bouncer off (its firewall table is deleted and stays gone) or on.
+func (s *Server) power(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		On *bool `json:"on"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.On == nil {
+		writeErr(w, 400, `send {"on": true} or {"on": false}`)
+		return
+	}
+	if err := s.eng.SetOff(r.Context(), !*in.On); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"off": s.eng.Off()})
+}
