@@ -1,0 +1,292 @@
+// Package services works out which ports of this server are in use: forwarded
+// by the NAT rules (UFW's, Docker's), listening on the host, or added by hand.
+// Connections to them are never scans, and each service says whether country
+// blocking and blocklists apply to it. It is pure: the caller lists the NAT
+// tables and /proc/net and stores what Build returns.
+package services
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// Port is one port or a range of ports. From == To for one port.
+type Port struct {
+	Proto    string // tcp | udp
+	From, To uint16
+}
+
+func (p Port) String() string {
+	if p.From == p.To {
+		return fmt.Sprintf("%d/%s", p.From, p.Proto)
+	}
+	return fmt.Sprintf("%d-%d/%s", p.From, p.To, p.Proto)
+}
+
+func (p Port) Contains(proto string, n uint16) bool {
+	return p.Proto == proto && n >= p.From && n <= p.To
+}
+
+func (p Port) overlaps(q Port) bool { return p.Proto == q.Proto && p.From <= q.To && q.From <= p.To }
+
+func (p Port) MarshalJSON() ([]byte, error) { return json.Marshal(p.String()) }
+
+func (p *Port) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return err
+	}
+	q, err := parsePort(s)
+	if err != nil {
+		return err
+	}
+	*p = q
+	return nil
+}
+
+func parsePort(s string) (Port, error) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	num, proto, ok := strings.Cut(s, "/")
+	if !ok || (proto != "tcp" && proto != "udp") {
+		return Port{}, fmt.Errorf("%q: write a port as 25/tcp, 51820/udp or 8000-8010/tcp", s)
+	}
+	a, b, isRange := strings.Cut(num, "-")
+	if !isRange {
+		b = a
+	}
+	from, err1 := strconv.ParseUint(a, 10, 16)
+	to, err2 := strconv.ParseUint(b, 10, 16)
+	if err1 != nil || err2 != nil || from == 0 || to < from {
+		return Port{}, fmt.Errorf("%q: ports go from 1 to 65535, the lower one first", s)
+	}
+	return Port{proto, uint16(from), uint16(to)}, nil
+}
+
+// ParsePorts reads "25/tcp, 8000-8010/tcp ,51820/udp". Duplicates are dropped.
+func ParsePorts(s string) ([]Port, error) {
+	var out []Port
+	for _, f := range strings.Split(s, ",") {
+		if strings.TrimSpace(f) == "" {
+			continue
+		}
+		p, err := parsePort(f)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func sortPorts(ps []Port) {
+	sort.Slice(ps, func(i, j int) bool {
+		if ps[i].Proto != ps[j].Proto {
+			return ps[i].Proto < ps[j].Proto
+		}
+		if ps[i].From != ps[j].From {
+			return ps[i].From < ps[j].From
+		}
+		return ps[i].To < ps[j].To
+	})
+}
+
+// Service is a set of ports and what applies to new connections to them. Bans
+// apply to every port whatever the switches say.
+type Service struct {
+	ID      string `json:"id"` // "manual:<n>", "fwd:<dest>", "listen:<port>"
+	Name    string `json:"name"`
+	Source  string `json:"source"` // manual | forward | listening
+	Ports   []Port `json:"ports"`
+	Country bool   `json:"country"`        // country blocking applies
+	Lists   bool   `json:"lists"`          // blocklists apply
+	Gone    []Port `json:"gone,omitempty"` // found before, not now: kept for the grace period
+}
+
+// Pref is what the owner chose for a found port; kept by port, so it survives
+// a new forward destination.
+type Pref struct {
+	Country, Lists, Answered bool
+	Name                     string
+}
+
+// Seen is when a found port was last seen, and how.
+type Seen struct {
+	At           int64
+	Source, Dest string
+}
+
+type Result struct {
+	Services                         []Service
+	Open, CountryExempt, ListsExempt []Port
+	New                              []Port          // found ports nobody chose for yet
+	Seen                             map[string]Seen // to be stored
+}
+
+// Grace: a found port that is no longer found stays a service this long, so a
+// firewall reload or a recreated container never closes it.
+const Grace = 24 * 3600
+
+func prefOf(prefs map[string]Pref, p Port) Pref {
+	if x, ok := prefs[p.String()]; ok {
+		return x
+	}
+	return Pref{Country: true, Lists: true}
+}
+
+// Build turns what was found now, what was found before and the owner's
+// services and choices into services and port sets. Per port, a service added
+// by hand wins over a forward, and a forward over a listening socket.
+func Build(now int64, fwd []Forward, listening []Port, manual []Service, seen map[string]Seen, prefs map[string]Pref) Result {
+	type found struct {
+		port Port
+		s    Seen
+		gone bool
+	}
+	var cur []found
+	newSeen := map[string]Seen{}
+	for _, f := range fwd {
+		for _, p := range f.Ports {
+			if _, dup := newSeen[p.String()]; dup {
+				continue
+			}
+			s := Seen{At: now, Source: "forward", Dest: f.Dest}
+			newSeen[p.String()] = s
+			cur = append(cur, found{p, s, false})
+		}
+	}
+	for _, p := range listening {
+		if slices.ContainsFunc(cur, func(x found) bool { return x.port.overlaps(p) }) {
+			continue
+		}
+		if _, dup := newSeen[p.String()]; dup {
+			continue
+		}
+		s := Seen{At: now, Source: "listening"}
+		newSeen[p.String()] = s
+		cur = append(cur, found{p, s, false})
+	}
+	var gone []found
+	for k, s := range seen {
+		if _, ok := newSeen[k]; ok || now-s.At >= Grace {
+			continue
+		}
+		p, err := parsePort(k)
+		if err != nil {
+			continue
+		}
+		newSeen[k] = s
+		gone = append(gone, found{p, s, true})
+	}
+	sort.Slice(gone, func(i, j int) bool { return gone[i].port.String() < gone[j].port.String() })
+
+	r := Result{Seen: newSeen}
+	var taken []Port // ports whose switches are settled, by precedence
+	exempt := func(p Port, country, lists bool) {
+		if slices.ContainsFunc(taken, p.overlaps) {
+			return
+		}
+		taken = append(taken, p)
+		if !country {
+			r.CountryExempt = append(r.CountryExempt, p)
+		}
+		if !lists {
+			r.ListsExempt = append(r.ListsExempt, p)
+		}
+	}
+	for _, m := range manual {
+		m.Source = "manual"
+		r.Services = append(r.Services, m)
+		for _, p := range m.Ports {
+			exempt(p, m.Country, m.Lists)
+		}
+	}
+
+	index := map[string]int{}
+	place := func(f found) {
+		id := "listen:" + f.port.String()
+		if f.s.Source == "forward" {
+			id = "fwd:" + f.s.Dest
+		}
+		i, ok := index[id]
+		if !ok {
+			i = len(r.Services)
+			index[id] = i
+			sv := Service{ID: id, Source: f.s.Source, Country: true, Lists: true}
+			if f.s.Source == "forward" {
+				sv.Name = "Forwarded to " + f.s.Dest
+			} else {
+				sv.Name = "Listening: " + f.port.String()
+			}
+			r.Services = append(r.Services, sv)
+		}
+		sv := &r.Services[i]
+		pf := prefOf(prefs, f.port)
+		if len(sv.Ports)+len(sv.Gone) == 0 {
+			sv.Country, sv.Lists = pf.Country, pf.Lists
+		}
+		if pf.Name != "" {
+			sv.Name = pf.Name
+		}
+		if f.gone {
+			sv.Gone = append(sv.Gone, f.port)
+		} else {
+			sv.Ports = append(sv.Ports, f.port)
+		}
+		exempt(f.port, pf.Country, pf.Lists)
+		if !f.gone && !pf.Answered && !slices.ContainsFunc(manualPorts(manual), f.port.overlaps) {
+			r.New = append(r.New, f.port)
+		}
+	}
+	// forwards first, then listening sockets; within each, found now before gone
+	for _, src := range []string{"forward", "listening"} {
+		for _, list := range [][]found{cur, gone} {
+			for _, f := range list {
+				if f.s.Source == src {
+					place(f)
+				}
+			}
+		}
+	}
+	// detected services in a stable order: forwards by destination, then listening by port
+	det := r.Services[len(manual):]
+	sort.SliceStable(det, func(i, j int) bool {
+		if det[i].Source != det[j].Source {
+			return det[i].Source == "forward"
+		}
+		return det[i].ID < det[j].ID
+	})
+	for _, s := range r.Services {
+		r.Open = append(r.Open, s.Ports...)
+		r.Open = append(r.Open, s.Gone...)
+	}
+	r.Open = dedupe(r.Open)
+	sortPorts(r.New)
+	sortPorts(r.CountryExempt)
+	sortPorts(r.ListsExempt)
+	return r
+}
+
+func manualPorts(ms []Service) []Port {
+	var out []Port
+	for _, m := range ms {
+		out = append(out, m.Ports...)
+	}
+	return out
+}
+
+func dedupe(ps []Port) []Port {
+	sortPorts(ps)
+	var out []Port
+	for _, p := range ps {
+		if len(out) == 0 || out[len(out)-1] != p {
+			out = append(out, p)
+		}
+	}
+	return out
+}

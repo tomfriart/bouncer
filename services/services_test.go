@@ -1,0 +1,203 @@
+package services
+
+import (
+	"encoding/json"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const now = int64(1_800_000_000)
+
+func ports(t *testing.T, s string) []Port {
+	t.Helper()
+	p, err := ParsePorts(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func strs(ps []Port) string {
+	s := make([]string, len(ps))
+	for i, p := range ps {
+		s[i] = p.String()
+	}
+	return strings.Join(s, ",")
+}
+
+func TestParsePorts(t *testing.T) {
+	got := ports(t, "25/tcp, 8000-8010/tcp ,51820/udp,25/tcp")
+	if strs(got) != "25/tcp,8000-8010/tcp,51820/udp" {
+		t.Fatalf("got %s", strs(got))
+	}
+	if p, err := ParsePorts(""); err != nil || len(p) != 0 {
+		t.Fatalf("empty: %v %v", p, err)
+	}
+	for _, bad := range []string{"25", "0/tcp", "70000/tcp", "25/icmp", "10-5/tcp", "x/tcp"} {
+		if _, err := ParsePorts(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestPortString(t *testing.T) {
+	p := Port{"tcp", 8000, 8010}
+	if p.String() != "8000-8010/tcp" || (Port{"udp", 53, 53}).String() != "53/udp" {
+		t.Fatal(p.String())
+	}
+	if !p.Contains("tcp", 8005) || p.Contains("udp", 8005) || p.Contains("tcp", 8011) {
+		t.Fatal("Contains")
+	}
+	b, _ := json.Marshal([]Port{p})
+	if string(b) != `["8000-8010/tcp"]` {
+		t.Fatalf("json %s", b)
+	}
+	var back []Port
+	if err := json.Unmarshal(b, &back); err != nil || back[0] != p {
+		t.Fatalf("back %v %v", back, err)
+	}
+}
+
+func natFixture(t *testing.T) []Forward {
+	t.Helper()
+	b, err := os.ReadFile("testdata/nat.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := ParseNAT(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestParseNAT(t *testing.T) {
+	f := natFixture(t)
+	if len(f) != 3 {
+		t.Fatalf("forwards %+v", f)
+	}
+	want := map[string]string{
+		"10.9.0.2":   "25/tcp,110/tcp,143/tcp,465/tcp,587/tcp,993/tcp,995/tcp,4190/tcp",
+		"10.9.0.5":   "8000/tcp,8001/tcp,9000-9010/tcp",
+		"172.31.0.2": "80/tcp,443/tcp,21820/udp,51820/udp",
+	}
+	for _, x := range f {
+		if strs(x.Ports) != want[x.Dest] {
+			t.Errorf("%s: %s", x.Dest, strs(x.Ports))
+		}
+	}
+	if _, err := ParseNAT([]byte("{not json")); err == nil {
+		t.Fatal("bad json accepted")
+	}
+	if f, err := ParseNAT(nil); err != nil || len(f) != 0 {
+		t.Fatalf("missing table: %v %v", f, err)
+	}
+}
+
+func TestParseProcNet(t *testing.T) {
+	open := func(n string) *os.File {
+		f, err := os.Open("testdata/" + n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
+	}
+	got := ParseProcNet(open("tcp"), open("tcp6"), open("udp"), open("udp6"))
+	if strs(got) != "22/tcp,80/tcp,443/tcp,51820/udp" {
+		t.Fatalf("got %s", strs(got))
+	}
+}
+
+func svc(r Result, id string) *Service {
+	for i := range r.Services {
+		if r.Services[i].ID == id {
+			return &r.Services[i]
+		}
+	}
+	return nil
+}
+
+func has(ps []Port, s string) bool {
+	return slices.ContainsFunc(ps, func(p Port) bool { return p.String() == s })
+}
+
+func TestBuildPrecedence(t *testing.T) {
+	mail := Service{ID: "manual:1", Name: "Mail", Source: "manual", Ports: []Port{{"tcp", 25, 25}}, Country: false, Lists: true}
+	r := Build(now, natFixture(t), nil, []Service{mail}, nil, nil)
+	if !has(r.CountryExempt, "25/tcp") {
+		t.Fatalf("25 not exempt: %s", strs(r.CountryExempt))
+	}
+	if has(r.CountryExempt, "110/tcp") || has(r.ListsExempt, "25/tcp") {
+		t.Fatalf("country %s lists %s", strs(r.CountryExempt), strs(r.ListsExempt))
+	}
+	if s := svc(r, "fwd:10.9.0.2"); s == nil || s.Name != "Forwarded to 10.9.0.2" || s.Source != "forward" || !s.Country || !s.Lists {
+		t.Fatalf("forward service %+v", s)
+	}
+}
+
+func TestListeningSplitAndDockerProxy(t *testing.T) {
+	fwd := []Forward{{Dest: "172.31.0.2", Ports: []Port{{"tcp", 80, 80}, {"tcp", 443, 443}}}}
+	r := Build(now, fwd, []Port{{"tcp", 22, 22}, {"tcp", 80, 80}, {"tcp", 443, 443}}, nil, nil, nil)
+	if len(r.Services) != 2 {
+		t.Fatalf("services %+v", r.Services)
+	}
+	if s := svc(r, "listen:22/tcp"); s == nil || s.Name != "Listening: 22/tcp" || s.Source != "listening" {
+		t.Fatalf("listening %+v", s)
+	}
+	if strs(r.Open) != "22/tcp,80/tcp,443/tcp" {
+		t.Fatalf("open %s", strs(r.Open))
+	}
+}
+
+func TestVanishedPortStaysOpen(t *testing.T) {
+	fwd := []Forward{{Dest: "10.9.0.2", Ports: []Port{{"tcp", 25, 25}}}}
+	r := Build(now-3600, fwd, nil, nil, nil, nil)
+	r = Build(now, nil, nil, nil, r.Seen, nil)
+	if !has(r.Open, "25/tcp") {
+		t.Fatalf("25 closed an hour after it vanished: %s", strs(r.Open))
+	}
+	s := svc(r, "fwd:10.9.0.2")
+	if s == nil || len(s.Ports) != 0 || !has(s.Gone, "25/tcp") {
+		t.Fatalf("service %+v", s)
+	}
+	if len(r.New) != 0 {
+		t.Fatalf("a gone port is new: %s", strs(r.New))
+	}
+	r = Build(now+Grace, nil, nil, nil, r.Seen, nil)
+	if has(r.Open, "25/tcp") || len(r.Services) != 0 || len(r.Seen) != 0 {
+		t.Fatalf("still there after the grace period: %+v", r)
+	}
+}
+
+func TestSwitchesRememberedPerPort(t *testing.T) {
+	prefs := map[string]Pref{"25/tcp": {Country: false, Lists: true, Answered: true}}
+	r := Build(now, natFixture(t), nil, nil, nil, prefs)
+	if !has(r.CountryExempt, "25/tcp") || has(r.CountryExempt, "110/tcp") {
+		t.Fatalf("country exempt %s", strs(r.CountryExempt))
+	}
+	if has(r.New, "25/tcp") || !has(r.New, "110/tcp") {
+		t.Fatalf("new %s", strs(r.New))
+	}
+}
+
+func TestNewDestinationKeepsSwitches(t *testing.T) {
+	prefs := map[string]Pref{"25/tcp": {Country: false, Lists: true, Answered: true, Name: "Mail"}}
+	r := Build(now, []Forward{{Dest: "10.9.0.3", Ports: []Port{{"tcp", 25, 25}}}}, nil, nil, nil, prefs)
+	if !has(r.CountryExempt, "25/tcp") {
+		t.Fatal("switch lost with the new destination")
+	}
+	if s := svc(r, "fwd:10.9.0.3"); s == nil || s.Name != "Mail" || s.Country {
+		t.Fatalf("service %+v", s)
+	}
+}
+
+func TestNewPortsNotice(t *testing.T) {
+	manual := Service{ID: "manual:1", Name: "x", Source: "manual", Ports: []Port{{"tcp", 8443, 8443}}, Country: true, Lists: true}
+	r := Build(now, []Forward{{Dest: "10.9.0.2", Ports: []Port{{"tcp", 25, 25}, {"tcp", 8443, 8443}}}}, nil, []Service{manual}, nil, nil)
+	if strs(r.New) != "25/tcp" {
+		t.Fatalf("new %s", strs(r.New))
+	}
+}
