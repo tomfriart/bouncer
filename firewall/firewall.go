@@ -289,7 +289,7 @@ func (n NFT) run(stdin string, args ...string) ([]byte, error) {
 func (n NFT) Check(s string) error { _, err := n.run(s, "-c", "-f", "-"); return err }
 func (n NFT) Apply(s string) error { _, err := n.run(s, "-f", "-"); return err }
 func (n NFT) ListJSON() ([]byte, error) {
-	return n.run("", "-j", "list", "table", "inet", "bouncer")
+	return n.run("", "-j", "list", "chain", "inet", "bouncer", "pre") // not the sets: thousands of entries
 }
 
 func (n NFT) Delete() error {

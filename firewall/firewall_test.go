@@ -287,3 +287,18 @@ func TestTableRemove(t *testing.T) {
 		t.Fatalf("err %v deleted %d", err, f.deleted)
 	}
 }
+
+// Counters come from the chain alone: listing the whole table also prints every
+// blocklist and country network, which takes seconds on a real server.
+func TestListJSONOnlyTheChain(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "nft")
+	os.WriteFile(bin, []byte("#!/bin/sh\necho \"$*\" > "+filepath.Join(dir, "args")+"\necho '{\"nftables\":[]}'\n"), 0o755)
+	if _, err := (NFT{Bin: bin}).ListJSON(); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "args"))
+	if got := strings.TrimSpace(string(b)); got != "-j list chain inet bouncer pre" {
+		t.Fatalf("nft %s", got)
+	}
+}
