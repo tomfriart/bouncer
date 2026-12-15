@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -92,6 +93,7 @@ type Engine struct {
 	Countries func(codes []string) (v4, v6 []netip.Prefix, err error)
 	// Country returns an address's country code, for alerts (geo.DB.Country)
 	Country func(ip string) string
+	PageURL string // the page, for links in messages; "" when unknown
 	// EnvProtectHosts: the host names of PROTECT; the page adds its own
 	EnvProtectHosts []string
 	// Mail: the mail providers' networks, allowed only while 25/tcp is a service
@@ -234,6 +236,12 @@ func maxWindow(st store.Settings) int64 {
 // Evaluate runs the rules. New decisions are stored; outside dry run they become bans.
 // A decision on a protected network is stored once and never banned.
 func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
+	var notify []*store.Ban // sent after the lock is released (it waits on the network)
+	defer func() {
+		for _, b := range notify {
+			e.banAlert(ctx, b)
+		}
+	}()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	st, err := e.St.Settings()
@@ -299,6 +307,9 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 				return out, err
 			}
 			e.Log.Info("ban", "network", d.Network, "rule", d.Rule, "reason", d.Reason)
+			if maybeMistake[d.Rule] {
+				notify = append(notify, b)
+			}
 		}
 		if err := e.St.AddDecision(d); err != nil {
 			return out, err
@@ -638,4 +649,33 @@ func (e *Engine) SetOff(ctx context.Context, off bool) error {
 		e.Log.Info("turned on")
 	}
 	return e.Reconcile(ctx)
+}
+
+// maybeMistake: rules that can catch legitimate people or servers. Their bans
+// are reported at once, so the owner can lift one; the others wait for the
+// daily summary.
+var maybeMistake = map[string]bool{"login": true, "web": true, "owndomain": true, "range": true}
+
+// banAlert reports a ban that could be a mistake.
+func (e *Engine) banAlert(ctx context.Context, b *store.Ban) {
+	if e.Alerts == nil {
+		return
+	}
+	text := "Why: " + b.Reason + "."
+	if e.Country != nil {
+		if c := e.Country(strings.SplitN(b.Network, "/", 2)[0]); c != "" && c != "??" {
+			text += "\nCountry: " + c + "."
+		}
+	}
+	if b.Expires != nil {
+		text += "\nUntil: " + time.Unix(*b.Expires, 0).Format("2006-01-02") + "."
+	} else {
+		text += "\nFor good."
+	}
+	text += "\nIf you know this address, unban it on the Ban list"
+	if e.PageURL != "" {
+		text += ": " + e.PageURL
+	}
+	text += "."
+	e.Alerts.Notify(ctx, "bouncer banned "+b.Network+" (could be a mistake)", text)
 }

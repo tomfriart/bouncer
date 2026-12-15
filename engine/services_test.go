@@ -317,3 +317,40 @@ func TestMailProviderNeverBanned(t *testing.T) {
 		t.Fatalf("a mail provider's server was banned: %+v", b)
 	}
 }
+
+func (v *env) logins(ip string, n int) {
+	for i := 0; i < n; i++ {
+		v.src.queue = append(v.src.queue, event.Event{Time: v.now - int64(n-i)*10, Kind: event.Login, IP: ip, Detail: "Username or password incorrect.", Source: "pangolin"})
+	}
+}
+
+// A ban that could be a mistake (someone who forgot a password) is reported at
+// once, so the owner can lift it; obvious attacks wait for the daily summary.
+func TestBanAlertMaybeMistake(t *testing.T) {
+	v := setup(t, false)
+	v.logins("203.0.113.9", 10)
+	v.round(t)
+	var found bool
+	for _, m := range *v.sent {
+		if strings.Contains(m.title, "203.0.113.9") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no message for a login ban: %+v", *v.sent)
+	}
+}
+
+func TestNoBanAlertForAttacks(t *testing.T) {
+	v := setup(t, false)
+	v.ssh("203.0.113.10", 6)
+	v.round(t)
+	if b, _ := v.st.BanByNetwork("203.0.113.10/32"); b == nil || !b.Active {
+		t.Fatal("not banned")
+	}
+	for _, m := range *v.sent {
+		if strings.Contains(m.title, "203.0.113.10") {
+			t.Fatalf("message for an SSH attack: %+v", *v.sent)
+		}
+	}
+}

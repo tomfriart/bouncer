@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -252,7 +253,7 @@ func run(log *slog.Logger) error {
 	bl := &blocklist.Manager{St: st, Client: client, UA: ua, Now: now, Log: log}
 	eng = &engine.Engine{St: st, Sources: sources, Home: res, Alerts: al, Lists: bl.Lists,
 		LogGroup: uint16(group), Log: log, Now: now, Listening: listening, Countries: g.Networks, Country: g.Country,
-		EnvProtectHosts: hosts}
+		EnvProtectHosts: hosts, PageURL: pageURL(listen)}
 	eng.Table = &firewall.Table{R: firewall.NFT{Bin: env("NFT_BIN", "nft")}, Log: log, OnReset: eng.SaveDropped}
 	// mail providers' sending networks (allowed only while 25/tcp is a service)
 	mail := &spf.Providers{KV: st, Lookup: spf.SystemLookup, Now: now}
@@ -333,4 +334,18 @@ func every(ctx context.Context, first, interval time.Duration, f func()) {
 			t.Reset(interval)
 		}
 	}
+}
+
+// pageURL is the page's address for links in messages, from LISTEN; "" when it
+// listens on every address (no single one to link to).
+func pageURL(listen string) string {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return ""
+	}
+	a, err := netip.ParseAddr(host)
+	if err != nil || a.IsUnspecified() {
+		return ""
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/"
 }

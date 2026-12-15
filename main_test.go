@@ -68,3 +68,14 @@ func TestSeedOpenPorts(t *testing.T) {
 		t.Fatal("bad OPEN_PORTS accepted")
 	}
 }
+
+func TestPageURL(t *testing.T) {
+	for listen, want := range map[string]string{
+		"10.0.0.1:47233": "http://10.0.0.1:47233/", "[fd00::1]:47233": "http://[fd00::1]:47233/",
+		":47233": "", "0.0.0.0:47233": "", "[::]:47233": "", "nonsense": "",
+	} {
+		if got := pageURL(listen); got != want {
+			t.Errorf("%q: got %q want %q", listen, got, want)
+		}
+	}
+}

@@ -199,7 +199,7 @@ func TestNoHostOwnDomains(t *testing.T) {
 	if ds := Evaluate(Input{Now: now, Events: own(3), Settings: st}); len(ds) != 0 {
 		t.Fatalf("3 requests for own names banned: %+v", ds)
 	}
-	if ds := Evaluate(Input{Now: now, Events: own(10), Settings: st}); len(ds) != 1 || ds[0].Rule != "nohost" {
+	if ds := Evaluate(Input{Now: now, Events: own(10), Settings: st}); len(ds) != 1 || ds[0].Rule != "owndomain" {
 		t.Fatalf("10 within 10 minutes not banned: %+v", ds)
 	}
 	other := own(2)

@@ -111,7 +111,7 @@
 
   <div class="bar filters">
     <label>Source <select id="fSource"><option value="">any</option><option value="rule">rule</option><option value="manual">by hand</option></select></label>
-    <label>Rule <select id="fRule"><option value="">any</option><option>scan</option><option>ssh</option><option>probe</option><option>web</option><option>login</option><option>trap</option><option>nohost</option><option>exploit</option><option>agent</option><option>sshuser</option><option>multi</option><option>range</option></select></label>
+    <label>Rule <select id="fRule"><option value="">any</option><option>scan</option><option>ssh</option><option>probe</option><option>web</option><option>login</option><option>trap</option><option>nohost</option><option>owndomain</option><option>exploit</option><option>agent</option><option>sshuser</option><option>multi</option><option>range</option></select></label>
     <label class="grow">Search <input id="fText" type="search" placeholder="address, country, reason or note"></label>
     <span id="banCount" class="muted"></span>
   </div>
@@ -337,7 +337,7 @@
   <form id="notify" class="settings">
     <fieldset>
       <legend>Alerts</legend>
-      <p class="muted">bouncer sends a message when a log can't be read, the firewall table can't be written or your home name stops resolving, and a summary every morning. Saved addresses are not shown again; leave a field empty to keep it.</p>
+      <p class="muted">bouncer sends a message when a log can't be read, the firewall table can't be written or your home name stops resolving, right away when it bans an address that could be legitimate (failed Pangolin logins, web errors, unknown names under your domains, a whole range), and a summary every morning. Saved addresses are not shown again; leave a field empty to keep it.</p>
       <label>ntfy topic URL <input name="ntfyURL" type="url" placeholder="https://ntfy.sh/your-topic" autocomplete="off"></label>
       <label>ntfy access token (optional) <input name="ntfyToken" type="password" autocomplete="off"></label>
       <p id="ntfyState" class="muted"></p>

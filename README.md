@@ -140,7 +140,13 @@ can't be read or has gone quiet, a firewall table that can't be written, a
 home name that stops resolving, or country blocking that can't be built. A
 message follows when it is fixed. It also tells you when someone logs in over
 SSH from an address that hasn't in 90 days (your home connection excepted).
-Every morning at 8 it sends a summary of the bans of the last 24 hours.
+
+Bans that could hit a legitimate person or server are reported right away,
+with the reason, the country, how long, and a link to the page to lift them:
+failed Pangolin logins, web errors, unknown names under your domains and bad
+ranges. Bans for clear attacks (probes, exploit strings, scanner tools, trap
+ports, port scans, SSH) only appear in the summary: every morning at 8 it
+sends the bans of the last 24 hours.
 
 ## How it works with UFW and Docker
 

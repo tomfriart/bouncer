@@ -15,7 +15,7 @@ const KIND_NAMES = { scan: "port scan", ssh: "SSH login", probe: "probe", web: "
 const slot = (k) => { const i = KIND_ORDER.indexOf(k); return "s" + (i < 0 ? 8 : i + 1); };
 const kindName = (k) => KIND_NAMES[k] || k;
 const RULE_NAMES = { scan: "port scan", ssh: "SSH", probe: "probe", web: "web errors", login: "Pangolin login", range: "bad range",
-  trap: "trap port", nohost: "no matching site", exploit: "exploit string", agent: "scanner tool", sshuser: "unused user name", multi: "several kinds" };
+  trap: "trap port", nohost: "no matching site", exploit: "exploit string", agent: "scanner tool", sshuser: "unused user name", multi: "several kinds", owndomain: "unknown name under your domains" };
 const ruleName = (r) => RULE_NAMES[r] || r;
 
 const state = { bans: [], summary: null, tab: "bans" };

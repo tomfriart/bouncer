@@ -301,7 +301,7 @@ func Evaluate(in Input) []Decision {
 		{"login", "%d failed Pangolin logins within %d minutes", of(event.Login), st.Login, nil, false},
 		{"trap", "%d connections to trap ports within %d minutes", filter(event.Scan, isTrap), st.Trap, nil, false},
 		{"nohost", "%d requests for sites this server doesn't have within %d minutes", filter(event.NoHost, notOwn), st.NoHost, nil, false},
-		{"nohost", "%d requests for unknown names under your domains within %d minutes", filter(event.NoHost, isOwn), st.NoHostOwn, nil, false},
+		{"owndomain", "%d requests for unknown names under your domains within %d minutes", filter(event.NoHost, isOwn), st.NoHostOwn, nil, false},
 		{"exploit", "%d requests with exploit strings within %d minutes", of(event.Exploit), st.Exploit, nil, false},
 		{"agent", "%d requests from scanner tools within %d minutes", of(event.Agent), st.Agent, nil, false},
 		{"sshuser", "%d logins as unused user names within %d minutes", filter(event.SSH, isUnused), st.SSHUser, nil, false},
