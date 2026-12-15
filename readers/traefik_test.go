@@ -2,8 +2,8 @@ package readers
 
 import (
 	"encoding/json"
-	"strings"
 	"fmt"
+	"strings"
 	"testing"
 
 	"bouncer/event"
