@@ -1,6 +1,7 @@
 app:
   dashboard_url: https://pangolin.example.com
   log_level: info
+  save_logs: true
   log_failed_attempts: true
 domains:
   domain1:

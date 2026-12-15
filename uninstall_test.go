@@ -130,7 +130,7 @@ func TestUninstallReverts(t *testing.T) {
 		t.Errorf("compose file:\n%s", dc)
 	}
 	pc := read(t, filepath.Join(v.dir, "config/config.yml"))
-	if strings.Contains(pc, "log_failed_attempts") || !strings.Contains(pc, "log_level: info") || !strings.Contains(pc, "base_domain") {
+	if strings.Contains(pc, "log_failed_attempts") || strings.Contains(pc, "save_logs") || !strings.Contains(pc, "log_level: info") || !strings.Contains(pc, "base_domain") {
 		t.Errorf("pangolin config:\n%s", pc)
 	}
 	// every edited file has a backup holding the original

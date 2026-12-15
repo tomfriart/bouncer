@@ -195,12 +195,13 @@ else
 	say "   No Traefik log volume."
 fi
 
-# --- Pangolin's failed-login logging
-step "Pangolin's failed-login logging ($PANGOLIN_CONFIG)"
-FAILLINE='^[[:space:]]*log_failed_attempts:[[:space:]]*true[[:space:]]*$'
+# --- Pangolin's log files and failed-login logging, turned on for bouncer
+step "Pangolin's log files and failed-login logging ($PANGOLIN_CONFIG)"
+FAILLINE='^[[:space:]]*(save_logs|log_failed_attempts):[[:space:]]*true[[:space:]]*$'
 if [ -f "$PANGOLIN_CONFIG" ] && grep -Eq "$FAILLINE" "$PANGOLIN_CONFIG"; then
 	grep -E "$FAILLINE" "$PANGOLIN_CONFIG" | sed 's/^/   | /'
-	if ask "Remove this line (a backup is kept)?"; then
+	say "   Turned on for bouncer, if you followed its README. Keep save_logs if you want Pangolin's log files."
+	if ask "Remove these lines (a backup is kept)?"; then
 		backup "$PANGOLIN_CONFIG" &&
 			grep -Ev "$FAILLINE" "$PANGOLIN_CONFIG.bouncer-backup-$STAMP" >"$PANGOLIN_CONFIG" &&
 			show_diff "$PANGOLIN_CONFIG.bouncer-backup-$STAMP" "$PANGOLIN_CONFIG" && RESTART=1

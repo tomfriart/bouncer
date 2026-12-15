@@ -154,30 +154,72 @@ sends nothing about your server.
 
 On the VPS, in the folder with Pangolin's `docker-compose.yml`:
 
-1. **SSH log.** bouncer reads `/var/log/auth.log`. On a system that only logs
-   to the journal, install rsyslog: `apt install rsyslog`.
-2. **Traefik access log.** In `config/traefik/traefik_config.yml` add
+bouncer reads log *files*. Out of the box, Traefik and Pangolin write no file
+bouncer can use, so steps 2 and 3 are required: without them those rules see
+nothing.
+
+1. **SSH and UFW logs.** bouncer reads `/var/log/auth.log` and
+   `/var/log/ufw.log`. On a system that only logs to the journal, install
+   rsyslog: `apt install rsyslog`. Check that UFW logs: `sudo ufw status verbose`
+   should say `Logging: on (low)`; if not, run `sudo ufw logging low`.
+2. **Traefik access log (required for the web rules).** In
+   `config/traefik/traefik_config.yml` add this block at the top level, not
+   inside another block:
    ```yaml
    accessLog:
-     filePath: /var/log/traefik/access.log
+     filePath: "/var/log/traefik/access.log"
      format: json
      fields:
        headers:
          names:
            User-Agent: keep
    ```
-   and mount `./config/traefik/logs:/var/log/traefik` in the `traefik` service.
-   Restart Traefik and check that `config/traefik/logs/access.log` fills up.
-   Without the `User-Agent: keep` lines the scanner tool rule sees nothing; the
-   page says so.
-3. **Pangolin failed logins.** In `config/config.yml` set
+   - `format: json` is required: bouncer can't read Traefik's `common` format.
+   - `User-Agent: keep` is required for the scanner tool rule: Traefik leaves
+     request headers out of its log unless they are listed. Without it the
+     page warns *Traefik logs no User-Agent*.
+   - The file must contain only one `accessLog:` block.
+
+   In Pangolin's `docker-compose.yml`, mount the folder in the `traefik`
+   service, so the file appears on the host:
+   ```yaml
+       volumes:
+         - ./config/traefik/logs:/var/log/traefik
+   ```
+   Then `docker compose up -d` and `docker compose restart traefik` (Traefik reads
+   its config only at start). Check with
+   `tail -c 300 config/traefik/logs/access.log`: the line starts with `{` and
+   holds `"request_User-Agent"`.
+
+   Optional, not read by bouncer: Traefik's own log (start-up, errors) can go to
+   a file in the same folder, with rotation:
+   ```yaml
+   log:
+     level: INFO
+     filePath: "/var/log/traefik/traefik.log"
+     maxSize: 100
+     maxBackups: 3
+     maxAge: 3
+     compress: true
+   ```
+3. **Pangolin log files (required for the Pangolin login rule).** In
+   `config/config.yml` add both lines to the `app:` block:
    ```yaml
    app:
+     save_logs: true
      log_failed_attempts: true
    ```
-   and restart Pangolin. Its log is in `config/logs`. Check that a failed login
-   shows a line with `IP:` in it; if your version writes another format, set
-   `PANGOLIN_LOG` empty and open an issue with an example line.
+   - `save_logs: true` makes Pangolin write its log to files in `config/logs`
+     (otherwise it only prints to the container output, which bouncer can't
+     read).
+   - `log_failed_attempts: true` makes it log failed logins, with the address.
+
+   Restart Pangolin: `docker compose restart pangolin`. Check with
+   `ls config/logs`, and set `PANGOLIN_LOG` in `bouncer.yml` to match the file
+   name; if the names carry a date, use a glob such as `/host/pangolin/*.log`
+   (bouncer follows the newest file). A failed login should show a line with
+   `IP:` in it; if your version writes another format, set `PANGOLIN_LOG` empty
+   and open an issue with an example line.
 4. **bouncer.**
    ```sh
    curl -fsSLo bouncer.yml https://raw.githubusercontent.com/tomfriart/bouncer/main/docker-compose.example.yml
@@ -349,7 +391,7 @@ It asks before each of these:
 3. delete the UFW rules for the page's port (read from `LISTEN` in `bouncer.yml`);
 4. remove the `accessLog` block from `config/traefik/traefik_config.yml`;
 5. remove the `…:/var/log/traefik` volume line from Pangolin's `docker-compose.yml`;
-6. remove `log_failed_attempts: true` from `config/config.yml`;
+6. remove `save_logs: true` and `log_failed_attempts: true` from `config/config.yml` (keep `save_logs` if you want Pangolin's log files);
 7. restart Traefik and Pangolin, when 4–6 changed something;
 8. delete `bouncer-data` and `bouncer.yml`;
 9. remove the image.
