@@ -74,7 +74,7 @@ func setupUninstall(t *testing.T) uninstallEnv {
 	}
 	os.WriteFile(filepath.Join(v.state, "ufw"), []byte(ufwRules), 0o644)
 	os.MkdirAll(v.bin, 0o755)
-	for name, body := range map[string]string{"docker": fakeDocker, "nft": fakeNft, "ufw": fakeUfw} {
+	for name, body := range map[string]string{"docker": fakeDocker, "nft": fakeNft, "ufw": fakeUfw, "id": "#!/bin/sh\necho 0\n"} {
 		os.WriteFile(filepath.Join(v.bin, name), []byte(body), 0o755)
 	}
 	return v
