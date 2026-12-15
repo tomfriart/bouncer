@@ -17,12 +17,14 @@ func pfx(s ...string) []netip.Prefix {
 }
 
 var full = Spec{
-	Allow:    pfx("192.168.0.0/16", "2001:db8:1::/64"),
-	Bans:     pfx("203.0.113.5/32", "2001:db8:2::/64"),
-	Lists:    []List{{ID: 3, V4: pfx("198.51.100.0/24"), V6: pfx("2001:db8:3::/48")}},
-	OpenTCP:  []uint16{22, 443},
-	OpenUDP:  []uint16{51820},
-	LogGroup: 7,
+	Allow:         pfx("192.168.0.0/16", "2001:db8:1::/64"),
+	Bans:          pfx("203.0.113.5/32", "2001:db8:2::/64"),
+	Lists:         []List{{ID: 3, V4: pfx("198.51.100.0/24"), V6: pfx("2001:db8:3::/48")}},
+	Open:          []PortRange{{"tcp", 22, 22}, {"tcp", 443, 443}, {"udp", 51820, 51820}, {"tcp", 8000, 8010}},
+	Country:       List{V4: pfx("192.0.2.0/24"), V6: pfx("2001:db8:4::/48")},
+	CountryExempt: []PortRange{{"tcp", 25, 25}},
+	ListsExempt:   []PortRange{{"udp", 51820, 51820}},
+	LogGroup:      7,
 }
 
 func TestScriptOrder(t *testing.T) {
@@ -103,7 +105,8 @@ func (f *fakeRunner) Apply(s string) error {
 	f.applied = append(f.applied, s)
 	return nil
 }
-func (f *fakeRunner) ListJSON() ([]byte, error) { return []byte(f.json), nil }
+func (f *fakeRunner) ListJSON() ([]byte, error)  { return []byte(f.json), nil }
+func (f *fakeRunner) ListNAT() ([][]byte, error) { return nil, nil }
 
 func TestApplyCheckFails(t *testing.T) {
 	r := &fakeRunner{checkErr: errors.New("syntax error")}
@@ -146,5 +149,73 @@ func TestCountersCarriedOverRewrite(t *testing.T) {
 	}
 	if lost["ban"] != 7 || lost["l3"] != 4 {
 		t.Fatalf("counts about to be reset not handed over: %v", lost)
+	}
+}
+
+func line(t *testing.T, s, has string) string {
+	t.Helper()
+	for _, l := range strings.Split(s, "\n") {
+		if strings.Contains(l, has) {
+			return l
+		}
+	}
+	t.Fatalf("no line with %q in\n%s", has, s)
+	return ""
+}
+
+func TestScriptPortRanges(t *testing.T) {
+	s := Script(full)
+	if !strings.Contains(line(t, s, "set open_tcp"), "22, 443, 8000-8010") || !strings.Contains(line(t, s, "set open_tcp"), "flags interval") {
+		t.Fatalf("open_tcp: %s", line(t, s, "set open_tcp"))
+	}
+}
+
+func TestCountryExemptPorts(t *testing.T) {
+	s := Script(full)
+	if !strings.Contains(line(t, s, "set cx_tcp"), "elements = { 25 }") {
+		t.Fatalf("cx_tcp: %s", line(t, s, "set cx_tcp"))
+	}
+	for _, want := range []string{
+		`ct state new ip saddr @country4 meta l4proto tcp tcp dport != @cx_tcp counter drop comment "country"`,
+		`ct state new ip saddr @country4 meta l4proto udp udp dport != @cx_udp counter drop comment "country"`,
+		`ct state new ip saddr @country4 meta l4proto != { tcp, udp } counter drop comment "country"`,
+		`ct state new ip6 saddr @country6 meta l4proto tcp tcp dport != @cx_tcp counter drop comment "country"`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("missing %q in\n%s", want, s)
+		}
+	}
+	// allow is accepted before the country drop
+	if strings.Index(s, `comment "allow"`) > strings.Index(s, `comment "country"`) {
+		t.Fatal("country before allow")
+	}
+}
+
+func TestListsExemptPorts(t *testing.T) {
+	s := Script(full)
+	if !strings.Contains(line(t, s, "set lx_udp"), "elements = { 51820 }") {
+		t.Fatalf("lx_udp: %s", line(t, s, "set lx_udp"))
+	}
+	if !strings.Contains(s, `ct state new ip saddr @l3v4 meta l4proto udp udp dport != @lx_udp counter drop comment "l3"`) {
+		t.Fatalf("list rule:\n%s", s)
+	}
+}
+
+func TestScanRate(t *testing.T) {
+	if !strings.Contains(Script(full), "limit rate 10/minute burst 20 packets") {
+		t.Fatal("default rate")
+	}
+	sp := full
+	sp.ScanRate, sp.ScanBurst = 30, 60
+	if !strings.Contains(Script(sp), "limit rate 30/minute burst 60 packets") {
+		t.Fatal("set rate")
+	}
+}
+
+func TestNoCountryNoRule(t *testing.T) {
+	sp := full
+	sp.Country = List{}
+	if s := Script(sp); strings.Contains(s, "country4") {
+		t.Fatalf("country rule without countries:\n%s", s)
 	}
 }

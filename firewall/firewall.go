@@ -22,13 +22,29 @@ type List struct {
 	V4, V6 []netip.Prefix
 }
 
+// PortRange is one port (From == To) or a range.
+type PortRange struct {
+	Proto    string // tcp | udp
+	From, To uint16
+}
+
+func (p PortRange) String() string {
+	if p.From == p.To {
+		return strconv.Itoa(int(p.From))
+	}
+	return fmt.Sprintf("%d-%d", p.From, p.To)
+}
+
 // Spec is everything the table holds.
 type Spec struct {
-	Allow            []netip.Prefix // never dropped, never logged; accepted first
-	Bans             []netip.Prefix // every packet dropped
-	Lists            []List         // new connections dropped
-	OpenTCP, OpenUDP []uint16       // ports that are open: connections to them are not scans
-	LogGroup         uint16         // NFLOG group for connections to closed ports; 0 = off
+	Allow   []netip.Prefix // never dropped, never logged; accepted first
+	Bans    []netip.Prefix // every packet dropped
+	Lists   []List         // new connections dropped, except to ListsExempt ports
+	Country List           // new connections dropped, except to CountryExempt ports; ID unused; empty: off
+	// Open: service ports, connections to them are not scans
+	Open, ListsExempt, CountryExempt []PortRange
+	LogGroup                         uint16 // NFLOG group for connections to closed ports; 0 = off
+	ScanRate, ScanBurst              int    // scan log limit per source and minute; 0: 10 and 20
 }
 
 // Compact sorts networks and drops those inside another one of the list.
@@ -75,14 +91,25 @@ func elements[T any](xs []T) string {
 	return " elements = { " + strings.Join(s, ", ") + " }"
 }
 
-func ports(ps []uint16) []uint16 {
-	s := append([]uint16(nil), ps...)
-	sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
-	var out []uint16
-	for i, p := range s {
-		if i == 0 || p != s[i-1] {
-			out = append(out, p)
+// portSet returns the ports of one protocol, sorted, with overlapping and
+// touching ranges merged.
+func portSet(ps []PortRange, proto string) []PortRange {
+	var s []PortRange
+	for _, p := range ps {
+		if p.Proto == proto && p.From > 0 && p.From <= p.To {
+			s = append(s, p)
 		}
+	}
+	sort.Slice(s, func(i, j int) bool { return s[i].From < s[j].From })
+	var out []PortRange
+	for _, p := range s {
+		if n := len(out); n > 0 && int(p.From) <= int(out[n-1].To)+1 {
+			if p.To > out[n-1].To {
+				out[n-1].To = p.To
+			}
+			continue
+		}
+		out = append(out, p)
 	}
 	return out
 }
@@ -106,11 +133,24 @@ func Script(s Spec) string {
 		set(fmt.Sprintf("l%dv4", l.ID), "ipv4_addr", elements(v4))
 		set(fmt.Sprintf("l%dv6", l.ID), "ipv6_addr", elements(v6))
 	}
+	country := len(s.Country.V4)+len(s.Country.V6) > 0
+	if country {
+		v4, _ := split(s.Country.V4)
+		_, v6 := split(s.Country.V6)
+		set("country4", "ipv4_addr", elements(v4))
+		set("country6", "ipv6_addr", elements(v6))
+	}
+	for _, x := range []struct {
+		name  string
+		ports []PortRange
+	}{{"open", s.Open}, {"lx", s.ListsExempt}, {"cx", s.CountryExempt}} {
+		for _, proto := range []string{"tcp", "udp"} {
+			set(x.name+"_"+proto, "inet_service", elements(portSet(x.ports, proto)))
+		}
+	}
 	if s.LogGroup > 0 {
 		b.WriteString("\tset scan4 { type ipv4_addr; size 65535; flags dynamic,timeout; timeout 2m; }\n")
 		b.WriteString("\tset scan6 { type ipv6_addr; size 65535; flags dynamic,timeout; timeout 2m; }\n")
-		fmt.Fprintf(&b, "\tset open_tcp { type inet_service;%s }\n", elements(ports(s.OpenTCP)))
-		fmt.Fprintf(&b, "\tset open_udp { type inet_service;%s }\n", elements(ports(s.OpenUDP)))
 	}
 	// mangle priority: before Docker's DNAT, so published ports are covered too
 	b.WriteString("\tchain pre {\n\t\ttype filter hook prerouting priority mangle; policy accept;\n")
@@ -118,17 +158,36 @@ func Script(s Spec) string {
 	b.WriteString("\t\tip6 saddr @allow6 counter accept comment \"allow\"\n")
 	b.WriteString("\t\tip saddr @ban4 counter drop comment \"ban\"\n")
 	b.WriteString("\t\tip6 saddr @ban6 counter drop comment \"ban\"\n")
+	// new connections from a set, except to the exempt ports; other protocols always
+	drops := func(set4, set6, exempt, comment string) {
+		for _, f := range []struct{ fam, set string }{{"ip", set4}, {"ip6", set6}} {
+			for _, proto := range []string{"tcp", "udp"} {
+				fmt.Fprintf(&b, "\t\tct state new %s saddr @%s meta l4proto %s %s dport != @%s_%s counter drop comment %q\n",
+					f.fam, f.set, proto, proto, exempt, proto, comment)
+			}
+			fmt.Fprintf(&b, "\t\tct state new %s saddr @%s meta l4proto != { tcp, udp } counter drop comment %q\n", f.fam, f.set, comment)
+		}
+	}
 	for _, l := range s.Lists {
-		fmt.Fprintf(&b, "\t\tct state new ip saddr @l%dv4 counter drop comment \"l%d\"\n", l.ID, l.ID)
-		fmt.Fprintf(&b, "\t\tct state new ip6 saddr @l%dv6 counter drop comment \"l%d\"\n", l.ID, l.ID)
+		drops(fmt.Sprintf("l%dv4", l.ID), fmt.Sprintf("l%dv6", l.ID), "lx", fmt.Sprintf("l%d", l.ID))
+	}
+	if country {
+		drops("country4", "country6", "cx", "country")
 	}
 	if s.LogGroup > 0 {
-		// log (never drop: UFW decides) new connections to this host's closed ports,
-		// at most 10 a minute per source
-		for _, p := range []struct{ proto, set string }{{"tcp", "open_tcp"}, {"udp", "open_udp"}} {
+		rate, burst := s.ScanRate, s.ScanBurst
+		if rate <= 0 {
+			rate = 10
+		}
+		if burst <= 0 {
+			burst = 20
+		}
+		// log (never drop: UFW decides) new connections to this host's closed
+		// ports, at most rate a minute per source
+		for _, p := range []string{"tcp", "udp"} {
 			for _, f := range []struct{ fam, set string }{{"ip", "scan4"}, {"ip6", "scan6"}} {
-				fmt.Fprintf(&b, "\t\tmeta nfproto %s ct state new fib daddr type local %s dport != @%s update @%s { %s saddr limit rate 10/minute burst 20 packets } counter log group %d comment \"scan\"\n",
-					map[string]string{"ip": "ipv4", "ip6": "ipv6"}[f.fam], p.proto, p.set, f.set, f.fam, s.LogGroup)
+				fmt.Fprintf(&b, "\t\tmeta nfproto %s ct state new fib daddr type local %s dport != @open_%s update @%s { %s saddr limit rate %d/minute burst %d packets } counter log group %d comment \"scan\"\n",
+					map[string]string{"ip": "ipv4", "ip6": "ipv6"}[f.fam], p, p, f.set, f.fam, rate, burst, s.LogGroup)
 			}
 		}
 	}
@@ -187,6 +246,8 @@ type Runner interface {
 	Check(script string) error
 	Apply(script string) error
 	ListJSON() ([]byte, error)
+	// ListNAT lists `ip nat` and `ip6 nat` (read only); a table that doesn't exist is left out
+	ListNAT() ([][]byte, error)
 }
 
 // NFT runs the nft command (needs CAP_NET_ADMIN).
@@ -219,6 +280,21 @@ func (n NFT) Check(s string) error { _, err := n.run(s, "-c", "-f", "-"); return
 func (n NFT) Apply(s string) error { _, err := n.run(s, "-f", "-"); return err }
 func (n NFT) ListJSON() ([]byte, error) {
 	return n.run("", "-j", "list", "table", "inet", "bouncer")
+}
+
+func (n NFT) ListNAT() ([][]byte, error) {
+	var out [][]byte
+	for _, fam := range []string{"ip", "ip6"} {
+		js, err := n.run("", "-j", "list", "table", fam, "nat")
+		if err != nil {
+			if strings.Contains(err.Error(), "No such file or directory") {
+				continue
+			}
+			return nil, err
+		}
+		out = append(out, js)
+	}
+	return out, nil
 }
 
 // Table keeps the kernel table in step with a Spec.

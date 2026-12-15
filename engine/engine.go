@@ -347,7 +347,14 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 		}
 		bans = append(bans, p)
 	}
-	spec := firewall.Spec{Allow: allowP, Bans: bans, OpenTCP: e.OpenTCP, OpenUDP: e.OpenUDP, LogGroup: e.LogGroup}
+	var open []firewall.PortRange
+	for _, p := range e.OpenTCP {
+		open = append(open, firewall.PortRange{Proto: "tcp", From: p, To: p})
+	}
+	for _, p := range e.OpenUDP {
+		open = append(open, firewall.PortRange{Proto: "udp", From: p, To: p})
+	}
+	spec := firewall.Spec{Allow: allowP, Bans: bans, Open: open, LogGroup: e.LogGroup}
 	if e.Lists != nil {
 		spec.Lists, e.listCount = e.Lists(allow)
 	}

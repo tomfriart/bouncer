@@ -29,6 +29,7 @@ func (f *fakeRunner) Apply(s string) error { f.scripts = append(f.scripts, s); r
 func (f *fakeRunner) ListJSON() ([]byte, error) {
 	return nil, errors.New("no table")
 }
+func (f *fakeRunner) ListNAT() ([][]byte, error) { return nil, nil }
 func (f *fakeRunner) last() string {
 	if len(f.scripts) == 0 {
 		return ""
