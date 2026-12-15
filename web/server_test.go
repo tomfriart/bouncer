@@ -80,7 +80,7 @@ func setupT(t *testing.T, extras func(*store.Store, *engine.Engine) Extras, toke
 	detect.SetHome(res.Covers)
 	t.Cleanup(func() { detect.SetHome(nil) })
 	eng := &engine.Engine{St: st, Sources: []engine.Source{fakeSource{"sshd"}}, Table: &firewall.Table{R: fw}, Home: res,
-		OpenTCP: []uint16{22}, LogGroup: 7, Log: quiet}
+		LogGroup: 7, Log: quiet}
 	x := Extras{}
 	if extras != nil {
 		x = extras(st, eng)

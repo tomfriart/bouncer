@@ -84,8 +84,7 @@ type Engine struct {
 	Home    *home.Resolver
 	Alerts  *alerts.Alerter
 	// Lists returns the blocklists for the table, without protected networks
-	Lists            func(allow []string) ([]firewall.List, int)
-	OpenTCP, OpenUDP []uint16
+	Lists func(allow []string) ([]firewall.List, int)
 	// Listening reads the ports listening on the host (/proc/net)
 	Listening func() ([]services.Port, error)
 	// Countries returns the networks of countries (geo.DB.Networks)
@@ -364,13 +363,6 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 		}
 		bans = append(bans, p)
 	}
-	var open []firewall.PortRange
-	for _, p := range e.OpenTCP {
-		open = append(open, firewall.PortRange{Proto: "tcp", From: p, To: p})
-	}
-	for _, p := range e.OpenUDP {
-		open = append(open, firewall.PortRange{Proto: "udp", From: p, To: p})
-	}
 	st, err := e.St.Settings()
 	if err != nil {
 		return err
@@ -379,7 +371,7 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	spec := firewall.Spec{Allow: allowP, Bans: bans, Open: append(open, ranges(svc.Open)...), LogGroup: e.LogGroup,
+	spec := firewall.Spec{Allow: allowP, Bans: bans, Open: ranges(svc.Open), LogGroup: e.LogGroup,
 		ListsExempt: ranges(svc.ListsExempt), CountryExempt: ranges(svc.CountryExempt), ScanRate: st.ScanRate, ScanBurst: st.ScanBurst}
 	e.country(ctx, st, &spec)
 	if e.Lists != nil {

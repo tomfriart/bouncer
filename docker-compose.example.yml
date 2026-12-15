@@ -2,7 +2,7 @@
 # (in the same folder as Pangolin's docker-compose.yml, so ./config is Pangolin's).
 services:
   bouncer:
-    image: ghcr.io/tomfriart/bouncer:0.1
+    image: ghcr.io/tomfriart/bouncer:0.2
     container_name: bouncer
     restart: unless-stopped
     # host network: bouncer sees real client addresses and manages the host's firewall
@@ -20,8 +20,11 @@ services:
       # never banned: addresses, networks or host names. A host name is looked up
       # every 5 minutes, e.g. the dynamic DNS name of your home connection
       PROTECT: home.example.net
-      # ports this server answers on; new connections to any other port count as scans
-      OPEN_PORTS: 22/tcp,80/tcp,443/tcp,51820/udp,21820/udp
+      # for scripts using the API (docs/api.md); the page doesn't need it
+      # API_TOKEN: change-me-to-a-long-random-string
+      # bouncer finds the ports in use by itself (Settings, Services). OPEN_PORTS
+      # from 0.1, when set, becomes one service on the first start.
+      # OPEN_PORTS: 22/tcp,80/tcp,443/tcp
       TZ: Europe/Brussels
     volumes:
       - ./bouncer-data:/data

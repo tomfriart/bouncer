@@ -5,6 +5,7 @@ package detect
 import (
 	"fmt"
 	"net/netip"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -308,7 +309,7 @@ func Evaluate(in Input) []Decision {
 			default:
 				reason = fmt.Sprintf(r.format, n, r.th.Minutes)
 			}
-			e.add(k, r.name, reason, w)
+			e.add(k, r.name, singular(reason), w)
 		}
 	}
 	return e.out
@@ -425,4 +426,19 @@ func (e *evaluator) ranges() {
 			e.add(g, "range", fmt.Sprintf("%d banned addresses in this /24 within %d days", n, st.RangeDays), nil)
 		}
 	}
+}
+
+var (
+	reOne     = regexp.MustCompile(`(^|\s)1 (connections|requests|probes|closed ports|failed SSH logins|refused web requests|failed Pangolin logins|logins as unused user names)\b`)
+	singulars = map[string]string{"connections": "connection", "requests": "request", "probes": "probe", "closed ports": "closed port",
+		"failed SSH logins": "failed SSH login", "refused web requests": "refused web request",
+		"failed Pangolin logins": "failed Pangolin login", "logins as unused user names": "login as an unused user name"}
+)
+
+// singular fixes "1 connections" in a reason.
+func singular(s string) string {
+	return reOne.ReplaceAllStringFunc(s, func(m string) string {
+		sub := reOne.FindStringSubmatch(m)
+		return sub[1] + "1 " + singulars[sub[2]]
+	})
 }

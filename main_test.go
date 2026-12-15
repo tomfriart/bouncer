@@ -3,40 +3,11 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
+
+	"bouncer/store"
 )
-
-func TestParseOpenPorts(t *testing.T) {
-	tcp, udp, err := parseOpenPorts("22/tcp, 443/tcp,51820/udp")
-	if err != nil || !slices.Equal(tcp, []uint16{22, 443}) || !slices.Equal(udp, []uint16{51820}) {
-		t.Fatalf("got %v %v %v", tcp, udp, err)
-	}
-	for _, bad := range []string{"x", "22", "22/icmp", "0/tcp", "70000/tcp", "a/tcp"} {
-		if _, _, err := parseOpenPorts(bad); err == nil {
-			t.Errorf("%q: want error", bad)
-		}
-	}
-}
-
-func TestSplitProtect(t *testing.T) {
-	nets, hosts, err := splitProtect([]string{"198.51.100.4", "203.0.113.0/24", "2001:db8::/48", "home.example.net", "Other.Example.org."})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(nets, []string{"198.51.100.4", "203.0.113.0/24", "2001:db8::/48"}) {
-		t.Fatalf("nets %v", nets)
-	}
-	if !slices.Equal(hosts, []string{"home.example.net", "other.example.org"}) {
-		t.Fatalf("hosts %v", hosts)
-	}
-	for _, bad := range []string{"not a host", "203.0.113.0/33", "-x.example.net", "a..b"} {
-		if _, _, err := splitProtect([]string{bad}); err == nil {
-			t.Errorf("%q: want error", bad)
-		}
-	}
-}
 
 // A Pangolin log glob follows the newest match.
 func TestNewestMatch(t *testing.T) {
@@ -50,5 +21,50 @@ func TestNewestMatch(t *testing.T) {
 	}
 	if got := newestMatch(filepath.Join(dir, "plain.log")); got != filepath.Join(dir, "plain.log") {
 		t.Fatalf("a path without a match is kept as it is: %q", got)
+	}
+}
+
+func TestTokenFromFile(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "token")
+	os.WriteFile(f, []byte("from-file\n"), 0o600)
+	envOf := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	if tok, err := apiToken(envOf(map[string]string{"API_TOKEN": " plain ", "API_TOKEN_FILE": f})); err != nil || tok != "from-file" {
+		t.Fatalf("file should win: %q %v", tok, err)
+	}
+	if tok, _ := apiToken(envOf(map[string]string{"API_TOKEN": " plain "})); tok != "plain" {
+		t.Fatalf("env: %q", tok)
+	}
+	if tok, _ := apiToken(envOf(nil)); tok != "" {
+		t.Fatalf("none: %q", tok)
+	}
+	if _, err := apiToken(envOf(map[string]string{"API_TOKEN_FILE": filepath.Join(dir, "missing")})); err == nil {
+		t.Fatal("missing file accepted")
+	}
+}
+
+func TestSeedOpenPorts(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := seedOpenPorts(st, "22/tcp, 51820/udp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := seedOpenPorts(st, "22/tcp, 51820/udp"); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := st.ManualServices()
+	if len(m) != 1 || m[0].Name != "From OPEN_PORTS" || len(m[0].Ports) != 2 || !m[0].Country || !m[0].Lists {
+		t.Fatalf("got %+v", m)
+	}
+	st.DeleteService(m[0].ID)
+	seedOpenPorts(st, "22/tcp")
+	if m, _ := st.ManualServices(); len(m) != 0 {
+		t.Fatalf("seeded again after the owner removed it: %+v", m)
+	}
+	if err := seedOpenPorts(st, "22"); err == nil {
+		t.Fatal("bad OPEN_PORTS accepted")
 	}
 }

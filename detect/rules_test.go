@@ -19,7 +19,7 @@ func TestTrapOneHit(t *testing.T) {
 	var b evb
 	b.add(now, event.Scan, "203.0.113.5", "tcp/3389")
 	d := one(t, eval(t, b.evs, nil, nil), "203.0.113.5/32", "trap")
-	if d.Reason != "1 connections to trap ports within 60 minutes" {
+	if d.Reason != "1 connection to trap ports within 60 minutes" {
 		t.Fatalf("reason %q", d.Reason)
 	}
 }
@@ -57,7 +57,7 @@ func TestExploitRule(t *testing.T) {
 	var b evb
 	b.add(now, event.Exploit, "203.0.113.5", "${jndi: in /x")
 	d := one(t, eval(t, b.evs, nil, nil), "203.0.113.5/32", "exploit")
-	if d.Reason != "1 requests with exploit strings within 60 minutes" {
+	if d.Reason != "1 request with exploit strings within 60 minutes" {
 		t.Fatalf("reason %q", d.Reason)
 	}
 }
@@ -66,7 +66,7 @@ func TestAgentRule(t *testing.T) {
 	var b evb
 	b.add(now, event.Agent, "203.0.113.5", "zgrab/0.x")
 	d := one(t, eval(t, b.evs, nil, nil), "203.0.113.5/32", "agent")
-	if d.Reason != "1 requests from scanner tools within 60 minutes" {
+	if d.Reason != "1 request from scanner tools within 60 minutes" {
 		t.Fatalf("reason %q", d.Reason)
 	}
 }
@@ -75,7 +75,7 @@ func TestSSHUserRule(t *testing.T) {
 	var b evb
 	b.add(now, event.SSH, "203.0.113.5", "invalid user Admin")
 	d := one(t, eval(t, b.evs, nil, nil), "203.0.113.5/32", "sshuser")
-	if d.Reason != "1 logins as unused user names within 60 minutes" {
+	if d.Reason != "1 login as an unused user name within 60 minutes" {
 		t.Fatalf("reason %q", d.Reason)
 	}
 	var c evb

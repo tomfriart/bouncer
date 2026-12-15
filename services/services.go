@@ -239,7 +239,7 @@ func Build(now int64, fwd []Forward, listening []Port, manual []Service, seen ma
 			sv.Ports = append(sv.Ports, f.port)
 		}
 		exempt(f.port, pf.Country, pf.Lists)
-		if !f.gone && !pf.Answered && !slices.ContainsFunc(manualPorts(manual), f.port.overlaps) {
+		if !f.gone && f.s.Source == "forward" && !pf.Answered && !slices.ContainsFunc(manualPorts(manual), f.port.overlaps) {
 			r.New = append(r.New, f.port)
 		}
 	}

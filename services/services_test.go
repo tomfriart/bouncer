@@ -201,3 +201,10 @@ func TestNewPortsNotice(t *testing.T) {
 		t.Fatalf("new %s", strs(r.New))
 	}
 }
+
+func TestNewOnlyForwarded(t *testing.T) {
+	r := Build(now, nil, []Port{{"tcp", 22, 22}}, nil, nil, nil)
+	if len(r.New) != 0 {
+		t.Fatalf("a listening port is announced as a new forward: %s", strs(r.New))
+	}
+}

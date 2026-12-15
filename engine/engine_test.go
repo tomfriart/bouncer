@@ -104,7 +104,7 @@ func setup(t *testing.T, dryRun bool) *env {
 		}}}
 	}}
 	v.e = &Engine{St: st, Sources: []Source{v.src}, Table: &firewall.Table{R: v.fw}, Home: res, Alerts: al,
-		Lists: func([]string) ([]firewall.List, int) { return nil, 0 }, OpenTCP: []uint16{22}, LogGroup: 7, EnvProtectHosts: []string{"home.example.net"},
+		Lists: func([]string) ([]firewall.List, int) { return nil, 0 }, LogGroup: 7, EnvProtectHosts: []string{"home.example.net"},
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: clock}
 	return v
 }

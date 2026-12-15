@@ -5,15 +5,17 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
+
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -27,6 +29,7 @@ import (
 	"bouncer/home"
 	"bouncer/notify"
 	"bouncer/readers"
+	"bouncer/services"
 	"bouncer/store"
 	"bouncer/web"
 )
@@ -51,44 +54,52 @@ func list(s string) []string {
 	return out
 }
 
-// parseOpenPorts reads "22/tcp,443/tcp,51820/udp": the ports this server
-// answers on. A new connection to any other port is logged as a scan.
-func parseOpenPorts(s string) (tcp, udp []uint16, err error) {
-	for _, x := range list(s) {
-		num, proto, ok := strings.Cut(strings.ToLower(x), "/")
-		n, perr := strconv.Atoi(num)
-		if !ok || perr != nil || n < 1 || n > 65535 || (proto != "tcp" && proto != "udp") {
-			return nil, nil, fmt.Errorf("OPEN_PORTS: %q is not a port like 443/tcp", x)
+// apiToken reads API_TOKEN_FILE (it wins when set) or API_TOKEN; "" means no token.
+func apiToken(getenv func(string) string) (string, error) {
+	if p := strings.TrimSpace(getenv("API_TOKEN_FILE")); p != "" {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return "", fmt.Errorf("API_TOKEN_FILE: %w", err)
 		}
-		if proto == "tcp" {
-			tcp = append(tcp, uint16(n))
-		} else {
-			udp = append(udp, uint16(n))
-		}
+		return strings.TrimSpace(string(b)), nil
 	}
-	return tcp, udp, nil
+	return strings.TrimSpace(getenv("API_TOKEN")), nil
 }
 
-var hostRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
+// seedOpenPorts turns OPEN_PORTS (0.1's list of open ports) into one service
+// added by hand, once per database: removing it on the page keeps it removed.
+func seedOpenPorts(st *store.Store, value string) error {
+	ports, err := services.ParsePorts(value)
+	if err != nil {
+		return fmt.Errorf("OPEN_PORTS: %w", err)
+	}
+	if done, _ := st.Get("seeded:open_ports"); done != "" || len(ports) == 0 {
+		return nil
+	}
+	sv := services.Service{Name: "From OPEN_PORTS", Ports: ports, Country: true, Lists: true}
+	if err := st.PutService(&sv); err != nil {
+		return err
+	}
+	return st.Put("seeded:open_ports", "1")
+}
 
-// splitProtect separates PROTECT into addresses or networks and host names
-// (resolved again every few minutes, e.g. a home connection's dynamic DNS name).
-func splitProtect(entries []string) (nets, hosts []string, err error) {
-	for _, e := range entries {
-		if strings.ContainsAny(e, ":/") || (e != "" && e[0] >= '0' && e[0] <= '9' && strings.Count(e, ".") == 3) {
-			if _, err := detect.ParsePrefix(e); err != nil {
-				return nil, nil, fmt.Errorf("PROTECT: %q: %w", e, err)
+// listening reads the host's listening sockets (bouncer runs in the host's
+// network namespace).
+func listening() ([]services.Port, error) {
+	var files []io.Reader
+	for _, n := range []string{"tcp", "tcp6", "udp", "udp6"} {
+		f, err := os.Open("/proc/net/" + n)
+		if err != nil {
+			if n == "tcp" {
+				return nil, err
 			}
-			nets = append(nets, e)
+			files = append(files, nil)
 			continue
 		}
-		h := strings.TrimSuffix(strings.ToLower(e), ".")
-		if !hostRe.MatchString(h) {
-			return nil, nil, fmt.Errorf("PROTECT: %q is not an address, a network or a host name", e)
-		}
-		hosts = append(hosts, h)
+		defer f.Close()
+		files = append(files, f)
 	}
-	return nets, hosts, nil
+	return services.ParseProcNet(files[0], files[1], files[2], files[3]), nil
 }
 
 // newestMatch returns the most recently changed file matching pattern, or
@@ -137,14 +148,14 @@ func run(log *slog.Logger) error {
 		allowNets = append(allowNets, p.Masked())
 		allowStr = append(allowStr, p.Masked().String())
 	}
-	nets, hosts, err := splitProtect(list(os.Getenv("PROTECT")))
+	nets, hosts, err := detect.SplitProtect(list(os.Getenv("PROTECT")))
 	if err != nil {
 		return err
 	}
 	if err := detect.SetProtected(nets); err != nil {
 		return err
 	}
-	openTCP, openUDP, err := parseOpenPorts(env("OPEN_PORTS", "22/tcp,80/tcp,443/tcp,51820/udp,21820/udp"))
+	token, err := apiToken(os.Getenv)
 	if err != nil {
 		return err
 	}
@@ -161,7 +172,12 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	defer st.Close()
+	if err := seedOpenPorts(st, os.Getenv("OPEN_PORTS")); err != nil {
+		return err
+	}
 	g := geo.Open(dataDir, log)
+	var eng *engine.Engine // set below; the readers call it
+	bg := context.Background()
 	now := func() int64 { return time.Now().Unix() }
 
 	res := &home.Resolver{Names: hosts, KV: st, Now: now}
@@ -187,17 +203,26 @@ func run(log *slog.Logger) error {
 	var sources []engine.Source
 	if p := env("SSH_LOG", "/host/log/auth.log"); p != "" {
 		sources = append(sources, engine.FileSource("sshd", &readers.Tail{Path: p}, func(l string) (event.Event, bool) {
+			if login, ok := readers.ParseSSHLogin(l, time.Now()); ok {
+				go eng.SeenLogin(bg, login) // may send an alert: not while reading
+				return event.Event{}, false
+			}
 			return readers.ParseSSH(l, time.Now())
 		}))
 	}
+	var traefikLines, traefikAgents atomic.Int64
 	if p := env("TRAEFIK_LOG", "/host/traefik/access.log"); p != "" {
 		var rules readers.WebRules
 		var loaded time.Time
 		sources = append(sources, engine.FileSource("traefik", &readers.Tail{Path: p}, func(l string) (event.Event, bool) {
 			if time.Since(loaded) > 30*time.Second { // the paths come from the settings
 				if s, err := st.Settings(); err == nil {
-					rules, loaded = readers.WebRules{ProbePaths: s.ProbePaths, Ignore: s.WebIgnore}, time.Now()
+					rules, loaded = readers.WebRules{ProbePaths: s.ProbePaths, Ignore: s.WebIgnore, Exploits: s.Exploits,
+						Agents: s.Agents, CatchAll: s.CatchAll, Codes: s.WebCodes}, time.Now()
 				}
+			}
+			if traefikLines.Add(1); strings.Contains(l, `"request_User-Agent"`) {
+				traefikAgents.Add(1)
 			}
 			return readers.ParseTraefik(l, rules)
 		}))
@@ -218,13 +243,23 @@ func run(log *slog.Logger) error {
 	}
 
 	bl := &blocklist.Manager{St: st, Client: client, UA: ua, Now: now, Log: log}
-	eng := &engine.Engine{St: st, Sources: sources, Home: res, Alerts: al, Lists: bl.Lists,
-		OpenTCP: openTCP, OpenUDP: openUDP, LogGroup: uint16(group), Log: log, Now: now}
+	eng = &engine.Engine{St: st, Sources: sources, Home: res, Alerts: al, Lists: bl.Lists,
+		LogGroup: uint16(group), Log: log, Now: now, Listening: listening, Countries: g.Networks, Country: g.Country,
+		EnvProtectHosts: hosts}
 	eng.Table = &firewall.Table{R: firewall.NFT{Bin: env("NFT_BIN", "nft")}, Log: log, OnReset: eng.SaveDropped}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	res.Refresh(ctx) // before the first table: the home address must be in its allow set
+	if s, err := st.Settings(); err == nil {
+		// the page's protected addresses and names, and the first home lookup:
+		// before the first table, which must hold them in its allow set
+		if err := eng.SettingsChanged(ctx, s); err != nil {
+			log.Warn("protected entries from the page", "err", err)
+			res.Refresh(ctx)
+		}
+	} else {
+		res.Refresh(ctx)
+	}
 	go every(ctx, 5*time.Minute, 5*time.Minute, func() { res.Refresh(ctx) })
 	go eng.Run(ctx)
 	if nfl != nil {
@@ -251,8 +286,10 @@ func run(log *slog.Logger) error {
 		dropped = nfl.Dropped
 	}
 	srv := &http.Server{
-		Addr:              listen,
-		Handler:           web.NewServer(web.Info{Version: version}, web.Extras{Blocklists: bl, NFLogDropped: dropped, Client: client}, st, eng, g, allowNets, list(os.Getenv("ALLOWED_HOSTS")), ""),
+		Addr: listen,
+		Handler: web.NewServer(web.Info{Version: version}, web.Extras{Blocklists: bl, NFLogDropped: dropped, Client: client,
+			TraefikNoAgent: func() bool { return traefikLines.Load() >= 100 && traefikAgents.Load() == 0 }},
+			st, eng, g, allowNets, list(os.Getenv("ALLOWED_HOSTS")), token),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -261,7 +298,7 @@ func run(log *slog.Logger) error {
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	log.Info("bouncer started", "version", version, "listen", listen, "allow", strings.Join(allowStr, ","),
-		"open", env("OPEN_PORTS", "22/tcp,80/tcp,443/tcp,51820/udp,21820/udp"), "home", strings.Join(hosts, ","))
+		"home", strings.Join(hosts, ","), "apiToken", token != "")
 	select {
 	case err := <-errc:
 		return err
