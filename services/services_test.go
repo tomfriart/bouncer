@@ -225,3 +225,32 @@ func TestOverriddenByManual(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+// iptables-nft (UFW's before.rules, Docker) writes DNAT as an xt target, and
+// nft's JSON leaves its destination out: real output from a VPS, addresses replaced.
+func TestParseNATIptablesNft(t *testing.T) {
+	b, err := os.ReadFile("testdata/nat-iptables-nft.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fw, err := ParseNAT(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range fw {
+		got[f.Dest] = strs(f.Ports)
+	}
+	if got["firewall"] != "25/tcp,110/tcp,143/tcp,465/tcp,587/tcp,993/tcp,995/tcp,4190/tcp" ||
+		got["docker"] != "80/tcp,443/tcp,21820/udp,51820/udp" || len(got) != 2 {
+		t.Fatalf("got %v", got)
+	}
+	r := Build(now, fw, nil, nil, nil, nil)
+	names := map[string]string{}
+	for _, s := range r.Services {
+		names[s.ID] = s.Name
+	}
+	if names["fwd:firewall"] != "Forwarded by the firewall" || names["fwd:docker"] != "Published by Docker" {
+		t.Fatalf("names %v", names)
+	}
+}

@@ -227,7 +227,7 @@ func Build(now int64, fwd []Forward, listening []Port, manual []Service, seen ma
 			index[id] = i
 			sv := Service{ID: id, Source: f.s.Source, Country: true, Lists: true}
 			if f.s.Source == "forward" {
-				sv.Name = "Forwarded to " + f.s.Dest
+				sv.Name = forwardName(f.s.Dest)
 			} else {
 				sv.Name = "Listening: " + f.port.String()
 			}
@@ -303,4 +303,16 @@ func dedupe(ps []Port) []Port {
 		}
 	}
 	return out
+}
+
+// forwardName names a found forward by where it goes; iptables-nft rules don't
+// show that, so those are named by who wrote them.
+func forwardName(dest string) string {
+	switch dest {
+	case "docker":
+		return "Published by Docker"
+	case "firewall":
+		return "Forwarded by the firewall"
+	}
+	return "Forwarded to " + dest
 }

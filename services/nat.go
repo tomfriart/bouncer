@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"sort"
+	"strings"
 )
 
 // Forward is a DNAT destination and the ports forwarded to it.
@@ -34,12 +35,19 @@ func ParseNAT(tables ...[]byte) ([]Forward, error) {
 				continue
 			}
 			var rule struct {
-				Expr []map[string]json.RawMessage `json:"expr"`
+				Chain string                       `json:"chain"`
+				Expr  []map[string]json.RawMessage `json:"expr"`
 			}
 			if json.Unmarshal(raw, &rule) != nil {
 				continue
 			}
 			dest, ports := ruleForward(rule.Expr)
+			if dest == xtDNAT { // iptables-nft: nft shows no destination
+				dest = "firewall"
+				if rule.Chain == "DOCKER" {
+					dest = "docker"
+				}
+			}
 			if dest == "" || len(ports) == 0 {
 				continue
 			}
@@ -68,12 +76,24 @@ func containsPort(ps []Port, p Port) bool {
 	return false
 }
 
-// ruleForward returns a rule's DNAT address and the destination ports it matches.
+// xtDNAT stands for the destination of a DNAT rule written by iptables-nft (UFW,
+// Docker): nft shows it as `xt target "DNAT"`, without the address.
+const xtDNAT = "\x00xt"
+
+// ruleForward returns a rule's DNAT address (xtDNAT when it isn't shown) and the
+// destination ports it matches.
 func ruleForward(expr []map[string]json.RawMessage) (string, []Port) {
 	var dest string
 	var ports []Port
 	l4 := "" // from "meta l4proto tcp", for "th dport"
 	for _, e := range expr {
+		if raw, ok := e["xt"]; ok {
+			var x struct{ Type, Name string }
+			if json.Unmarshal(raw, &x) == nil && x.Type == "target" && strings.EqualFold(x.Name, "DNAT") && dest == "" {
+				dest = xtDNAT
+			}
+			continue
+		}
 		if raw, ok := e["dnat"]; ok {
 			var d struct {
 				Addr json.RawMessage `json:"addr"`

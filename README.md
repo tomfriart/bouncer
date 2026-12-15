@@ -59,7 +59,9 @@ scans, and each service decides whether country blocking and the blocklists
 apply to it. It finds them by itself, every 5 minutes:
 
 - **forwarded ports**, from the NAT rules UFW and Docker wrote (`nft list table ip nat`,
-  read only), grouped by where they go: "Forwarded to 10.0.0.2";
+  read only), grouped by where they go: "Forwarded to 10.0.0.2". Rules written
+  by iptables-nft (UFW's `before.rules`, Docker) don't show where they go, so
+  those are grouped as "Forwarded by the firewall" and "Published by Docker";
 - **listening ports** of the host itself, such as SSH: "Listening: 22/tcp".
 
 You can add services by hand (Settings, Services), with a **Mail preset** for
