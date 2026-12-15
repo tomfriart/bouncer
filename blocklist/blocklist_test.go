@@ -91,7 +91,7 @@ func TestRefreshStoresAndNotifies(t *testing.T) {
 	if *changed != 1 {
 		t.Fatalf("OnChange called %d times", *changed)
 	}
-	l := mustLists(st)[3]
+	l := mustLists(st)[6]
 	if l.Entries != 2 || l.Updated != 1000 || l.Error != "" {
 		t.Fatalf("list %+v", l)
 	}
@@ -121,7 +121,7 @@ func TestListsOnlySwitchedOn(t *testing.T) {
 	body := "203.0.113.0/24\n"
 	m, st, _ := setup(t, &body)
 	m.Refresh(context.Background(), true)
-	st.SetBlocklistOn(mustLists(st)[3].ID, false)
+	st.SetBlocklistOn(mustLists(st)[6].ID, false)
 	if ls, total := m.Lists(nil); len(ls) != 0 || total != 0 {
 		t.Fatalf("switched-off list used: %+v", ls)
 	}
@@ -134,7 +134,7 @@ func TestFailedFetchKeepsLastCopy(t *testing.T) {
 	body = ""
 	m.Now = func() int64 { return 2000 }
 	m.Refresh(context.Background(), true)
-	l := mustLists(st)[3]
+	l := mustLists(st)[6]
 	if l.Error == "" || l.Updated != 1000 || l.Tried != 2000 || l.Entries != 1 {
 		t.Fatalf("list %+v", l)
 	}
@@ -150,7 +150,7 @@ func TestRefreshSkipsFreshLists(t *testing.T) {
 	body = "192.0.2.0/24\n"
 	m.Now = func() int64 { return 1000 + 3600 }
 	m.Refresh(context.Background(), false)
-	if d, _ := st.BlocklistData(mustLists(st)[3].ID); !strings.Contains(d, "203.0.113.0/24") {
+	if d, _ := st.BlocklistData(mustLists(st)[6].ID); !strings.Contains(d, "203.0.113.0/24") {
 		t.Fatalf("fetched again within a day: %q", d)
 	}
 }
@@ -160,7 +160,7 @@ func TestOversizedListRefused(t *testing.T) {
 	m, st, _ := setup(t, &body)
 	m.MaxBytes = 20
 	m.Refresh(context.Background(), true)
-	if l := mustLists(st)[3]; l.Error == "" || l.Entries != 0 {
+	if l := mustLists(st)[6]; l.Error == "" || l.Entries != 0 {
 		t.Fatalf("list %+v", l)
 	}
 }

@@ -69,10 +69,10 @@ func TestBlocklistsAPI(t *testing.T) {
 		} `json:"firewall"`
 	}
 	v.get(t, "/api/blocklists", &got)
-	if len(got.Lists) != 4 || got.Lists[3].Entries != 1 || got.Firewall.Entries != 1 {
+	if len(got.Lists) != 7 || got.Lists[6].Entries != 1 || got.Firewall.Entries != 1 {
 		t.Fatalf("got %+v", got)
 	}
-	id := got.Lists[3].ID
+	id := got.Lists[6].ID
 	if w := v.do("PUT", "/api/blocklists", `{"id":`+itoa(id)+`,"on":false}`, lan, nil); w.Code != 200 {
 		t.Fatalf("switch got %d %s", w.Code, w.Body)
 	}

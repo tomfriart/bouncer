@@ -183,7 +183,7 @@ func TestDecisions(t *testing.T) {
 func TestBlocklists(t *testing.T) {
 	s := open(t)
 	ls, err := s.Blocklists()
-	if err != nil || len(ls) != 3 || !ls[0].Builtin || !ls[0].On || ls[2].URL != "https://lists.blocklist.de/lists/ssh.txt" {
+	if err != nil || len(ls) != 6 || !ls[0].Builtin || !ls[0].On || ls[2].URL != "https://lists.blocklist.de/lists/ssh.txt" {
 		t.Fatalf("defaults %+v %v", ls, err)
 	}
 	id, err := s.AddBlocklist("mine", "https://example.com/bad.txt")

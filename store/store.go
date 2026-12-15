@@ -44,6 +44,10 @@ func DefaultSettings() Settings {
 	s := detect.DefaultSettings
 	s.ProbePaths = append([]string(nil), s.ProbePaths...)
 	s.WebIgnore = append([]string(nil), s.WebIgnore...)
+	for _, l := range []*[]string{&s.TrapPorts, &s.CatchAll, &s.Exploits, &s.Agents, &s.SSHUsers, &s.Protect, &s.Countries} {
+		*l = append([]string{}, (*l)...)
+	}
+	s.WebCodes = append([]int(nil), s.WebCodes...)
 	return s
 }
 
@@ -51,7 +55,8 @@ type EventQuery struct {
 	Network string // IP or CIDR; events whose address lies inside it
 	Since   int64
 	Kind    event.Kind
-	Limit   int // 0 = no limit
+	Limit   int   // 0 = no limit
+	AfterID int64 // > 0: events with a larger id, oldest first
 }
 
 type Decision struct {
@@ -80,6 +85,7 @@ CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY, time INTEGER, netwo
 CREATE TABLE IF NOT EXISTS allow(network TEXT PRIMARY KEY, note TEXT, on_ INTEGER);
 CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), json TEXT);
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS services(id INTEGER PRIMARY KEY, name TEXT NOT NULL, ports TEXT NOT NULL, country INTEGER NOT NULL, lists INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS blocklists(id INTEGER PRIMARY KEY, name TEXT, url TEXT UNIQUE, on_ INTEGER, builtin INTEGER,
   entries INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0, tried INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
   dropped INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL DEFAULT '');
@@ -96,7 +102,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	for _, b := range DefaultBlocklists {
-		db.Exec(`INSERT OR IGNORE INTO blocklists(name,url,on_,builtin) VALUES(?,?,1,1)`, b.Name, b.URL)
+		db.Exec(`INSERT OR IGNORE INTO blocklists(name,url,on_,builtin) VALUES(?,?,?,1)`, b.Name, b.URL, b2i(b.On))
 	}
 	return &Store{db: db}, nil
 }
@@ -214,7 +220,13 @@ func (s *Store) Events(q EventQuery) ([]detect.Stored, error) {
 		where = append(where, "kind = ?")
 		args = append(args, string(q.Kind))
 	}
-	sqlq := `SELECT ` + eventCols + ` FROM events WHERE ` + strings.Join(where, " AND ") + ` ORDER BY time DESC, id DESC`
+	order := ` ORDER BY time DESC, id DESC`
+	if q.AfterID > 0 {
+		where = append(where, "id > ?")
+		args = append(args, q.AfterID)
+		order = ` ORDER BY id`
+	}
+	sqlq := `SELECT ` + eventCols + ` FROM events WHERE ` + strings.Join(where, " AND ") + order
 	if q.Limit > 0 && keep == nil {
 		sqlq += " LIMIT ?"
 		args = append(args, q.Limit)
@@ -522,11 +534,14 @@ type Blocklist struct {
 	Dropped uint64 `json:"dropped"` // packets dropped, saved before each rewrite of the firewall table
 }
 
-// DefaultBlocklists are added on first start, switched on.
+// DefaultBlocklists are added on first start; the extra ones switched off.
 var DefaultBlocklists = []Blocklist{
-	{Name: "Spamhaus DROP (IPv4)", URL: "https://www.spamhaus.org/drop/drop_v4.json"},
-	{Name: "Spamhaus DROP (IPv6)", URL: "https://www.spamhaus.org/drop/drop_v6.json"},
-	{Name: "blocklist.de SSH attackers", URL: "https://lists.blocklist.de/lists/ssh.txt"},
+	{Name: "Spamhaus DROP (IPv4)", URL: "https://www.spamhaus.org/drop/drop_v4.json", On: true},
+	{Name: "Spamhaus DROP (IPv6)", URL: "https://www.spamhaus.org/drop/drop_v6.json", On: true},
+	{Name: "blocklist.de SSH attackers", URL: "https://lists.blocklist.de/lists/ssh.txt", On: true},
+	{Name: "FireHOL level 1", URL: "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset"},
+	{Name: "CINS Army", URL: "https://cinsscore.com/list/ci-badguys.txt"},
+	{Name: "Emerging Threats compromised", URL: "https://rules.emergingthreats.net/blockrules/compromised-ips.txt"},
 }
 
 const blCols = `id,name,url,on_,builtin,entries,updated,tried,error,dropped`
