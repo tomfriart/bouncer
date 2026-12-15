@@ -187,31 +187,123 @@ Some log formats can't be checked without a live server. After a few days:
 - **Scanner tools:** the page warns when Traefik logs no User-Agent (step 2).
 - **Pangolin logins:** a failed login should show in Activity as *Pangolin login*.
 
-## Settings
+## Configuration
+
+bouncer has two kinds of settings. The container's **environment variables**
+are read once at start: where the page listens, who may open it, where the logs
+are. Everything about the rules is on the **page** (Settings and Blocklists)
+and stored in the database; those take effect as soon as you save.
+
+### Environment variables
+
+All are optional. A variable that is set but empty counts as empty: for the
+log paths that turns that reader off.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `LISTEN` | `:47233` | Address and port of the page and the API. Set it to the server's tunnel address, such as `10.0.0.1:47233`: bouncer runs on the host network, so `:47233` listens on every interface, the public one included. |
+| `ALLOW_NET` | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7` | Comma-separated networks whose clients may open the page and use the API. Anyone else gets 403. Narrow it to your tunnel, such as `10.0.0.0/24`. |
+| `ALLOWED_HOSTS` | none | Comma-separated host names the page may be opened with, if you reach it by name rather than by IP address. Requests for any other name are refused (protection against DNS rebinding). IP addresses always work. |
+| `PROTECT` | none | Comma-separated addresses, networks or host names that are never banned or blocked, such as `198.51.100.7, 203.0.113.0/24, home.example.net`. A host name, typically the dynamic DNS name of your home connection, is looked up every 5 minutes; its previous address stays protected for 24 hours after it moves, and the last known address stays protected while the lookup fails. More can be added on the page; these can't be removed there. A value that isn't an address, network or host name stops the start with an error. |
+| `API_TOKEN` | none | Token for scripts that change things through the API (`Authorization: Bearer <token>`). Without it scripts can still read. The page itself never needs it. Use a long random string, such as the output of `openssl rand -hex 32`. |
+| `API_TOKEN_FILE` | none | A file holding the token, such as a Docker secret. When set it wins over `API_TOKEN`. A missing file stops the start. |
+| `OPEN_PORTS` | none | Only for updates from 0.1. bouncer finds the ports in use by itself now. If set, such as `22/tcp,443/tcp,8000-8010/tcp`, it becomes one service, "From OPEN_PORTS", on the first start. It's never added again, even after you remove that service on the page. A wrong value stops the start. |
+| `SSH_LOG` | `/host/log/auth.log` | sshd's log inside the container. Empty turns the SSH reader off. |
+| `TRAEFIK_LOG` | `/host/traefik/access.log` | Traefik's JSON access log inside the container. Empty turns the web rules off. |
+| `PANGOLIN_LOG` | `/host/pangolin/pangolin.log` | Pangolin's log inside the container. A glob such as `/host/pangolin/*.log` follows the newest matching file. Empty turns the Pangolin login rule off. |
+| `NFLOG_GROUP` | `7` | NFLOG group bouncer's table logs new connections to closed ports to, and reads them back from. 0 turns scan detection off, along with the trap port rule. Change it only if another program on the server uses group 7. |
+| `NFT_BIN` | `nft` | The nft program. The image includes it; there's no reason to change this. |
+| `DATA_DIR` | `/data` | Where the database (`bouncer.db`) and the country data are kept. Mount a volume here, or bans and settings are lost when the container is recreated. |
+| `TZ` | `UTC` | Time zone for the morning summary (sent at 8) and the times in the container log, such as `Europe/Brussels`. The page shows times in your browser's time zone. |
+
+A log path that doesn't exist yet is retried every 10 seconds and shown with a
+red dot at the top of the page; after 5 minutes an alert goes out.
+
+### Volumes and container settings
+
+| In the compose file | Why |
+|---|---|
+| `network_mode: host` | bouncer sees real client addresses and the host's listening ports. |
+| `cap_add: NET_ADMIN` | Lets it write its own nftables table and read the NAT rules and NFLOG. It changes no other table. |
+| `./bouncer-data:/data` | The database: bans, settings, services, history. |
+| `/var/log:/host/log:ro` | sshd's log. Mount the folder, not `auth.log` itself: logrotate replaces the file, and a file mount would keep showing the old one. |
+| `./config/traefik/logs:/host/traefik:ro` | Traefik's access log. |
+| `./config/logs:/host/pangolin:ro` | Pangolin's log. |
+
+### Settings on the page
+
+A rule's count of 0 turns it off. Its minutes are the window the count must be
+reached in. These defaults apply until you change them.
+
+**Port scans**
 
 | Setting | Default | |
 |---|---|---|
-| `LISTEN` | `:47233` | address and port of the page; bind it to the tunnel address |
-| `ALLOW_NET` | private ranges | client networks that may open the page and the API |
-| `ALLOWED_HOSTS` | none | host names for the page; IP addresses always work |
-| `PROTECT` | none | addresses, networks or host names that are never banned; the page can add more, not remove these |
-| `API_TOKEN` | none | token for scripts using the API; see below |
-| `API_TOKEN_FILE` | none | a file holding the token (wins over `API_TOKEN`) |
-| `OPEN_PORTS` | none | 0.1's list of open ports: on the first start it becomes one service, "From OPEN_PORTS". Ports are found by themselves now |
-| `SSH_LOG` | `/host/log/auth.log` | sshd's log; empty turns the SSH rule's reader off |
-| `TRAEFIK_LOG` | `/host/traefik/access.log` | Traefik's JSON access log |
-| `PANGOLIN_LOG` | `/host/pangolin/pangolin.log` | Pangolin's log; a glob such as `/host/pangolin/*.log` follows the newest file |
-| `NFLOG_GROUP` | `7` | NFLOG group for the scan log; 0 turns scan detection off |
-| `NFT_BIN` | `nft` | the nft program |
-| `DATA_DIR` | `/data` | database and country data |
+| Different closed ports | 5 within 10 minutes | an address trying many ports |
+| Connections to closed ports | 30 within 60 minutes | an address trying the same closed port over and over |
+| Trap ports | 1 within 60 minutes | connections to ports in the trap list that aren't a service here |
+| Trap port list | telnet, SMB, RDP, VNC, databases and other ports nobody needs on this server | one per line, such as `23/tcp` or `8000-8010/tcp` |
+| Log rate | 10 a minute per address, bursts of 20 | how many closed-port connections per address the table logs; more are dropped by UFW as usual but not counted |
 
-Everything else is on the page. A log that is missing is shown with a red dot
-at the top of the page and retried every 10 seconds; after 5 minutes an alert
-goes out.
+**SSH**
+
+| Setting | Default | |
+|---|---|---|
+| Failed logins | 5 within 10 minutes | wrong passwords, refused keys, invalid users |
+| Unused user names | 1 within 60 minutes | a login as a user that doesn't exist here and is on the list |
+| Unused user name list | `admin`, `test`, `ubnt`, `oracle`, `guest`, `pi`, `user`, `postgres` and more | one per line; only counts when the user doesn't exist |
+
+**Web** (Traefik)
+
+| Setting | Default | |
+|---|---|---|
+| Probe paths | 2 within 60 minutes | requests for paths on the probe list |
+| Exploit strings | 1 within 60 minutes | requests with a string from the list in the path or query, after decoding |
+| Scanner tools | 1 within 60 minutes | requests whose User-Agent contains a name from the list |
+| Unknown sites | 2 within 60 minutes | requests no router took, or a catch-all router took |
+| Error answers | 40 within 10 minutes | answers with one of the error codes |
+| Error codes | `400, 401, 403, 404` | comma separated, 100–599 |
+| Pangolin logins | 5 within 15 minutes | failed logins on Pangolin |
+| Probe paths list | `/.env`, `/.git`, `/wp-login.php`, `*.php` and more | `/path` matches the start, `*.ext` the end, anything else matches anywhere |
+| Never web errors | `/favicon.ico`, `/robots.txt`, `/_next/` and more | paths whose errors are never counted |
+| Exploit string list | `${jndi:`, `../`, `/etc/passwd`, `union select` and more | spaces count |
+| Scanner tool list | `zgrab`, `masscan`, `nuclei`, `sqlmap` and more | |
+| Catch-all routers | none | Traefik router names that answer requests for unknown sites |
+
+**Other rules**
+
+| Setting | Default | |
+|---|---|---|
+| Several kinds | 2 within 60 minutes | different kinds of attack from one address: scans, SSH, probes, exploit strings, scanner tools, unknown sites |
+| Bad range | 3 banned addresses in one /24 within 30 days | bans the whole /24 (IPv6: /48) |
+
+**Bans**
+
+| Setting | Default | |
+|---|---|---|
+| Dry run | on | the rules only list what they would ban; press *Start enforcing* to turn it off |
+| Ban lengths that grow | on | first ban 90 days, second 365 days, third for good; off: every rule ban is for good |
+| First and second ban length | 90 and 365 days | |
+
+**Protection**: extra addresses, networks and host names that are never
+banned, one per line, on top of `PROTECT`.
+
+**Alerts**: an [ntfy](https://ntfy.sh) topic URL (with an optional access token)
+and a Discord webhook, each with a test button.
+
+**Services** (Settings): the ports in use, found or added by you, each with
+*Country blocking* and *Blocklists* switches. See [Services](#services).
+
+**Blocklists** and **Countries** (Blocklists tab): which lists are on, your own
+list URLs, and the countries to block. See [Blocklists](#blocklists) and
+[Country blocking](#country-blocking).
+
+### Page access
 
 The page has no login. Access is limited to `ALLOW_NET` by client address,
-requests that change something must come from the page itself, and unknown host
-names are refused (DNS rebinding).
+requests that change something must come from the page itself (or carry the API
+token), and unknown host names are refused. Anyone who can reach the page from
+inside `ALLOW_NET` can change bouncer, so keep `ALLOW_NET` to your tunnel.
 
 ## API
 
