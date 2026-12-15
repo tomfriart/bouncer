@@ -80,9 +80,35 @@ show_diff() {
 	fi
 }
 
-if [ "$DRY" = 0 ] && [ "$(id -u)" != 0 ]; then
-	say "Note: not running as root. Deleting the firewall table and UFW rules needs sudo."
+# bouncer defined in Pangolin's compose file: restarting Pangolin would start it
+# again, so that has to go first
+if [ -f "$PANGOLIN_COMPOSE" ] && grep -Eq '^[[:space:]]+(bouncer:|container_name:[[:space:]]*["'\'']?bouncer["'\'']?)[[:space:]]*$' "$PANGOLIN_COMPOSE"; then
+	say "bouncer is defined in $PANGOLIN_COMPOSE, next to Pangolin."
+	say "Remove its service from that file first, then run: docker compose up -d --remove-orphans"
+	say "and run this script again. Nothing was changed."
+	exit 1
 fi
+
+# without root, the firewall table and UFW rules can't even be checked
+if [ "$DRY" = 0 ] && [ "$(id -u)" != 0 ]; then
+	say "Run it with sudo: sudo sh uninstall.sh. Nothing was changed."
+	exit 1
+fi
+
+# services in Pangolin's compose file whose block mentions Traefik's log folder
+log_services() {
+	[ -f "$PANGOLIN_COMPOSE" ] || return 0
+	awk '
+	/^[^[:space:]#]/ { top = $0; ind = 0; svc = ""; next }
+	top ~ /^services:/ && /^[[:space:]]+[^[:space:]#-][^:]*:[[:space:]]*$/ {
+		match($0, /^[[:space:]]+/)
+		if (!ind || RLENGTH <= ind) { ind = RLENGTH; svc = $0; sub(/^[[:space:]]+/, "", svc); sub(/:[[:space:]]*$/, "", svc) }
+	}
+	svc != "" && /traefik\/logs|\/var\/log\/traefik/ { print svc }
+	' "$PANGOLIN_COMPOSE" | sort -u
+}
+# other software (CrowdSec) reading Traefik's access log
+OTHERS=$(log_services | grep -vx traefik | tr '\n' ' ' | sed 's/ $//')
 
 # --- the container
 step "The bouncer container"
@@ -113,7 +139,8 @@ if [ -f bouncer.yml ]; then
 	[ -n "$p" ] && PORT=$p
 fi
 ufw_rules() {
-	ufw status numbered 2>/dev/null | grep -E "[[:space:]]$PORT/tcp([[:space:]]|$)"
+	# the port in the To column (the first after the number, maybe after an address)
+	ufw status numbered 2>/dev/null | grep -E "^\[ *[0-9]+\] +([0-9A-Fa-f.:/]+ +)?$PORT(/tcp)?( |$)"
 }
 if command -v ufw >/dev/null 2>&1 && [ -n "$(ufw_rules)" ]; then
 	say "   Rules for port $PORT:"
@@ -131,8 +158,10 @@ fi
 
 # --- Traefik's access log, added for bouncer
 step "Traefik's access log setting ($TRAEFIK_CONFIG)"
-if [ -f "$TRAEFIK_CONFIG" ] && grep -q '^accessLog:' "$TRAEFIK_CONFIG"; then
-	say "   bouncer's README added this block:"
+if [ -n "$OTHERS" ] && [ -f "$TRAEFIK_CONFIG" ] && grep -q '^accessLog:' "$TRAEFIK_CONFIG"; then
+	say "   The $OTHERS service also reads Traefik's access log (Pangolin's CrowdSec setup does): left as it is."
+elif [ -f "$TRAEFIK_CONFIG" ] && grep -q '^accessLog:' "$TRAEFIK_CONFIG"; then
+	say "   Added for bouncer, if you followed its README:"
 	awk 'skip && /^[^[:space:]#]/ { skip = 0 } /^accessLog:/ { skip = 1 } skip' "$TRAEFIK_CONFIG" | sed 's/^/   | /'
 	if ask "Remove the accessLog block (a backup is kept)?"; then
 		backup "$TRAEFIK_CONFIG" &&
@@ -146,11 +175,20 @@ fi
 # --- the volume that shows Traefik's log to bouncer
 step "Traefik's log folder in $PANGOLIN_COMPOSE"
 LOGLINE='/var/log/traefik[[:space:]]*$'
-if [ -f "$PANGOLIN_COMPOSE" ] && grep -Eq -- "^[[:space:]]*-[[:space:]].*:$LOGLINE" "$PANGOLIN_COMPOSE"; then
+if [ -n "$OTHERS" ]; then
+	say "   The $OTHERS service also reads Traefik's log folder (Pangolin's CrowdSec setup does): left as it is."
+elif [ -f "$PANGOLIN_COMPOSE" ] && log_services | grep -qx traefik && grep -Eq -- "^[[:space:]]*-[[:space:]].*:$LOGLINE" "$PANGOLIN_COMPOSE"; then
 	grep -E -- "^[[:space:]]*-[[:space:]].*:$LOGLINE" "$PANGOLIN_COMPOSE" | sed 's/^/   | /'
-	if ask "Remove this volume line (a backup is kept)?"; then
+	if ask "Remove this volume line from the traefik service (a backup is kept)?"; then
 		backup "$PANGOLIN_COMPOSE" &&
-			grep -Ev -- "^[[:space:]]*-[[:space:]].*:$LOGLINE" "$PANGOLIN_COMPOSE.bouncer-backup-$STAMP" >"$PANGOLIN_COMPOSE" &&
+			awk -v re="^[[:space:]]*-[[:space:]].*:$LOGLINE" '
+			/^[^[:space:]#]/ { top = $0; ind = 0; svc = "" }
+			top ~ /^services:/ && /^[[:space:]]+[^[:space:]#-][^:]*:[[:space:]]*$/ {
+				match($0, /^[[:space:]]+/)
+				if (!ind || RLENGTH <= ind) { ind = RLENGTH; svc = $0; sub(/^[[:space:]]+/, "", svc); sub(/:[[:space:]]*$/, "", svc) }
+			}
+			!(svc == "traefik" && $0 ~ re)
+			' "$PANGOLIN_COMPOSE.bouncer-backup-$STAMP" >"$PANGOLIN_COMPOSE" &&
 			show_diff "$PANGOLIN_COMPOSE.bouncer-backup-$STAMP" "$PANGOLIN_COMPOSE" && RESTART=1
 	fi
 else

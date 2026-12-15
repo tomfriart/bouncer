@@ -1,5 +1,6 @@
-# Copy to docker-compose.yml and adjust. Run it on the VPS, next to Pangolin
-# (in the same folder as Pangolin's docker-compose.yml, so ./config is Pangolin's).
+# Save as bouncer.yml in the folder with Pangolin's docker-compose.yml (so ./config
+# is Pangolin's), adjust, and run: docker compose -f bouncer.yml up -d. Keep it a
+# separate file: not a service in Pangolin's docker-compose.yml.
 services:
   bouncer:
     image: ghcr.io/tomfriart/bouncer:0.3

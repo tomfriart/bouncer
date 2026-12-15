@@ -320,7 +320,8 @@ bouncer changes one thing on the server by itself: its firewall table,
 keep working through restarts and updates.
 
 **Turn off** (Settings, *Remove bouncer*): the table is deleted and stays gone,
-also after a restart, until you press *Turn on*. Logs are still read; nothing is
+also after a restart, until you press *Turn on*. Logs are still read and the rules
+list what they would ban, as in dry run; nothing is
 banned, blocked or logged as a scan. The API does the same with
 `POST /api/v1/power`.
 

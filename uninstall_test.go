@@ -234,3 +234,86 @@ func TestUninstallKeepsLaterChanges(t *testing.T) {
 		t.Error("a later compose change was lost")
 	}
 }
+
+// runErr is run for a run that may fail.
+func (v uninstallEnv) runErr(stdin string, args ...string) (string, error) {
+	cmd := exec.Command("sh", append([]string{"uninstall.sh", "--dir", v.dir}, args...)...)
+	cmd.Env = append(os.Environ(), "PATH="+v.bin+":"+os.Getenv("PATH"), "STATE="+v.state, "CALLS="+v.calls)
+	cmd.Stdin = strings.NewReader(stdin)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func (v uninstallEnv) unchanged(t *testing.T) {
+	t.Helper()
+	if len(backups(t, v.dir)) != 0 {
+		t.Error("backups made")
+	}
+	for _, f := range []string{"container", "image", "table"} {
+		if !exists(filepath.Join(v.state, f)) {
+			t.Errorf("%s removed", f)
+		}
+	}
+	if !exists(filepath.Join(v.dir, "bouncer-data")) {
+		t.Error("bouncer-data deleted")
+	}
+}
+
+// Pangolin's CrowdSec setup uses the same access log and log folder: they stay.
+func TestUninstallKeepsCrowdSec(t *testing.T) {
+	v := setupUninstall(t)
+	dc := filepath.Join(v.dir, "docker-compose.yml")
+	os.WriteFile(dc, []byte(read(t, dc)+"  crowdsec:\n    image: crowdsecurity/crowdsec:latest\n    volumes:\n      - ./config/crowdsec:/etc/crowdsec\n      - ./config/traefik/logs:/var/log/traefik\n"), 0o644)
+	before := read(t, dc)
+	out := v.run(t, "", "--yes")
+	if read(t, dc) != before {
+		t.Errorf("compose file changed though CrowdSec reads the log:\n%s", read(t, dc))
+	}
+	if !strings.Contains(read(t, filepath.Join(v.dir, "config/traefik/traefik_config.yml")), "accessLog:") {
+		t.Error("access log removed though CrowdSec reads it")
+	}
+	if !strings.Contains(out, "CrowdSec") {
+		t.Errorf("doesn't say why:\n%s", out)
+	}
+}
+
+// bouncer defined in Pangolin's compose file would be started again by the
+// restart step: the script stops before changing anything.
+func TestUninstallBouncerInPangolinCompose(t *testing.T) {
+	v := setupUninstall(t)
+	dc := filepath.Join(v.dir, "docker-compose.yml")
+	os.WriteFile(dc, []byte(read(t, dc)+"  bouncer:\n    image: ghcr.io/tomfriart/bouncer:0.3\n    container_name: bouncer\n"), 0o644)
+	out, err := v.runErr("", "--yes")
+	if err == nil {
+		t.Fatalf("went ahead:\n%s", out)
+	}
+	if !strings.Contains(out, "docker-compose.yml") {
+		t.Errorf("doesn't say what to do:\n%s", out)
+	}
+	v.unchanged(t)
+}
+
+// Without root the table and UFW can't be checked: no "Not there", no changes.
+func TestUninstallNeedsRoot(t *testing.T) {
+	v := setupUninstall(t)
+	os.WriteFile(filepath.Join(v.bin, "id"), []byte("#!/bin/sh\necho 1000\n"), 0o755)
+	out, err := v.runErr("", "--yes")
+	if err == nil {
+		t.Fatalf("ran without root:\n%s", out)
+	}
+	if !strings.Contains(out, "sudo") {
+		t.Errorf("doesn't say to use sudo:\n%s", out)
+	}
+	v.unchanged(t)
+}
+
+// Only rules for the page's port as destination go; others stay.
+func TestUninstallUfwOnlyThePage(t *testing.T) {
+	v := setupUninstall(t)
+	extra := "Anywhere                   DENY IN     203.0.113.4 47233/tcp\n"
+	os.WriteFile(filepath.Join(v.state, "ufw"), []byte(ufwRules+extra), 0o644)
+	v.run(t, "", "--yes")
+	if u := read(t, filepath.Join(v.state, "ufw")); !strings.Contains(u, "203.0.113.4 47233/tcp") || strings.Contains(u, "47233/tcp on wg0") {
+		t.Errorf("ufw rules:\n%s", u)
+	}
+}

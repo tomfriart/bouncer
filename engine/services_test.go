@@ -251,3 +251,18 @@ func TestOffDeletesOnce(t *testing.T) {
 		t.Fatalf("deleted %d times", v.fw.deleted)
 	}
 }
+
+// Turned off, the rules only list what they would ban, as in dry run: no bans
+// pile up to be applied at once when bouncer is turned on.
+func TestOffNoNewBans(t *testing.T) {
+	v := setup(t, false)
+	v.e.SetOff(v.ctx, true)
+	v.ssh("203.0.113.5", 6)
+	v.round(t)
+	if act, _ := v.st.ActiveBans(); len(act) != 0 {
+		t.Fatalf("banned while off: %+v", act)
+	}
+	if len(v.e.Pending()) == 0 {
+		t.Fatal("not listed as would-ban")
+	}
+}

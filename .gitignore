@@ -16,3 +16,4 @@ go.sh
 docker-compose.yml
 data/
 .superpowers/
+!testdata/uninstall/docker-compose.yml

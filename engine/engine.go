@@ -258,6 +258,9 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 		return nil, err
 	}
 	ds := detect.Evaluate(detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc)})
+	// turned off (or unsure): list what would be banned, as in dry run
+	off, oerr := e.offState()
+	listOnly := st.DryRun || off || oerr != nil
 	e.pending, e.protected = nil, nil
 	var out []store.Decision
 	for _, dd := range ds {
@@ -268,7 +271,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 				continue
 			}
 			e.Log.Info("protected, not banned", "network", d.Network, "rule", d.Rule, "why", d.Protected)
-		} else if st.DryRun {
+		} else if listOnly {
 			e.pending = append(e.pending, d)
 			if seen, _ := e.St.HasDecision(d.Network, d.Reason, false); seen {
 				continue
@@ -298,7 +301,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 		out = append(out, d)
 	}
 	e.lastCheck, e.lastNew = now, 0
-	if !st.DryRun {
+	if !listOnly {
 		for _, d := range out {
 			if d.Applied {
 				e.lastNew++
@@ -332,7 +335,11 @@ func (e *Engine) Allowed() ([]netip.Prefix, []string, error) {
 func (e *Engine) Reconcile(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.Off() { // turned off on the page: keep the table gone (deleted once per start)
+	off, err := e.offState()
+	if err != nil {
+		return err // unsure whether turned off: leave the table as it is
+	}
+	if off { // turned off on the page: keep the table gone (deleted once per start)
 		if e.Table.Removed() {
 			return nil
 		}
@@ -592,8 +599,13 @@ func (e *Engine) applyBanLengths(all bool) error {
 // Off reports whether bouncer was turned off on the page: its table is gone and
 // isn't written until it is turned on again. Stored, so a restart stays off.
 func (e *Engine) Off() bool {
-	v, _ := e.St.Get("off")
-	return v == "1"
+	off, _ := e.offState()
+	return off
+}
+
+func (e *Engine) offState() (bool, error) {
+	v, err := e.St.Get("off")
+	return v == "1", err
 }
 
 // SetOff turns bouncer off (deletes its table) or on (writes it again).

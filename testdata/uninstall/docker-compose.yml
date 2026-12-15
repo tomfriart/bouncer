@@ -1,0 +1,11 @@
+services:
+  pangolin:
+    image: fosrl/pangolin:1.5.0
+    volumes:
+      - ./config:/app/config
+  traefik:
+    image: traefik:v3.4
+    volumes:
+      - ./config/traefik:/etc/traefik:ro
+      - ./config/letsencrypt:/letsencrypt
+      - ./config/traefik/logs:/var/log/traefik
