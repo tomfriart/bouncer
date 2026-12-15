@@ -161,4 +161,3 @@ func TestTrapUsesOpenPorts(t *testing.T) {
 		t.Fatalf("banned for a forwarded port: %+v", bans)
 	}
 }
-
