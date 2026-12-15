@@ -3,7 +3,7 @@
 # separate file: not a service in Pangolin's docker-compose.yml.
 services:
   bouncer:
-    image: ghcr.io/tomfriart/bouncer:0.4
+    image: ghcr.io/tomfriart/bouncer:0.5
     container_name: bouncer
     restart: unless-stopped
     # host network: bouncer sees real client addresses and manages the host's firewall

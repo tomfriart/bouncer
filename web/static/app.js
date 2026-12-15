@@ -76,21 +76,32 @@ function tsToDate(ts) {
 const stamp = (c) => `<span class="stamp${!c || c === "??" ? " unknown" : ""}" title="country">${esc(c && c !== "??" ? c : "··")}</span>`;
 
 // ---- tabs
-function showTab(name) {
+// the open tab is in the page address (#services), so a refresh or the back button keeps it
+const TABS = ["bans", "stats", "activity", "services", "allow", "blocklists", "settings"];
+// push: a click on a tab adds a history entry; opening the page or Back only
+// corrects the address, so Back always leaves the page in the end
+function showTab(name, push = false) {
+  if (!TABS.includes(name)) name = "bans";
   state.tab = name;
+  const want = name === "bans" ? "" : name; // the first tab has no #
+  if (location.hash.slice(1) !== want) {
+    const url = location.pathname + location.search + (want ? "#" + want : "");
+    if (push) history.pushState(null, "", url); else history.replaceState(null, "", url);
+  }
   $$(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === name));
   $$(".tab").forEach((s) => (s.hidden = s.id !== "tab-" + name));
   if (name === "stats") loadStats();
   if (name === "activity") loadActivity();
-  if (name === "allow") loadAllow();
+  if (name === "allow") { loadAllow(); loadMail(); }
   if (name === "services") loadServices();
   if (name === "settings") { loadSettings(); loadEnvProtect(); loadNotify(); }
   if (name === "blocklists") { loadBlocklists(); loadCountries(); }
   if (name === "bans") loadBans();
 }
-$$(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+$$(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab, true)));
+window.addEventListener("popstate", () => showTab(location.hash.slice(1)));
 $$("[data-goto]").forEach((b) => b.addEventListener("click", () => {
-  showTab(b.dataset.goto);
+  showTab(b.dataset.goto, true);
   if (b.dataset.scroll) $("#" + b.dataset.scroll).scrollIntoView({ behavior: "smooth" });
 }));
 
@@ -469,11 +480,18 @@ async function loadActivity() {
 $("#aKind").addEventListener("change", loadActivity);
 
 // ---- allowlist
+// a host name's line under it: what it resolved to, or why the lookup fails
+function allowAddrs(x) {
+  if (x.error) return `<div class="small bad">lookup failing: ${esc(x.error)}${x.addrs?.length ? `; still allowed: ${esc(x.addrs.join(", "))}` : ""}</div>`;
+  if (x.addrs?.length) return `<div class="small muted">→ ${esc(x.addrs.join(", "))}, checked ${esc(ago(x.checked))}</div>`;
+  if (x.network.includes("/") || /^[\d.:]+$/.test(x.network)) return "";
+  return '<div class="small muted">not looked up yet</div>';
+}
 async function loadAllow() {
   try {
     const a = await api("GET", "/api/v1/allow");
     $("#allowTable tbody").innerHTML = a.list.map((x) =>
-      `<tr><td class="net">${esc(x.network)}</td><td>${esc(x.note)}</td><td class="actions"><button class="small danger" data-net="${esc(x.network)}">Remove</button></td></tr>`).join("") ||
+      `<tr><td class="net">${esc(x.network)}${allowAddrs(x)}</td><td>${esc(x.note)}</td><td class="actions"><button class="small danger" data-net="${esc(x.network)}">Remove</button></td></tr>`).join("") ||
       '<tr><td colspan="3" class="muted">The allowlist is empty.</td></tr>';
     $("#protList tbody").innerHTML = a.protected.map((x) => `<tr><td class="net">${esc(x.network)}</td><td>${esc(x.why)}</td></tr>`).join("");
   } catch (e) { toast(e.message, true); }
@@ -495,13 +513,41 @@ $("#allowTable").addEventListener("click", async (ev) => {
 });
 
 // ---- settings
-const THRESHOLDS = ["scanPorts", "scanEvents", "ssh", "probe", "web", "login", "trap", "sshUser", "exploit", "agent", "nohost", "multi"];
+const THRESHOLDS = ["scanPorts", "scanEvents", "ssh", "probe", "web", "login", "trap", "sshUser", "exploit", "agent", "nohost", "nohostOwn", "multi"];
 const NUMBERS = ["rangeIPs", "rangeDays", "firstDays", "secondDays", "scanRate", "scanBurst"];
 // textareas, one entry per line; exploit strings keep their spaces (";cat ")
-const LISTS = ["probePaths", "webIgnore", "trapPorts", "sshUsers", "agents", "catchAll", "protect", "exploits"];
+const LISTS = ["probePaths", "webIgnore", "trapPorts", "sshUsers", "agents", "catchAll", "ownDomains", "protect", "exploits"];
+// ---- 0.5's safer defaults, offered while the saved settings hold the old ones
+const NEW_DEFAULTS = [
+  { old: (s) => s.login.count === 5 && s.login.minutes === 15, set: { login: { count: 10, minutes: 15 } },
+    text: "Pangolin logins: 5 → 10 failures within 15 minutes" },
+  { old: (s) => (s.webCodes || []).join() === "400,401,403,404", set: { webCodes: [400, 403, 404] },
+    text: "Web errors: 401 no longer counts (apps with an expired login retry it)" },
+  { old: (s) => s.rangeIPs === 3, set: { rangeIPs: 5 }, text: "Bad range: 3 → 5 banned addresses in one /24" },
+  { old: (s) => s.firstDays === 90, set: { firstDays: 30 }, text: "First ban: 90 → 30 days, then a year, then for good. Bans in their first step now are shortened too: those older than 30 days end." },
+];
+function offerDefaults(s) {
+  const due = localStorage.getItem("bouncer.keepDefaults") ? [] : NEW_DEFAULTS.filter((d) => d.old(s));
+  $("#newDefaults").hidden = !due.length;
+  $("#newDefaultsList").innerHTML = due.map((d) => `<li>${esc(d.text)}</li>`).join("");
+  state.dueDefaults = due;
+}
+$("#useDefaults").addEventListener("click", async () => {
+  try {
+    await api("PUT", "/api/v1/settings", Object.assign({}, ...state.dueDefaults.map((d) => d.set)));
+    toast("Saved the new values.");
+    loadSettings();
+  } catch (e) { toast(e.message, true); }
+});
+$("#keepDefaults").addEventListener("click", () => {
+  localStorage.setItem("bouncer.keepDefaults", "1");
+  $("#newDefaults").hidden = true;
+});
+
 async function loadSettings() {
   try {
     const s = await api("GET", "/api/v1/settings");
+    offerDefaults(s);
     const f = $("#settings");
     for (const k of THRESHOLDS) { f[k + ".count"].value = s[k].count; f[k + ".minutes"].value = s[k].minutes; }
     for (const k of NUMBERS) f[k].value = s[k];
@@ -603,7 +649,7 @@ $("#mailPreset").addEventListener("click", () => {
 $("#suggest").addEventListener("click", (ev) => {
   const port = ev.target.dataset.port;
   if (!port) return;
-  showTab("services");
+  showTab("services", true);
   const f = $("#addSvc");
   f.ports.value = port;
   f.name.focus();
@@ -721,6 +767,34 @@ document.addEventListener("click", async (ev) => {
   } catch (e) { toast(e.message, true); }
 });
 
+// ---- mail providers (allowed only while this server receives mail)
+async function loadMail() {
+  try {
+    const m = await api("GET", "/api/v1/mailproviders");
+    $("#mailState").textContent = m.active
+      ? "This server receives mail (25/tcp is a service). The networks the providers below send mail from, taken from their SPF records and checked daily, are never banned or blocked."
+      : "This server receives no mail (25/tcp isn't a service), so mail providers aren't allowed in. The switches take effect once it does.";
+    $("#mailTable tbody").innerHTML = m.providers.map((p) => `<tr>
+      <td><input type="checkbox" data-mail="${esc(p.id)}" ${p.on ? "checked" : ""} aria-label="Allow ${esc(p.name)}"></td>
+      <td>${esc(p.name)}</td>
+      <td>${p.on ? fmtN(p.networks) : '<span class="muted">off</span>'}</td>
+      <td>${p.error ? `<span class="bad">${esc(p.error)}</span>` : p.updated ? esc(ago(p.updated)) : '<span class="muted">not yet</span>'}</td></tr>`).join("");
+  } catch (e) { toast(e.message, true); }
+}
+$("#mailTable").addEventListener("change", async (ev) => {
+  const id = ev.target.dataset.mail;
+  if (!id) return;
+  try {
+    await api("PUT", "/api/v1/mailproviders", { id, on: ev.target.checked });
+    toast(ev.target.checked ? "Allowed. Its networks are looked up now." : "No longer allowed.");
+    setTimeout(loadMail, 3000);
+  } catch (e) { toast(e.message, true); loadMail(); }
+});
+$("#mailRefresh").addEventListener("click", async () => {
+  try { await api("POST", "/api/v1/mailproviders/refresh"); toast("Looking them up."); setTimeout(loadMail, 4000); }
+  catch (e) { toast(e.message, true); }
+});
+
 // ---- blocklists
 async function loadBlocklists() {
   try {
@@ -805,7 +879,7 @@ $("#notify").addEventListener("click", async (ev) => {
 // ---- start
 (async () => {
   await loadSummary();
-  loadBans();
+  showTab(location.hash.slice(1));
   setInterval(() => {
     if (document.hidden) return;
     loadSummary();

@@ -194,11 +194,16 @@
 <section id="tab-allow" class="tab" hidden>
   <p class="intro">Addresses here are never banned or blocked. Adding one lifts any ban that overlaps it.</p>
   <form id="addAllow" class="bar">
-    <label>Address or network <input name="network" required placeholder="198.51.100.0/24" autocomplete="off"></label>
+    <label>Address, network or host name <input name="network" required placeholder="198.51.100.0/24 or home.example.com" autocomplete="off"></label>
     <label class="grow">Note <input name="note" placeholder="who is this?"></label>
     <button class="primary">Add to allowlist</button>
   </form>
+  <p class="muted small">A host name, such as a dynamic DNS name, is looked up every 5 minutes. Its address is allowed as a /32 (IPv6: its /64); after it changes, the old one stays allowed for 24 hours.</p>
   <table id="allowTable"><thead><tr><th>Network</th><th>Note</th><th><span class="sr">Actions</span></th></tr></thead><tbody></tbody></table>
+  <h2 class="sub-h">Mail providers</h2>
+  <p id="mailState" class="muted"></p>
+  <div class="scroll"><table id="mailTable"><thead><tr><th>Allowed</th><th>Provider</th><th>Networks</th><th>Checked</th></tr></thead><tbody></tbody></table></div>
+  <p><button id="mailRefresh" class="link" type="button">Look them up now</button></p>
   <h2 class="sub-h">Always protected</h2>
   <p class="muted">Your home connection, the protection settings and private ranges. Change what you protected yourself on the Settings tab; the rest comes from the container settings.</p>
   <table id="protList"><thead><tr><th>Network</th><th>Why</th></tr></thead><tbody></tbody></table>
@@ -243,6 +248,17 @@
 
 <!-- Settings -->
 <section id="tab-settings" class="tab" hidden>
+  <section id="newDefaults" class="notice" hidden>
+    <div>
+      <h2>Safer defaults</h2>
+      <p>bouncer 0.5 changed these defaults so legitimate visitors get banned less often. Your settings still hold the old values:</p>
+      <ul id="newDefaultsList"></ul>
+    </div>
+    <div class="dry-actions">
+      <button id="keepDefaults" class="ghost">Keep mine</button>
+      <button id="useDefaults" class="primary">Use the new values</button>
+    </div>
+  </section>
   <form id="settings" class="settings">
     <fieldset>
       <legend>Port scans</legend>
@@ -270,6 +286,7 @@
       <p>Ban after <input name="exploit.count" type="number" min="0" max="100000"> requests with exploit strings within <input name="exploit.minutes" type="number" min="1" max="10080"> minutes.</p>
       <p>Ban after <input name="agent.count" type="number" min="0" max="100000"> requests from scanner tools within <input name="agent.minutes" type="number" min="1" max="10080"> minutes.</p>
       <p>Ban after <input name="nohost.count" type="number" min="0" max="100000"> requests for sites this server doesn't have within <input name="nohost.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p>Ban after <input name="nohostOwn.count" type="number" min="0" max="100000"> requests for unknown names under your domains within <input name="nohostOwn.minutes" type="number" min="1" max="10080"> minutes. Mail servers and phones ask for names like <code>mta-sts.</code> or <code>autodiscover.</code> on their own, so this bar is higher.</p>
       <p>Ban after <input name="web.count" type="number" min="0" max="100000"> error answers within <input name="web.minutes" type="number" min="1" max="10080"> minutes. Error answers: <input name="webCodes" class="codes" placeholder="400, 401, 403, 404" autocomplete="off"></p>
       <p>Ban after <input name="login.count" type="number" min="0" max="100000"> failed Pangolin logins within <input name="login.minutes" type="number" min="1" max="10080"> minutes.</p>
       <div class="lists">
@@ -280,6 +297,8 @@
           <span class="muted small">Matched anywhere in the path and query, after decoding.</span></label>
         <label>Scanner tools, one per line <textarea name="agents" rows="8" spellcheck="false"></textarea>
           <span class="muted small">Matched anywhere in the User-Agent.</span></label>
+        <label>Your domains, one per line <textarea name="ownDomains" rows="3" spellcheck="false" placeholder="example.com"></textarea>
+          <span class="muted small">Unknown names under these count at the bar above, not as other sites. Covers every name under them.</span></label>
         <label>Catch-all routers, one per line <textarea name="catchAll" rows="3" spellcheck="false"></textarea>
           <span class="muted small">Traefik router names that answer requests for unknown sites. A request no router took always counts.</span></label>
       </div>

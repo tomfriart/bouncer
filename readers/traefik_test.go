@@ -3,6 +3,7 @@ package readers
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -194,5 +195,28 @@ func TestExploitKeepsSpaces(t *testing.T) {
 	line = `{"ClientHost":"203.0.113.5","RequestPath":"/x?a=1;cat%20/etc/passwd","DownstreamStatus":200,"RouterName":"app@docker","time":"2026-12-15T10:00:00Z"}`
 	if ev, ok := ParseTraefik(line, r); !ok || ev.Kind != "exploit" {
 		t.Fatalf("exploit missed: %+v %v", ev, ok)
+	}
+}
+
+// "*.php" would hit every Nextcloud user: suffix patterns count only when the
+// file doesn't exist (404). Prefix and plain patterns count on any answer.
+func TestProbeSuffixNeeds404(t *testing.T) {
+	r := WebRules{ProbePaths: []string{"*.php", "/.env"}}
+	line := func(path string, status int) string {
+		return `{"ClientHost":"203.0.113.5","RequestHost":"cloud.example.com","RequestPath":"` + path + `","DownstreamStatus":` + strconv.Itoa(status) + `,"RouterName":"cloud@docker","time":"2026-12-15T10:00:00Z"}`
+	}
+	for _, c := range []struct {
+		path   string
+		status int
+	}{{"/index.php", 200}, {"/remote.php", 207}, {"/status.php", 200}, {"/ocs/v2.php", 401}, {"/index.php", 302}} {
+		if ev, ok := ParseTraefik(line(c.path, c.status), r); ok && ev.Kind == "probe" {
+			t.Errorf("Nextcloud %s answered %d counted as a probe", c.path, c.status)
+		}
+	}
+	if ev, ok := ParseTraefik(line("/ops.php", 404), r); !ok || ev.Kind != "probe" {
+		t.Errorf("missing php file: %+v %v", ev, ok)
+	}
+	if ev, ok := ParseTraefik(line("/.env", 200), r); !ok || ev.Kind != "probe" {
+		t.Errorf("prefix pattern needs any answer: %+v %v", ev, ok)
 	}
 }

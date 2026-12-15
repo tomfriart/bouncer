@@ -1,11 +1,13 @@
 package web
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
 	"bouncer/geo"
 	"bouncer/services"
+	"bouncer/spf"
 )
 
 func (s *Server) apiInfo(w http.ResponseWriter, r *http.Request) {
@@ -223,4 +225,49 @@ func (s *Server) power(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"off": s.eng.Off()})
+}
+
+// listMail: the mail providers, and whether their networks are allowed now
+// (only while this server receives mail: 25/tcp is a service).
+func (s *Server) listMail(w http.ResponseWriter, r *http.Request) {
+	list := []spf.Status{}
+	if s.x.MailProviders != nil {
+		list = s.x.MailProviders.Status()
+	}
+	writeJSON(w, 200, map[string]any{"active": s.eng.MailActive(), "providers": list})
+}
+
+func (s *Server) switchMail(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID string `json:"id"`
+		On bool   `json:"on"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if s.x.MailProviders == nil {
+		writeErr(w, 500, "mail providers aren't available")
+		return
+	}
+	if err := s.x.MailProviders.Set(in.ID, in.On); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	s.background(func(ctx context.Context) {
+		s.x.MailProviders.Refresh(ctx, false)
+		s.eng.Rewrite()
+	})
+	writeJSON(w, 200, map[string]any{"ok": true, "warning": s.reconcile(r)})
+}
+
+func (s *Server) refreshMail(w http.ResponseWriter, r *http.Request) {
+	if s.x.MailProviders == nil {
+		writeErr(w, 500, "mail providers aren't available")
+		return
+	}
+	s.background(func(ctx context.Context) {
+		s.x.MailProviders.Refresh(ctx, true)
+		s.eng.Rewrite()
+	})
+	writeJSON(w, 200, map[string]any{"ok": true})
 }

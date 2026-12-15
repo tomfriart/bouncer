@@ -128,7 +128,7 @@ func TestBanStrikes(t *testing.T) {
 func TestSettingsDefaults(t *testing.T) {
 	s := open(t)
 	st, err := s.Settings()
-	if err != nil || !st.DryRun || st.SSH.Count != 5 || st.FirstDays != 90 || len(st.ProbePaths) == 0 {
+	if err != nil || !st.DryRun || st.SSH.Count != 5 || st.FirstDays != 30 || len(st.ProbePaths) == 0 {
 		t.Fatalf("got %+v %v", st, err)
 	}
 }
@@ -138,7 +138,7 @@ func TestSettingsSaveKeepsNewDefaults(t *testing.T) {
 	// a stored copy from an older version without "login"
 	s.DB().Exec(`INSERT INTO settings(id,json) VALUES(1,'{"dryRun":false,"ssh":{"count":3,"minutes":5}}')`)
 	st, _ := s.Settings()
-	if st.DryRun || st.SSH.Count != 3 || st.Login.Count != 5 {
+	if st.DryRun || st.SSH.Count != 3 || st.Login.Count != 10 {
 		t.Fatalf("got %+v", st)
 	}
 	st.Web.Count = 99

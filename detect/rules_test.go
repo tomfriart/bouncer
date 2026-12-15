@@ -119,7 +119,7 @@ func TestDefaultsHaveNewRules(t *testing.T) {
 	if strings.Join(s.SSHUsers, " ") != "admin test ubnt oracle guest pi support user ftpuser postgres" {
 		t.Errorf("ssh users %v", s.SSHUsers)
 	}
-	if !slices.Equal(s.WebCodes, []int{400, 401, 403, 404}) || s.ScanRate != 10 || s.ScanBurst != 20 {
+	if !slices.Equal(s.WebCodes, []int{400, 403, 404}) || s.ScanRate != 10 || s.ScanBurst != 20 {
 		t.Errorf("codes %v rate %d burst %d", s.WebCodes, s.ScanRate, s.ScanBurst)
 	}
 	if len(s.Exploits) == 0 || len(s.Agents) == 0 || len(s.Protect) != 0 || len(s.Countries) != 0 || len(s.CatchAll) != 0 {
@@ -169,5 +169,44 @@ func TestExtraProtected(t *testing.T) {
 	}
 	if _, ok := Protected("203.0.113.9", nil); ok {
 		t.Fatal("page entry kept")
+	}
+}
+
+func TestOwnDomainMatch(t *testing.T) {
+	own := []string{"example.com", "Example.ORG."}
+	for host, want := range map[string]bool{
+		"example.com": true, "mta-sts.example.com": true, "a.b.example.com:443": true, "WWW.EXAMPLE.ORG": true,
+		"evilexample.com": false, "example.com.evil.net": false, "198.51.100.1": false, "": false,
+	} {
+		if got := ownDomain(host, own); got != want {
+			t.Errorf("%q: got %v", host, got)
+		}
+	}
+}
+
+// Unknown names under the owner's domains count at their own, higher bar; the
+// bare IP and other domains at the strict one.
+func TestNoHostOwnDomains(t *testing.T) {
+	st := DefaultSettings
+	st.OwnDomains = []string{"example.com"}
+	own := func(n int) []Stored {
+		var evs []Stored
+		for i := 0; i < n; i++ {
+			evs = append(evs, Stored{ID: int64(i + 1), Event: event.Event{Time: now - int64(n-i)*30, Kind: event.NoHost, IP: "203.0.113.5", Detail: "mta-sts.example.com"}})
+		}
+		return evs
+	}
+	if ds := Evaluate(Input{Now: now, Events: own(3), Settings: st}); len(ds) != 0 {
+		t.Fatalf("3 requests for own names banned: %+v", ds)
+	}
+	if ds := Evaluate(Input{Now: now, Events: own(10), Settings: st}); len(ds) != 1 || ds[0].Rule != "nohost" {
+		t.Fatalf("10 within 10 minutes not banned: %+v", ds)
+	}
+	other := own(2)
+	for i := range other {
+		other[i].Detail = "198.51.100.1"
+	}
+	if ds := Evaluate(Input{Now: now, Events: other, Settings: st}); len(ds) != 1 {
+		t.Fatalf("bare IP twice not banned: %+v", ds)
 	}
 }

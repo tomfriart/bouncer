@@ -16,6 +16,7 @@ import (
 	"bouncer/detect"
 	"bouncer/event"
 	"bouncer/geo"
+	"bouncer/home"
 	"bouncer/services"
 	"bouncer/store"
 )
@@ -73,7 +74,14 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 		"dropped":  s.dropped(),
 	}
 	if s.eng.Home != nil {
-		out["home"] = s.eng.Home.Status()
+		names := s.eng.AllowNames()
+		homes := []home.NameStatus{} // the allowlist's names are shown there, not as home
+		for _, h := range s.eng.Home.Status() {
+			if !slices.Contains(names, h.Name) {
+				homes = append(homes, h)
+			}
+		}
+		out["home"] = homes
 	}
 	if s.x.NFLogDropped != nil {
 		out["nflogDropped"] = s.x.NFLogDropped()
@@ -315,7 +323,7 @@ func (s *Server) listBans(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	allow, _ := s.st.Allowlist()
+	allow, _ := s.eng.AllowStrings()
 	aggs := s.aggregates()
 	var prefixes []netip.Prefix
 	for _, b := range act {
@@ -380,7 +388,7 @@ func (s *Server) banDetail(w http.ResponseWriter, r *http.Request) {
 			decisions = append(decisions, d)
 		}
 	}
-	allow, _ := s.st.Allowlist()
+	allow, _ := s.eng.AllowStrings()
 	why, _ := detect.Protected(n, allow)
 	writeJSON(w, 200, map[string]any{"network": n, "ban": b, "evidence": evidence, "events": evs, "decisions": decisions,
 		"country": s.geo.Country(n), "protected": why})
@@ -407,7 +415,7 @@ func (s *Server) checkBannable(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	allow, err := s.st.Allowlist()
+	allow, err := s.eng.AllowStrings()
 	if err != nil {
 		return "", err
 	}
@@ -543,27 +551,57 @@ type protectedRow struct {
 	Why     string `json:"why"`
 }
 
+// allowRow is an allowlist entry; a host name carries what it resolved to.
+type allowRow struct {
+	store.AllowEntry
+	Addrs   []string `json:"addrs,omitempty"`   // a host name's networks (/32, IPv6 /64)
+	Checked int64    `json:"checked,omitempty"` // its last good lookup
+	Error   string   `json:"error,omitempty"`   // why its last lookup failed
+}
+
 func (s *Server) listAllow(w http.ResponseWriter, r *http.Request) {
 	entries, err := s.st.AllowEntries()
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	list := []store.AllowEntry{}
-	for _, e := range entries {
-		if e.On {
-			list = append(list, e)
+	status := map[string]home.NameStatus{}
+	if s.eng.Home != nil {
+		for _, h := range s.eng.Home.Status() {
+			status[h.Name] = h
 		}
 	}
+	list := []allowRow{}
+	for _, e := range entries {
+		if !e.On {
+			continue
+		}
+		row := allowRow{AllowEntry: e}
+		if _, err := detect.ParsePrefix(e.Network); err != nil {
+			h := status[e.Network]
+			row.Checked, row.Error = h.LastOK, h.Error
+			for _, a := range h.Addrs {
+				if n := homeNet(a); !slices.Contains(row.Addrs, n) { // IPv6 addresses share a /64
+					row.Addrs = append(row.Addrs, n)
+				}
+			}
+		}
+		list = append(list, row)
+	}
+	allowNames := s.eng.AllowNames()
 	prot := []protectedRow{}
 	if s.eng.Home != nil {
 		for _, h := range s.eng.Home.Status() {
+			what := "home connection"
+			if slices.Contains(allowNames, h.Name) {
+				what = "allowlist"
+			}
 			for _, a := range h.Addrs {
-				prot = append(prot, protectedRow{homeNet(a), "home connection (" + h.Name + ")"})
+				prot = append(prot, protectedRow{homeNet(a), what + " (" + h.Name + ")"})
 			}
 			if h.PreviousUntil > now() {
 				for _, a := range h.Previous {
-					prot = append(prot, protectedRow{homeNet(a), "previous home address (" + h.Name + "), until " +
+					prot = append(prot, protectedRow{homeNet(a), "previous address of " + h.Name + ", until " +
 						time.Unix(h.PreviousUntil, 0).Format("2006-01-02 15:04")})
 				}
 			}
@@ -598,13 +636,17 @@ func (s *Server) addAllow(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	n, err := detect.Normalize(req.Network)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
 	if len(req.Note) > 200 {
 		writeErr(w, 400, "the note is too long")
+		return
+	}
+	if name, ok := hostName(req.Network); ok {
+		s.addAllowName(w, r, name, req.Note)
+		return
+	}
+	n, err := detect.Normalize(req.Network)
+	if err != nil {
+		writeErr(w, 400, err.Error()+"; or give a host name like home.example.com")
 		return
 	}
 	p, _ := detect.ParsePrefix(n)
@@ -628,19 +670,89 @@ func (s *Server) addAllow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) delAllow(w http.ResponseWriter, r *http.Request) {
-	n, err := detect.Normalize(r.URL.Query().Get("network"))
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
+	q := r.URL.Query().Get("network")
+	name, isName := hostName(q)
+	n := name
+	if !isName {
+		var err error
+		if n, err = detect.Normalize(q); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
 	}
 	s.eng.Lock()
-	err = s.st.DeleteAllow(n)
+	err := s.st.DeleteAllow(n)
 	s.eng.Unlock()
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	if isName {
+		if err := s.eng.HostsChanged(r.Context()); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
 	writeJSON(w, 200, map[string]any{"ok": true, "warning": s.reconcile(r)})
+}
+
+// hostName returns s as a host name for the allowlist (lower case, without a
+// trailing dot) when it is one and not an address.
+func hostName(s string) (string, bool) {
+	s = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), "."))
+	if _, err := netip.ParseAddr(s); err == nil {
+		return "", false
+	}
+	return s, domainRe.MatchString(s)
+}
+
+// addAllowName puts a host name on the allowlist: it is looked up now and every
+// few minutes, and bans on its addresses are lifted.
+func (s *Server) addAllowName(w http.ResponseWriter, r *http.Request, name, note string) {
+	if s.eng.Home == nil {
+		writeErr(w, 500, "host names can't be looked up here")
+		return
+	}
+	s.eng.Lock()
+	err := s.st.SetAllow(name, note, true)
+	s.eng.Unlock()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if err := s.eng.HostsChanged(r.Context()); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	var nets []netip.Prefix
+	for _, h := range s.eng.Home.Status() {
+		if h.Name == name {
+			for _, a := range h.Addrs {
+				if p, err := netip.ParsePrefix(homeNet(a)); err == nil {
+					nets = append(nets, p)
+				}
+			}
+		}
+	}
+	lifted := []string{}
+	s.eng.Lock()
+	act, _ := s.st.ActiveBans()
+	for _, b := range act {
+		bp, err := detect.ParsePrefix(b.Network)
+		if err != nil {
+			continue
+		}
+		for _, p := range nets {
+			if bp.Overlaps(p) {
+				s.st.Unban(b.Network, now())
+				s.st.ResetStrikes(b.Network)
+				lifted = append(lifted, b.Network)
+				break
+			}
+		}
+	}
+	s.eng.Unlock()
+	writeJSON(w, 201, map[string]any{"network": name, "unbanned": lifted, "warning": s.reconcile(r)})
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -702,7 +814,7 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 		th   detect.Threshold
 		min  int
 	}{{"scan ports", st.ScanPorts, 1}, {"scan events", st.ScanEvents, 1}, {"ssh", st.SSH, 2}, {"probes", st.Probe, 1},
-		{"web errors", st.Web, 2}, {"logins", st.Login, 2}, {"trap ports", st.Trap, 1}, {"no matching site", st.NoHost, 1},
+		{"web errors", st.Web, 2}, {"logins", st.Login, 2}, {"trap ports", st.Trap, 1}, {"no matching site", st.NoHost, 1}, {"no matching site, your domains", st.NoHostOwn, 1},
 		{"exploit strings", st.Exploit, 1}, {"scanner tools", st.Agent, 1}, {"unused user names", st.SSHUser, 1},
 		{"several kinds", st.Multi, 2}} {
 		switch {
@@ -735,6 +847,21 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 	if st.CatchAll, err = cleanList("catch-all routers", st.CatchAll); err != nil {
 		return err
 	}
+	domains := []string{}
+	for _, d := range st.OwnDomains {
+		d = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d), "."))
+		if d == "" || slices.Contains(domains, d) {
+			continue
+		}
+		if !domainRe.MatchString(d) {
+			return fmt.Errorf("your domains: %q is not a domain like example.com", d)
+		}
+		domains = append(domains, d)
+	}
+	if len(domains) > 50 {
+		return fmt.Errorf("your domains: at most 50")
+	}
+	st.OwnDomains = domains
 	if st.SSHUsers, err = cleanList("unused user names", st.SSHUsers); err != nil {
 		return err
 	}
@@ -955,3 +1082,5 @@ func sameTime(a, b *int64) bool {
 	}
 	return *a == *b
 }
+
+var domainRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)

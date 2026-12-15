@@ -30,6 +30,7 @@ import (
 	"bouncer/notify"
 	"bouncer/readers"
 	"bouncer/services"
+	"bouncer/spf"
 	"bouncer/store"
 	"bouncer/web"
 )
@@ -253,6 +254,9 @@ func run(log *slog.Logger) error {
 		LogGroup: uint16(group), Log: log, Now: now, Listening: listening, Countries: g.Networks, Country: g.Country,
 		EnvProtectHosts: hosts}
 	eng.Table = &firewall.Table{R: firewall.NFT{Bin: env("NFT_BIN", "nft")}, Log: log, OnReset: eng.SaveDropped}
+	// mail providers' sending networks (allowed only while 25/tcp is a service)
+	mail := &spf.Providers{KV: st, Lookup: spf.SystemLookup, Now: now}
+	eng.Mail = mail
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -281,6 +285,7 @@ func run(log *slog.Logger) error {
 			}
 		}()
 	}
+	go every(ctx, time.Minute, time.Hour, func() { mail.Refresh(ctx, false) }) // stale after a day
 	go every(ctx, 30*time.Second, time.Hour, func() {
 		if err := bl.Refresh(ctx, false); err != nil {
 			log.Warn("blocklists", "err", err)
@@ -293,7 +298,7 @@ func run(log *slog.Logger) error {
 	}
 	srv := &http.Server{
 		Addr: listen,
-		Handler: web.NewServer(web.Info{Version: version}, web.Extras{Blocklists: bl, NFLogDropped: dropped, Client: client,
+		Handler: web.NewServer(web.Info{Version: version}, web.Extras{Blocklists: bl, NFLogDropped: dropped, Client: client, MailProviders: mail,
 			TraefikNoAgent: func() bool { return traefikLines.Load() >= 100 && traefikAgents.Load() == 0 }},
 			st, eng, g, allowNets, list(os.Getenv("ALLOWED_HOSTS")), token),
 		ReadHeaderTimeout: 10 * time.Second,

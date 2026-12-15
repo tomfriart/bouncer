@@ -187,7 +187,7 @@ func (e *Engine) SettingsChanged(ctx context.Context, st store.Settings) error {
 	}
 	if e.Home != nil {
 		names := append([]string(nil), e.EnvProtectHosts...)
-		for _, h := range hosts {
+		for _, h := range append(hosts, e.AllowNames()...) {
 			if !contains(names, h) {
 				names = append(names, h)
 			}
@@ -236,4 +236,49 @@ func (e *Engine) SeenLogin(ctx context.Context, l readers.SSHLogin) {
 	if e.Alerts != nil {
 		e.Alerts.Notify(ctx, "bouncer: SSH login from a new address", text)
 	}
+}
+
+// AllowNames returns the host names on the allowlist (switched on).
+func (e *Engine) AllowNames() []string {
+	entries, err := e.St.AllowEntries()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, a := range entries {
+		if _, err := detect.ParsePrefix(a.Network); err != nil && a.On {
+			out = append(out, a.Network)
+		}
+	}
+	return out
+}
+
+// HostsChanged looks up the protected host names again, after the allowlist's
+// names changed.
+func (e *Engine) HostsChanged(ctx context.Context) error {
+	st, err := e.St.Settings()
+	if err != nil {
+		return err
+	}
+	return e.SettingsChanged(ctx, st)
+}
+
+// MailActive reports whether this server receives mail (25/tcp is a service), so
+// mail providers' networks are allowed.
+func (e *Engine) MailActive() bool { return e.mailPort.Load() }
+
+// AllowStrings is the allowlist as the rules and the ban list see it: the
+// page's entries, plus the mail providers' networks while this server receives
+// mail.
+func (e *Engine) AllowStrings() ([]string, error) {
+	allow, err := e.St.Allowlist()
+	if err != nil {
+		return nil, err
+	}
+	if e.Mail != nil && e.mailPort.Load() {
+		for _, p := range e.Mail.Networks() {
+			allow = append(allow, p.String())
+		}
+	}
+	return allow, nil
 }

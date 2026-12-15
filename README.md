@@ -25,17 +25,18 @@ any Linux server with nftables.
 | **Probe** | 2 requests for paths like `/.env` or `/wp-login.php` within 60 minutes | Traefik's access log |
 | **Exploit string** | 1 request with `${jndi:`, `../`, `/etc/passwd` and the like in its path or query | Traefik's access log |
 | **Scanner tool** | 1 request from zgrab, masscan, nuclei, sqlmap and the like, by User-Agent | Traefik's access log |
-| **No matching site** | 2 requests within 60 minutes for a site this server doesn't have (a bare IP, an unknown name) | Traefik's access log |
-| **Web errors** | 40 answers 400, 401, 403 or 404 within 10 minutes | Traefik's access log |
-| **Pangolin login** | 5 failed logins within 15 minutes | Pangolin's log |
+| **No matching site** | 2 requests within 60 minutes for a site this server doesn't have (the bare IP, someone else's domain); unknown names under *your domains*: 10 within 10 minutes | Traefik's access log |
+| **Web errors** | 40 answers 400, 403 or 404 within 10 minutes | Traefik's access log |
+| **Pangolin login** | 10 failed logins within 15 minutes | Pangolin's log |
 | **Several kinds** | 2 different kinds of attack within 60 minutes (scans, SSH, probes, exploit strings, scanner tools, unknown sites) | all of the above |
-| **Bad range** | 3 banned addresses in one /24 within 30 days → the whole /24 | bouncer's bans |
+| **Bad range** | 5 banned addresses in one /24 within 30 days → the whole /24 | bouncer's bans |
 
 IPv6 addresses are counted and banned per /64. One web request counts once, as
 the first that fits: exploit string, scanner tool, probe, no matching site, web error.
 
-Rule bans get longer each time an address comes back: the first lasts 90 days,
-the second a year, the third is for good. A banned /24 starts at a year. Bans
+Rule bans get longer each time an address comes back: the first lasts 30 days,
+the second a year, the third is for good. The first is short because addresses
+get reassigned; repeat offenders still end up banned for good. A banned /24 starts at a year. Bans
 you add by hand never end unless you give them an end date.
 
 Every number and list can be changed on the page (Settings). A count of 0 turns
@@ -45,11 +46,33 @@ press *Start enforcing*.
 
 Never banned: private networks, loopback, 100.64.0.0/10, link-local, the
 addresses and host names in `PROTECT` and on the page (Settings, Protection),
-and the allowlist. A host name, such as the dynamic DNS name of your home
-connection, is looked up every 5 minutes. When it moves, the old address stays
+the allowlist (addresses, networks and host names), and the sending networks of
+the mail providers you allow while the server receives mail (see below). A host
+name, such as the dynamic DNS name of your home connection, is looked up every
+5 minutes. When it moves, the old address stays
 protected for 24 hours. If the lookup fails, the last known address stays
 protected. Unbanning is a pardon: an address is only banned again for new
 offences.
+
+### Not banning legitimate visitors
+
+The rules are strict where only attackers go, and patient where real people
+and servers can make mistakes:
+
+- **One hit is enough** for a trap port, an exploit string, a scanner tool or
+  an SSH login as an unused user name: nobody does those by accident.
+- **Unknown names under your domains** (Settings, Web, *Your domains*) count at
+  a higher bar than the bare IP: mail servers fetch `mta-sts.<domain>`, phones
+  try `autodiscover.<domain>`, people mistype a subdomain.
+- **Probe patterns that match a file ending** (`*.php`) count only when the
+  file doesn't exist (404), so PHP apps such as Nextcloud never trip them.
+- **401 answers don't count** as web errors: apps with an expired login retry
+  them without end.
+- **Mail providers** (Allowlist tab): while the server receives mail (25/tcp is
+  a service), the networks Google and Microsoft send mail from never get banned
+  or blocked. They come from the providers' own SPF records and are checked
+  daily. Apple iCloud, Proton, Yahoo and Zoho can be switched on. A server
+  without mail ports gets none of this.
 
 ### Services
 
@@ -318,10 +341,12 @@ reached in. These defaults apply until you change them.
 | Exploit strings | 1 within 60 minutes | requests with a string from the list in the path or query, after decoding |
 | Scanner tools | 1 within 60 minutes | requests whose User-Agent contains a name from the list |
 | Unknown sites | 2 within 60 minutes | requests no router took, or a catch-all router took |
+| Unknown names under your domains | 10 within 10 minutes | the same, for names under *Your domains* |
+| Your domains | none | domains of yours, such as `example.com`; covers every name under them |
 | Error answers | 40 within 10 minutes | answers with one of the error codes |
-| Error codes | `400, 401, 403, 404` | comma separated, 100–599 |
-| Pangolin logins | 5 within 15 minutes | failed logins on Pangolin |
-| Probe paths list | `/.env`, `/.git`, `/wp-login.php`, `*.php` and more | `/path` matches the start, `*.ext` the end, anything else matches anywhere |
+| Error codes | `400, 403, 404` | comma separated, 100–599 |
+| Pangolin logins | 10 within 15 minutes | failed logins on Pangolin |
+| Probe paths list | `/.env`, `/.git`, `/wp-login.php`, `*.php` and more | `/path` matches the start, `*.ext` the end (only when the answer is 404), anything else matches anywhere |
 | Never web errors | `/favicon.ico`, `/robots.txt`, `/_next/` and more | paths whose errors are never counted |
 | Exploit string list | `${jndi:`, `../`, `/etc/passwd`, `union select` and more | spaces count |
 | Scanner tool list | `zgrab`, `masscan`, `nuclei`, `sqlmap` and more | |
@@ -332,7 +357,7 @@ reached in. These defaults apply until you change them.
 | Setting | Default | |
 |---|---|---|
 | Several kinds | 2 within 60 minutes | different kinds of attack from one address: scans, SSH, probes, exploit strings, scanner tools, unknown sites |
-| Bad range | 3 banned addresses in one /24 within 30 days | bans the whole /24 (IPv6: /48) |
+| Bad range | 5 banned addresses in one /24 within 30 days | bans the whole /24 (IPv6: /48) |
 
 **Bans**
 
@@ -340,7 +365,7 @@ reached in. These defaults apply until you change them.
 |---|---|---|
 | Dry run | on | the rules only list what they would ban; press *Start enforcing* to turn it off |
 | Ban lengths that grow | on | first ban 90 days, second 365 days, third for good; off: every rule ban is for good |
-| First and second ban length | 90 and 365 days | |
+| First and second ban length | 30 and 365 days | |
 
 **Protection**: extra addresses, networks and host names that are never
 banned, one per line, on top of `PROTECT`.
@@ -431,8 +456,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.4.0` | exactly that release |
-| `0.4` | patch releases of 0.4 (recommended while bouncer is 0.x) |
+| `0.5.0` | exactly that release |
+| `0.5` | patch releases of 0.5 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

@@ -158,7 +158,7 @@ func TestEvaluateBansOutsideDryRun(t *testing.T) {
 	v.ssh("203.0.113.5", 5)
 	v.round(t)
 	b, _ := v.st.BanByNetwork("203.0.113.5/32")
-	if b == nil || !b.Active || b.Rule != "ssh" || len(b.EvidenceIDs) != 5 || b.Strikes != 1 || b.Expires == nil || *b.Expires != v.now+90*days {
+	if b == nil || !b.Active || b.Rule != "ssh" || len(b.EvidenceIDs) != 5 || b.Strikes != 1 || b.Expires == nil || *b.Expires != v.now+30*days { // first ban: 30 days since 0.5
 		t.Fatalf("ban %+v", b)
 	}
 	if !strings.Contains(banSet(v.fw.last()), "203.0.113.5") {
@@ -322,7 +322,7 @@ func TestRuleBansEscalate(t *testing.T) {
 	v.ssh(ip, 5)
 	v.round(t)
 	b, _ := v.st.BanByNetwork(net)
-	if b == nil || b.Strikes != 1 || *b.Expires != v.now+90*days {
+	if b == nil || b.Strikes != 1 || *b.Expires != v.now+30*days {
 		t.Fatalf("first ban %+v", b)
 	}
 	v.now = *b.Expires
@@ -346,7 +346,7 @@ func TestRuleBansEscalate(t *testing.T) {
 
 func TestRangeBanStartsAtSecondStep(t *testing.T) {
 	v := setup(t, false)
-	for _, ip := range []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"} {
+	for _, ip := range []string{"198.51.100.1", "198.51.100.2", "198.51.100.3", "198.51.100.4", "198.51.100.5"} { // 5 since 0.5
 		v.st.PutBan(&store.Ban{Network: ip + "/32", Source: "rule", Rule: "ssh", Created: v.now - days, Active: true, Strikes: 1})
 	}
 	v.round(t)

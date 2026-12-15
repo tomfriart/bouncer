@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"bouncer/alerts"
@@ -93,9 +94,12 @@ type Engine struct {
 	Country func(ip string) string
 	// EnvProtectHosts: the host names of PROTECT; the page adds its own
 	EnvProtectHosts []string
-	LogGroup        uint16
-	Log             *slog.Logger
-	Now             func() int64
+	// Mail: the mail providers' networks, allowed only while 25/tcp is a service
+	Mail     interface{ Networks() []netip.Prefix }
+	mailPort atomic.Bool // 25/tcp was a service at the last build
+	LogGroup uint16
+	Log      *slog.Logger
+	Now      func() int64
 
 	mu        sync.Mutex // serialises Evaluate/Reconcile with actions from the web page
 	pending   []store.Decision
@@ -221,7 +225,7 @@ func (e *Engine) Health() []SourceHealth {
 func maxWindow(st store.Settings) int64 {
 	m := 60
 	for _, t := range []detect.Threshold{st.ScanPorts, st.ScanEvents, st.SSH, st.Probe, st.Web, st.Login,
-		st.Trap, st.NoHost, st.Exploit, st.Agent, st.SSHUser, st.Multi} {
+		st.Trap, st.NoHost, st.NoHostOwn, st.Exploit, st.Agent, st.SSHUser, st.Multi} {
 		m = max(m, t.Minutes)
 	}
 	return int64(m) * 60
@@ -245,15 +249,16 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	if err != nil {
 		return nil, err
 	}
-	allow, err := e.St.Allowlist()
-	if err != nil {
-		return nil, err
-	}
 	infos := make([]detect.BanInfo, len(all))
 	for i, b := range all {
 		infos[i] = detect.BanInfo{Network: b.Network, Source: b.Source, Created: b.Created, Active: b.Active, Unbanned: b.Unbanned}
 	}
 	svc, err := e.buildServices(now, false)
+	if err != nil {
+		return nil, err
+	}
+	e.mailPort.Store(isOpen(svc)("tcp", 25))
+	allow, err := e.AllowStrings() // after the mail flag: providers are protected here too
 	if err != nil {
 		return nil, err
 	}
@@ -327,6 +332,12 @@ func (e *Engine) Allowed() ([]netip.Prefix, []string, error) {
 			ps = append(ps, p)
 		}
 	}
+	if e.Mail != nil && e.mailPort.Load() { // this server receives mail
+		for _, p := range e.Mail.Networks() {
+			ps = append(ps, p)
+			allow = append(allow, p.String())
+		}
+	}
 	return ps, allow, nil
 }
 
@@ -384,6 +395,7 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	e.mailPort.Store(isOpen(svc)("tcp", 25))
 	spec := firewall.Spec{Allow: allowP, Bans: bans, Open: ranges(svc.Open), LogGroup: e.LogGroup,
 		ListsExempt: ranges(svc.ListsExempt), CountryExempt: ranges(svc.CountryExempt), ScanRate: st.ScanRate, ScanBurst: st.ScanBurst}
 	e.country(ctx, st, &spec)

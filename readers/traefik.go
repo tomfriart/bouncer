@@ -27,7 +27,8 @@ var DefaultProbePaths = []string{"/.env", "/.git", "/wp-login.php", "/wp-admin",
 
 var DefaultIgnore = []string{"/api/v1/", "/auth/", "/_next/", "/favicon.ico", "/robots.txt", "/apple-touch-icon"}
 
-var DefaultCodes = []int{400, 401, 403, 404}
+// 401 is left out: apps with an expired login retry it non-stop
+var DefaultCodes = []int{400, 403, 404}
 
 var DefaultExploits = []string{"${jndi:", "../", "..%2f", "/etc/passwd", "/bin/sh", "/bin/bash", "cmd.exe", "eval-stdin.php",
 	"wget http", "curl http", "base64_decode", "<script", "union select", ";cat "}
@@ -37,14 +38,18 @@ var DefaultAgents = []string{"zgrab", "masscan", "nuclei", "sqlmap", "nikto", "N
 	"ffuf", "wpscan", "l9explore"}
 
 // IsProbe reports whether path matches one of the probe patterns.
-func IsProbe(path string, patterns []string) bool {
+func IsProbe(path string, patterns []string) bool { return isProbe(path, 404, patterns) }
+
+// isProbe: a suffix pattern ("*.php") counts only when the file doesn't exist
+// (status 404), so real PHP apps such as Nextcloud never trip it.
+func isProbe(path string, status int, patterns []string) bool {
 	p := strings.ToLower(path)
 	for _, pat := range patterns {
 		pat = strings.ToLower(strings.TrimSpace(pat))
 		switch {
 		case pat == "":
 		case strings.HasPrefix(pat, "*"):
-			if strings.HasSuffix(p, pat[1:]) {
+			if status == 404 && strings.HasSuffix(p, pat[1:]) {
 				return true
 			}
 		case strings.HasPrefix(pat, "/"):
@@ -113,7 +118,7 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 		ev.Kind, ev.Detail = event.Agent, cut(strings.ToValidUTF8(in.UserAgent, "�"), maxDetail)
 		return ev, true
 	}
-	if IsProbe(path, r.ProbePaths) {
+	if isProbe(path, in.DownstreamStatus, r.ProbePaths) {
 		ev.Kind, ev.Detail = event.Probe, cut(path, maxDetail)
 		return ev, true
 	}

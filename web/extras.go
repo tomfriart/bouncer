@@ -11,15 +11,17 @@ import (
 	"bouncer/blocklist"
 	"bouncer/firewall"
 	"bouncer/notify"
+	"bouncer/spf"
 )
 
 // Extras are the optional parts: the blocklists and the NFLOG reader's drop count.
 type Extras struct {
 	Blocklists     *blocklist.Manager
-	NFLogDropped   func() uint64 // firewall log messages lost because bouncer fell behind
-	TraefikNoAgent func() bool   // Traefik logs lines but never a User-Agent
-	Client         *http.Client  // for test alerts
-	Sync           bool          // run background work before answering (tests)
+	NFLogDropped   func() uint64  // firewall log messages lost because bouncer fell behind
+	TraefikNoAgent func() bool    // Traefik logs lines but never a User-Agent
+	Client         *http.Client   // for test alerts
+	MailProviders  *spf.Providers // mail providers whose networks may be allowed
+	Sync           bool           // run background work before answering (tests)
 }
 
 // background runs work that may take a while (fetching lists) after the answer.

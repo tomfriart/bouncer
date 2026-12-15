@@ -266,3 +266,54 @@ func TestOffNoNewBans(t *testing.T) {
 		t.Fatal("not listed as would-ban")
 	}
 }
+
+type fakeMail struct{}
+
+func (fakeMail) Networks() []netip.Prefix {
+	return []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}
+}
+
+// Mail providers are only let in while this server receives mail (25/tcp is a
+// service): a server with only Pangolin gets nothing mail-related.
+func TestMailProvidersOnlyWithMailPort(t *testing.T) {
+	v := setup(t, false)
+	v.e.Mail = fakeMail{}
+	v.round(t)
+	v.round(t)
+	if l := setLine(t, v.fw.last(), "allow4"); strings.Contains(l, "198.51.100.0/24") {
+		t.Fatalf("allowed without a mail port: %s", l)
+	}
+	v.fw.nat = [][]byte{natJSON("10.9.0.2", 25)}
+	v.e.Detect(v.ctx)
+	v.round(t)
+	v.round(t)
+	if l := setLine(t, v.fw.last(), "allow4"); !strings.Contains(l, "198.51.100.0/24") {
+		t.Fatalf("not allowed with 25/tcp forwarded: %s", l)
+	}
+	if why, ok := detect.Protected("198.51.100.9", mustAllow(t, v)); !ok || why == "" {
+		t.Fatal("a mail provider's address can still be banned")
+	}
+}
+
+func mustAllow(t *testing.T, v *env) []string {
+	_, allow, err := v.e.Allowed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return allow
+}
+
+// While mail providers are allowed, the rules never store a ban on them: the
+// table isn't the only place a ban counts (the list, strikes, bad ranges).
+func TestMailProviderNeverBanned(t *testing.T) {
+	v := setup(t, false)
+	v.e.Mail = fakeMail{}
+	v.fw.nat = [][]byte{natJSON("10.9.0.2", 25)}
+	v.e.Detect(v.ctx)
+	v.round(t)
+	v.ssh("198.51.100.9", 6)
+	v.round(t)
+	if b, _ := v.st.BanByNetwork("198.51.100.9/32"); b != nil && b.Active {
+		t.Fatalf("a mail provider's server was banned: %+v", b)
+	}
+}

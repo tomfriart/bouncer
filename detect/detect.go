@@ -4,6 +4,7 @@ package detect
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"regexp"
 	"sort"
@@ -41,19 +42,23 @@ type Settings struct {
 	Trap      Threshold `json:"trap"`      // connections to trap ports (scan events)
 	TrapPorts []string  `json:"trapPorts"` // "23/tcp", "8000-8010/tcp"
 	NoHost    Threshold `json:"nohost"`    // requests for sites this server doesn't have
-	CatchAll  []string  `json:"catchAll"`  // Traefik router names that mean "no site matched"
-	Exploit   Threshold `json:"exploit"`
-	Exploits  []string  `json:"exploits"`
-	Agent     Threshold `json:"agent"`
-	Agents    []string  `json:"agents"`
-	SSHUser   Threshold `json:"sshUser"` // logins as user names that don't exist and are in SSHUsers
-	SSHUsers  []string  `json:"sshUsers"`
-	Multi     Threshold `json:"multi"`     // Count different kinds of attack
-	WebCodes  []int     `json:"webCodes"`  // statuses counted as refused web requests
-	ScanRate  int       `json:"scanRate"`  // scan log limit per source, per minute
-	ScanBurst int       `json:"scanBurst"` // and its burst
-	Protect   []string  `json:"protect"`   // extra protected addresses, networks and host names
-	Countries []string  `json:"countries"` // ISO codes whose new connections are dropped
+	// OwnDomains: unknown names under these count at NoHostOwn, a higher bar
+	// (mail servers ask for mta-sts.<domain>, phones for autodiscover.<domain>)
+	OwnDomains []string  `json:"ownDomains"`
+	NoHostOwn  Threshold `json:"nohostOwn"`
+	CatchAll   []string  `json:"catchAll"` // Traefik router names that mean "no site matched"
+	Exploit    Threshold `json:"exploit"`
+	Exploits   []string  `json:"exploits"`
+	Agent      Threshold `json:"agent"`
+	Agents     []string  `json:"agents"`
+	SSHUser    Threshold `json:"sshUser"` // logins as user names that don't exist and are in SSHUsers
+	SSHUsers   []string  `json:"sshUsers"`
+	Multi      Threshold `json:"multi"`     // Count different kinds of attack
+	WebCodes   []int     `json:"webCodes"`  // statuses counted as refused web requests
+	ScanRate   int       `json:"scanRate"`  // scan log limit per source, per minute
+	ScanBurst  int       `json:"scanBurst"` // and its burst
+	Protect    []string  `json:"protect"`   // extra protected addresses, networks and host names
+	Countries  []string  `json:"countries"` // ISO codes whose new connections are dropped
 	// CountryMode: "block" drops the Countries; "allow" drops everything else
 	CountryMode string `json:"countryMode"`
 }
@@ -65,10 +70,10 @@ var DefaultSSHUsers = []string{"admin", "test", "ubnt", "oracle", "guest", "pi",
 
 var DefaultSettings = Settings{DryRun: true,
 	ScanPorts: Threshold{5, 10}, ScanEvents: Threshold{30, 60}, SSH: Threshold{5, 10}, Probe: Threshold{2, 60},
-	Web: Threshold{40, 10}, Login: Threshold{5, 15}, RangeIPs: 3, RangeDays: 30,
-	Escalate: true, FirstDays: 90, SecondDays: 365,
+	Web: Threshold{40, 10}, Login: Threshold{10, 15}, RangeIPs: 5, RangeDays: 30,
+	Escalate: true, FirstDays: 30, SecondDays: 365,
 	ProbePaths: readers.DefaultProbePaths, WebIgnore: readers.DefaultIgnore,
-	Trap: Threshold{1, 60}, TrapPorts: DefaultTrapPorts, NoHost: Threshold{2, 60}, CatchAll: []string{},
+	Trap: Threshold{1, 60}, TrapPorts: DefaultTrapPorts, NoHost: Threshold{2, 60}, CatchAll: []string{}, OwnDomains: []string{}, NoHostOwn: Threshold{10, 10},
 	Exploit: Threshold{1, 60}, Exploits: readers.DefaultExploits, Agent: Threshold{1, 60}, Agents: readers.DefaultAgents,
 	SSHUser: Threshold{1, 60}, SSHUsers: DefaultSSHUsers, Multi: Threshold{2, 60},
 	WebCodes: readers.DefaultCodes, ScanRate: 10, ScanBurst: 20, Protect: []string{}, Countries: []string{}, CountryMode: "block"}
@@ -268,10 +273,16 @@ func Evaluate(in Input) []Decision {
 		return ok && unused[strings.ToLower(u)]
 	}
 	multiKinds := []event.Kind{event.Scan, event.SSH, event.Probe, event.Exploit, event.Agent, event.NoHost}
+	isOwn := func(s Stored) bool { return ownDomain(s.Detail, st.OwnDomains) }
+	notOwn := func(s Stored) bool { return !isOwn(s) }
 	multi := func(k netip.Prefix) []Stored {
 		var out []Stored
 		for _, kind := range multiKinds {
-			out = append(out, byKind[kind][k]...)
+			for _, s := range byKind[kind][k] {
+				if kind != event.NoHost || notOwn(s) { // own names: not a kind of attack by themselves
+					out = append(out, s)
+				}
+			}
 		}
 		sort.SliceStable(out, func(i, j int) bool {
 			if out[i].Time != out[j].Time {
@@ -289,7 +300,8 @@ func Evaluate(in Input) []Decision {
 		{"web", "%d refused web requests within %d minutes", of(event.Web), st.Web, nil, false},
 		{"login", "%d failed Pangolin logins within %d minutes", of(event.Login), st.Login, nil, false},
 		{"trap", "%d connections to trap ports within %d minutes", filter(event.Scan, isTrap), st.Trap, nil, false},
-		{"nohost", "%d requests for sites this server doesn't have within %d minutes", of(event.NoHost), st.NoHost, nil, false},
+		{"nohost", "%d requests for sites this server doesn't have within %d minutes", filter(event.NoHost, notOwn), st.NoHost, nil, false},
+		{"nohost", "%d requests for unknown names under your domains within %d minutes", filter(event.NoHost, isOwn), st.NoHostOwn, nil, false},
 		{"exploit", "%d requests with exploit strings within %d minutes", of(event.Exploit), st.Exploit, nil, false},
 		{"agent", "%d requests from scanner tools within %d minutes", of(event.Agent), st.Agent, nil, false},
 		{"sshuser", "%d logins as unused user names within %d minutes", filter(event.SSH, isUnused), st.SSHUser, nil, false},
@@ -443,4 +455,23 @@ func singular(s string) string {
 		sub := reOne.FindStringSubmatch(m)
 		return sub[1] + "1 " + singulars[sub[2]]
 	})
+}
+
+// ownDomain reports whether host (maybe with a port) is one of domains or a name
+// under one of them.
+func ownDomain(host string, domains []string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if host == "" {
+		return false
+	}
+	for _, d := range domains {
+		d = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d), "."))
+		if d != "" && (host == d || strings.HasSuffix(host, "."+d)) {
+			return true
+		}
+	}
+	return false
 }

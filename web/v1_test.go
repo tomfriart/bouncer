@@ -11,6 +11,7 @@ import (
 	"bouncer/engine"
 	"bouncer/event"
 	"bouncer/services"
+	"bouncer/spf"
 	"bouncer/store"
 )
 
@@ -445,5 +446,108 @@ func TestPowerAPI(t *testing.T) {
 	v.get(t, "/api/v1/summary", &s)
 	if s.Off {
 		t.Fatal("still off")
+	}
+}
+
+func TestSettingsOwnDomains(t *testing.T) {
+	v := setup(t)
+	if code, _ := putSettings(v, func(m map[string]any) { m["ownDomains"] = []string{"not a domain"} }); code != 400 {
+		t.Fatalf("bad domain: %d", code)
+	}
+	if code, msg := putSettings(v, func(m map[string]any) {
+		m["ownDomains"] = []string{" Example.COM. ", "example.org"}
+		m["nohostOwn"] = map[string]int{"count": 10, "minutes": 10}
+	}); code != 200 {
+		t.Fatalf("good: %d %s", code, msg)
+	}
+	st, _ := v.st.Settings()
+	if strings.Join(st.OwnDomains, ",") != "example.com,example.org" || st.NoHostOwn.Count != 10 {
+		t.Fatalf("stored %v %+v", st.OwnDomains, st.NoHostOwn)
+	}
+}
+
+// A host name in the allowlist is looked up like the home name and shown with
+// its address; removing it stops protecting it.
+func TestAllowHostName(t *testing.T) {
+	v := setup(t)
+	if w := v.do("POST", "/api/v1/allow", `{"network":"Friend.Example.org","note":"a friend"}`, lan, nil); w.Code >= 300 {
+		t.Fatalf("add: %d %s", w.Code, w.Body)
+	}
+	if w := v.do("POST", "/api/v1/allow", `{"network":"not a host!"}`, lan, nil); w.Code != 400 {
+		t.Fatalf("bad name: %d", w.Code)
+	}
+	var got struct {
+		List []struct {
+			Network string
+			Addrs   []string
+			Checked int64
+		}
+	}
+	v.get(t, "/api/v1/allow", &got)
+	var found bool
+	for _, e := range got.List {
+		if e.Network == "friend.example.org" {
+			found = true
+			if strings.Join(e.Addrs, ",") != "192.0.2.77/32" || e.Checked == 0 {
+				t.Fatalf("entry %+v", e)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("not listed: %+v", got.List)
+	}
+	var s struct{ Home []struct{ Name string } }
+	v.get(t, "/api/v1/summary", &s)
+	for _, h := range s.Home {
+		if h.Name == "friend.example.org" {
+			t.Fatal("allowlist name shown as the home connection")
+		}
+	}
+	if w := v.do("DELETE", "/api/v1/allow?network=friend.example.org", "", lan, nil); w.Code >= 300 {
+		t.Fatalf("delete: %d", w.Code)
+	}
+	for _, st := range v.eng.Home.Status() {
+		if st.Name == "friend.example.org" {
+			t.Fatal("still looked up after removal")
+		}
+	}
+}
+
+func TestMailProvidersAPI(t *testing.T) {
+	var mail *spf.Providers
+	v := setupX(t, func(st *store.Store, eng *engine.Engine) Extras {
+		mail = &spf.Providers{KV: st, Now: func() int64 { return 1_800_000_000 },
+			Lookup: func(ctx context.Context, name string) ([]string, error) {
+				return []string{"v=spf1 ip4:198.51.100.0/24 -all"}, nil
+			}}
+		eng.Mail = mail
+		return Extras{MailProviders: mail, Sync: true}
+	})
+	var got struct {
+		Active    bool
+		Providers []struct {
+			ID       string
+			On       bool
+			Networks int
+		}
+	}
+	v.get(t, "/api/v1/mailproviders", &got)
+	if got.Active || len(got.Providers) < 2 || got.Providers[0].ID != "google" || !got.Providers[0].On {
+		t.Fatalf("got %+v", got)
+	}
+	if w := v.do("PUT", "/api/v1/mailproviders", `{"id":"proton","on":true}`, lan, nil); w.Code != 200 {
+		t.Fatalf("switch: %d %s", w.Code, w.Body)
+	}
+	if w := v.do("PUT", "/api/v1/mailproviders", `{"id":"nobody","on":true}`, lan, nil); w.Code != 400 {
+		t.Fatalf("unknown: %d", w.Code)
+	}
+	if w := v.do("POST", "/api/v1/mailproviders/refresh", ``, lan, nil); w.Code != 200 {
+		t.Fatalf("refresh: %d", w.Code)
+	}
+	v.get(t, "/api/v1/mailproviders", &got)
+	for _, p := range got.Providers {
+		if (p.ID == "proton" || p.ID == "google") && p.Networks != 1 {
+			t.Fatalf("not refreshed: %+v", got.Providers)
+		}
 	}
 }

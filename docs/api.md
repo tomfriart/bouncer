@@ -95,11 +95,11 @@ Lifts a ban. `404` when it isn't banned.
 
 ### `GET /api/v1/allow`
 
-`{"list": [{"network", "note", "on"}], "protected": [{"network", "why"}]}`: the allowlist and, read-only, what else is protected.
+`{"list": [{"network", "note", "on", "addrs", "checked", "error"}], "protected": [{"network", "why"}]}`: the allowlist and, read-only, what else is protected. For a host name, `addrs` holds the networks it resolved to (`/32`, IPv6 `/64`), `checked` its last good lookup and `error` why the last one failed.
 
 ### `POST /api/v1/allow`
 
-`{"network": "198.51.100.0/24", "note": "office"}`. Lifts any ban it overlaps.
+`{"network": "198.51.100.0/24", "note": "office"}`, or a host name: `{"network": "home.example.com"}`, looked up now and every 5 minutes. Lifts any ban it overlaps.
 
 ### `DELETE /api/v1/allow?network=198.51.100.0/24`
 
@@ -158,7 +158,7 @@ exempt them from country blocking?". `exempt: false` keeps country blocking on t
 
 All rule settings. Each rule is `{"count": n, "minutes": m}`; count 0 turns it off:
 `scanPorts`, `scanEvents`, `ssh`, `probe`, `web`, `login`, `trap`, `nohost`, `exploit`,
-`agent`, `sshUser`, `multi`. Lists: `probePaths`, `webIgnore`, `trapPorts`, `catchAll`,
+`agent`, `sshUser`, `multi`, `nohostOwn` (unknown names under `ownDomains`). Lists: `ownDomains`, `probePaths`, `webIgnore`, `trapPorts`, `catchAll`,
 `exploits`, `agents`, `sshUsers`, `webCodes`, `protect`, `countries`. `countryMode`: `block` (drop the countries) or `allow` (drop every other country). Others: `dryRun`,
 `rangeIPs`, `rangeDays`, `escalate`, `firstDays`, `secondDays`, `scanRate`, `scanBurst`.
 
@@ -169,6 +169,12 @@ Send the fields to change; the others keep their value. Checked: `ssh`, `web`, `
 100–599; `scanRate` 1–1000 and `scanBurst` from the rate to 5000; `protect` addresses,
 networks or host names; `countries` ISO codes (`NL`); `countryMode` `block` or `allow`. Answers
 `{"settings": {...}, "banned": n, "warning": "..."}`.
+
+### Mail providers
+
+- `GET /api/v1/mailproviders`: `{"active": bool, "providers": [{"id", "name", "on", "networks", "updated", "error"}]}`. `active`: this server receives mail (25/tcp is a service), so the networks of the providers that are on are allowed.
+- `PUT /api/v1/mailproviders`: `{"id": "proton", "on": true}`. Ids: `google`, `microsoft`, `apple`, `proton`, `yahoo`, `zoho`.
+- `POST /api/v1/mailproviders/refresh`: looks up every provider that is on again.
 
 ### `POST /api/v1/power`
 

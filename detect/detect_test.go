@@ -124,8 +124,8 @@ func TestWeb(t *testing.T) {
 
 func TestLogin(t *testing.T) {
 	var b evb
-	b.burst(5, 60, event.Login, "203.0.113.9", same("Username or password incorrect."))
-	if d := one(t, eval(t, b.evs, nil, nil), "203.0.113.9/32", "login"); d.Reason != "5 failed Pangolin logins within 15 minutes" {
+	b.burst(10, 60, event.Login, "203.0.113.9", same("Username or password incorrect.")) // default since 0.5: 10
+	if d := one(t, eval(t, b.evs, nil, nil), "203.0.113.9/32", "login"); d.Reason != "10 failed Pangolin logins within 15 minutes" {
 		t.Fatalf("reason %q", d.Reason)
 	}
 	var below evb
@@ -194,11 +194,11 @@ func TestPrivateProtected(t *testing.T) {
 
 func TestRangeFromRuleBans(t *testing.T) {
 	var bans []BanInfo
-	for i := 1; i <= 3; i++ {
+	for i := 1; i <= 5; i++ { // default since 0.5: 5
 		bans = append(bans, BanInfo{Network: fmt.Sprintf("198.51.100.%d/32", i), Source: "rule", Created: now - int64(i)*86400, Active: i != 2})
 	}
 	d := one(t, eval(t, nil, bans, nil), "198.51.100.0/24", "range")
-	if d.Reason != "3 banned addresses in this /24 within 30 days" {
+	if d.Reason != "5 banned addresses in this /24 within 30 days" {
 		t.Fatalf("reason %q", d.Reason)
 	}
 	old := append([]BanInfo{}, bans...)
@@ -242,8 +242,8 @@ func TestGarbageAddressSkipped(t *testing.T) {
 func TestRangePardonOnlyOwnAddress(t *testing.T) {
 	unb := now - 3*86400
 	var bans []BanInfo
-	for i := 1; i <= 3; i++ {
-		bans = append(bans, BanInfo{Network: fmt.Sprintf("192.0.2.%d/32", i), Source: "rule", Created: now - int64(6-i)*86400, Active: true})
+	for i := 1; i <= 5; i++ { // default since 0.5: 5
+		bans = append(bans, BanInfo{Network: fmt.Sprintf("192.0.2.%d/32", i), Source: "rule", Created: now - int64(8-i)*86400, Active: true})
 	}
 	withOne := append(append([]BanInfo{}, bans...), BanInfo{Network: "192.0.2.50/32", Source: "manual", Created: now - 9*86400, Unbanned: &unb})
 	one(t, eval(t, nil, withOne, nil), "192.0.2.0/24", "range")
