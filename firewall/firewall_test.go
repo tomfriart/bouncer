@@ -83,13 +83,17 @@ func TestScriptSyntax(t *testing.T) {
 	if err != nil {
 		t.Skip("nft not installed")
 	}
-	cmd := exec.Command(nft, "-c", "-f", "-")
-	cmd.Stdin = strings.NewReader(Script(full))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		if strings.Contains(string(out), "Operation not permitted") {
-			t.Skip("no CAP_NET_ADMIN for nft -c: " + string(out))
+	allow := full
+	allow.CountryAllow = true
+	for _, sp := range []Spec{full, allow} {
+		cmd := exec.Command(nft, "-c", "-f", "-")
+		cmd.Stdin = strings.NewReader(Script(sp))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			if strings.Contains(string(out), "Operation not permitted") {
+				t.Skip("no CAP_NET_ADMIN for nft -c: " + string(out))
+			}
+			t.Fatalf("nft -c: %v\n%s\n%s", err, out, Script(sp))
 		}
-		t.Fatalf("nft -c: %v\n%s\n%s", err, out, Script(full))
 	}
 }
 

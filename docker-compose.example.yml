@@ -2,7 +2,7 @@
 # (in the same folder as Pangolin's docker-compose.yml, so ./config is Pangolin's).
 services:
   bouncer:
-    image: ghcr.io/tomfriart/bouncer:0.2
+    image: ghcr.io/tomfriart/bouncer:0.3
     container_name: bouncer
     restart: unless-stopped
     # host network: bouncer sees real client addresses and manages the host's firewall

@@ -78,12 +78,18 @@ Bans always apply to every port.
 
 ### Country blocking
 
-On the Blocklists tab you can choose countries. New connections from them are
-dropped, except to services where country blocking is off: forward your mail
-to a server at home and its ports stay reachable from everywhere, while the
-rest of the server is closed to those countries. Off until you choose a country.
+On the Blocklists tab you choose countries, in one of two modes:
+
+- **Block these countries:** new connections from them are dropped.
+- **Allow only these countries:** new connections from every other country are dropped.
+
+*Select all* and *Select none* help with long lists (*Select all* takes the
+countries the search shows). Either way, services where country blocking is off
+stay reachable from everywhere: forward your mail to a server at home and its
+ports stay open to all, while the rest of the server is closed. Off until you
+choose a country; with no country chosen nothing is blocked, in either mode.
 Your home connection, the allowlist and protected networks are never blocked;
-the page warns when your home address is in a chosen country.
+the page warns when your home address would be.
 
 ### Blocklists
 
@@ -125,7 +131,7 @@ covers ports Docker publishes (those bypass UFW). In order:
 1. the allow set (protected networks and the allowlist) is accepted;
 2. banned networks are dropped, every packet;
 3. blocklist networks are dropped, new connections only, except to services exempted from the blocklists;
-4. networks of blocked countries are dropped, new connections only, except to services exempted from country blocking;
+4. country blocking: new connections from blocked countries (or, in allow mode, from every country not allowed) are dropped, except to services exempted from country blocking;
 5. a new connection to a port that is not a service is logged to NFLOG group 7
    (at most 10 per minute per address), where bouncer reads it as a scan. UFW
    still drops it as before.
@@ -307,6 +313,57 @@ requests that change something must come from the page itself (or carry the API
 token), and unknown host names are refused. Anyone who can reach the page from
 inside `ALLOW_NET` can change bouncer, so keep `ALLOW_NET` to your tunnel.
 
+## Turn off or remove bouncer
+
+bouncer changes one thing on the server by itself: its firewall table,
+`inet bouncer`. The table stays when the container stops or is removed, so bans
+keep working through restarts and updates.
+
+**Turn off** (Settings, *Remove bouncer*): the table is deleted and stays gone,
+also after a restart, until you press *Turn on*. Logs are still read; nothing is
+banned, blocked or logged as a scan. The API does the same with
+`POST /api/v1/power`.
+
+**Remove completely:** in the folder with `bouncer.yml`, download the uninstall
+script, read it, and run it:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/tomfriart/bouncer/main/uninstall.sh
+less uninstall.sh
+sudo sh uninstall.sh --dry-run   # only shows what it would do
+sudo sh uninstall.sh             # asks before each step
+```
+
+It asks before each of these:
+
+1. stop and remove the container (`docker compose -f bouncer.yml down`);
+2. delete the firewall table (`nft delete table inet bouncer`);
+3. delete the UFW rules for the page's port (read from `LISTEN` in `bouncer.yml`);
+4. remove the `accessLog` block from `config/traefik/traefik_config.yml`;
+5. remove the `…:/var/log/traefik` volume line from Pangolin's `docker-compose.yml`;
+6. remove `log_failed_attempts: true` from `config/config.yml`;
+7. restart Traefik and Pangolin, when 4–6 changed something;
+8. delete `bouncer-data` and `bouncer.yml`;
+9. remove the image.
+
+Steps 4–6 edit the files as they are now and remove only those lines: settings
+you changed later stay. Each file is first copied to
+`<file>.bouncer-backup-<date>-<time>`; the script lists the backups at the end.
+To undo one, copy the backup over the file and restart Traefik and Pangolin.
+rsyslog is left alone: other software may use `/var/log/auth.log`.
+
+Without the script, the whole removal by hand:
+
+```sh
+docker compose -f bouncer.yml down
+sudo nft delete table inet bouncer
+sudo ufw status numbered          # then: sudo ufw delete <number> for port 47233
+rm -rf bouncer-data bouncer.yml
+docker image rm ghcr.io/tomfriart/bouncer
+```
+
+and undo the Traefik and Pangolin changes from the install steps above.
+
 ## API
 
 Everything the page does goes through `/api/v1`, described in
@@ -324,8 +381,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.2.0` | exactly that release |
-| `0.2` | patch releases of 0.2 (recommended while bouncer is 0.x) |
+| `0.3.0` | exactly that release |
+| `0.3` | patch releases of 0.3 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

@@ -38,7 +38,7 @@ yet. It is tried again within 30 seconds.
 
 ### `GET /api/v1/summary`
 
-The header of the page: `version`, `now`, `dryRun`, `banned`, `newBans24h`,
+The header of the page: `version`, `now`, `dryRun`, `off` (turned off: no firewall table), `banned`, `newBans24h`,
 `events24h` (count per kind), `pending`, `lastCheck`, `lastNewBans`, `sources` (each reader:
 `name`, `lastActivity`, `lastEvent`, `events`, `error`, `errorSince`), `home` (each protected
 host name: `name`, `addrs`, `lastOK`, `error`, `failingSince`), `firewall`
@@ -118,7 +118,8 @@ every port.
      "ports": ["25/tcp", "587/tcp"], "country": true, "lists": true, "gone": ["110/tcp"]}
   ],
   "new": ["25/tcp", "587/tcp"],
-  "error": ""
+  "error": "",
+  "read": {"listed": true, "natRules": 18, "forwarded": 12, "listening": 4}
 }
 ```
 
@@ -126,6 +127,7 @@ every port.
 `manual` (added by you). `gone`: found before, not now; they stay open for 24 hours.
 `overridden` (only when set): found ports where a service you added decides the switches, as `{"port": "25/tcp", "by": "<name>"}`. `new`: found ports you haven't answered for yet. `error`: why finding services failed
 (the last good result is kept).
+`read`: what the last search read: whether the NAT rules could be listed, how many rules, and how many forwarded and listening ports were found. Forwards written by iptables-nft (UFW, Docker) have no visible destination: their `id` is `fwd:firewall` or `fwd:docker`.
 
 ### `POST /api/v1/services`
 
@@ -157,7 +159,7 @@ exempt them from country blocking?". `exempt: false` keeps country blocking on t
 All rule settings. Each rule is `{"count": n, "minutes": m}`; count 0 turns it off:
 `scanPorts`, `scanEvents`, `ssh`, `probe`, `web`, `login`, `trap`, `nohost`, `exploit`,
 `agent`, `sshUser`, `multi`. Lists: `probePaths`, `webIgnore`, `trapPorts`, `catchAll`,
-`exploits`, `agents`, `sshUsers`, `webCodes`, `protect`, `countries`. Others: `dryRun`,
+`exploits`, `agents`, `sshUsers`, `webCodes`, `protect`, `countries`. `countryMode`: `block` (drop the countries) or `allow` (drop every other country). Others: `dryRun`,
 `rangeIPs`, `rangeDays`, `escalate`, `firstDays`, `secondDays`, `scanRate`, `scanBurst`.
 
 ### `PUT /api/v1/settings`
@@ -165,8 +167,13 @@ All rule settings. Each rule is `{"count": n, "minutes": m}`; count 0 turns it o
 Send the fields to change; the others keep their value. Checked: `ssh`, `web`, `login` and
 `multi` need a count of at least 2; `trapPorts` like `23/tcp` or `8000-8010/tcp`; `webCodes`
 100–599; `scanRate` 1–1000 and `scanBurst` from the rate to 5000; `protect` addresses,
-networks or host names; `countries` ISO codes (`NL`). Answers
+networks or host names; `countries` ISO codes (`NL`); `countryMode` `block` or `allow`. Answers
 `{"settings": {...}, "banned": n, "warning": "..."}`.
+
+### `POST /api/v1/power`
+
+`{"on": false}` turns bouncer off: its firewall table is deleted and stays deleted, also after a
+restart, until `{"on": true}`. Logs are still read. Answers `{"off": bool}`.
 
 ### `GET /api/v1/countries`
 
