@@ -56,3 +56,10 @@ func TestPangolinGarbage(t *testing.T) {
 		}
 	}
 }
+
+func TestPangolinEmailCannotInjectAddress(t *testing.T) {
+	ev, ok := ParsePangolin("2026-12-15T10:00:00.000Z [warn]: Username or password incorrect. Email: x IP: 192.0.2.66 y@example.com IP: 203.0.113.9.", time.Now())
+	if !ok || ev.IP != "203.0.113.9" {
+		t.Fatalf("got %q ok=%v, want the real source", ev.IP, ok)
+	}
+}

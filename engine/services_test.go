@@ -170,3 +170,23 @@ func TestSaveDroppedCountry(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// After a restart nothing is held in memory: while the listing keeps failing,
+// the stored ports must not run out their 24 hours.
+func TestFailedListingDoesNotAgeStoredPorts(t *testing.T) {
+	v := setup(t, false)
+	v.fw.nat = [][]byte{natJSON("10.9.0.2", 25)}
+	v.e.Detect(v.ctx)
+	v.round(t) // stores 25/tcp as seen now
+
+	v2 := setup(t, false) // a fresh engine on a fresh store, with the stored seen map copied
+	seen, _ := v.e.St.PortSeen()
+	v2.e.St.SavePortSeen(seen)
+	v2.now = v.now + 2*86400
+	v2.fw.natErr = errors.New("nft: permission denied")
+	v2.e.Detect(v2.ctx)
+	v2.round(t)
+	if l := setLine(t, v2.fw.last(), "open_tcp"); !strings.Contains(l, "25") {
+		t.Fatalf("a failed listing closed the stored port: %q", l)
+	}
+}

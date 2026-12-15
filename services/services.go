@@ -106,6 +106,14 @@ type Service struct {
 	Country bool   `json:"country"`        // country blocking applies
 	Lists   bool   `json:"lists"`          // blocklists apply
 	Gone    []Port `json:"gone,omitempty"` // found before, not now: kept for the grace period
+	// ports of this service where a service added by hand decides the switches
+	Overridden []Overridden `json:"overridden,omitempty"`
+}
+
+// Overridden names the service added by hand that decides a found port.
+type Overridden struct {
+	Port Port   `json:"port"`
+	By   string `json:"by"`
 }
 
 // Pref is what the owner chose for a found port; kept by port, so it survives
@@ -239,6 +247,12 @@ func Build(now int64, fwd []Forward, listening []Port, manual []Service, seen ma
 			sv.Ports = append(sv.Ports, f.port)
 		}
 		exempt(f.port, pf.Country, pf.Lists)
+		for _, m := range manual {
+			if slices.ContainsFunc(m.Ports, f.port.overlaps) {
+				sv.Overridden = append(sv.Overridden, Overridden{Port: f.port, By: m.Name})
+				break
+			}
+		}
 		if !f.gone && f.s.Source == "forward" && !pf.Answered && !slices.ContainsFunc(manualPorts(manual), f.port.overlaps) {
 			r.New = append(r.New, f.port)
 		}

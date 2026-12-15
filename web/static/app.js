@@ -540,9 +540,10 @@ async function loadServices() {
         ? `<input data-act="ports" value="${esc(s.ports.join(", "))}" aria-label="Ports of ${esc(s.name)}">`
         : esc(s.ports.join(", "));
       const gone = s.gone?.length ? `<div class="muted small">not found now, kept open for a day: ${esc(s.gone.join(", "))}</div>` : "";
+      const over = (s.overridden || []).map((o) => `<div class="muted small">${esc(o.port)}: the switches of ${esc(o.by)} apply</div>`).join("");
       return `<tr data-id="${esc(s.id)}">
         <td><input data-act="name" value="${esc(s.name)}" aria-label="Name of ${esc(s.name)}"></td>
-        <td>${ports}${gone}</td>
+        <td>${ports}${gone}${over}</td>
         <td class="muted">${esc(FOUND[s.source] || s.source)}</td>
         <td><input type="checkbox" data-act="country" ${s.country ? "checked" : ""} aria-label="Country blocking for ${esc(s.name)}"></td>
         <td><input type="checkbox" data-act="lists" ${s.lists ? "checked" : ""} aria-label="Blocklists for ${esc(s.name)}"></td>
@@ -626,7 +627,7 @@ $("#keepPorts").addEventListener("click", () => answerPorts(false));
 async function loadEnvProtect() {
   try {
     const a = await api("GET", "/api/v1/allow");
-    const env = a.protected.filter((x) => x.why.startsWith("protected by the PROTECT setting")).map((x) => x.network);
+    const env = a.protected.filter((x) => x.why === "the PROTECT setting").map((x) => x.network);
     $("#envProtect").textContent = env.length ? `From the container's PROTECT setting: ${env.join(", ")}.` : "";
   } catch (e) { toast(e.message, true); }
 }

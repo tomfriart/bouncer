@@ -219,3 +219,13 @@ func TestNoCountryNoRule(t *testing.T) {
 		t.Fatalf("country rule without countries:\n%s", s)
 	}
 }
+
+// The server's own addresses (its public IP included) are never dropped: a
+// ban on them would cut the host off from itself.
+func TestOwnAddressesAccepted(t *testing.T) {
+	s := Script(full)
+	i := strings.Index(s, "fib saddr type local accept")
+	if i < 0 || i > strings.Index(s, `comment "ban"`) {
+		t.Fatalf("own addresses not accepted before the bans:\n%s", s)
+	}
+}

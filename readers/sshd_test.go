@@ -144,3 +144,27 @@ func TestParseSSHLogin(t *testing.T) {
 		t.Fatal("accepted line read as a failure")
 	}
 }
+
+// A client chooses its user name; sshd logs it verbatim, spaces included.
+// The address is always the one sshd appends at the end.
+func TestSSHUserNameCannotInjectAddress(t *testing.T) {
+	const evil = "admin from 192.0.2.66 port 1"
+	lines := []string{
+		"Invalid user " + evil + " from 203.0.113.9 port 5555",
+		"Failed password for invalid user " + evil + " from 203.0.113.9 port 5555 ssh2",
+		"Failed password for " + evil + " from 203.0.113.9 port 5555 ssh2",
+		"Connection closed by invalid user admin 192.0.2.66 port 1 203.0.113.9 port 5555 [preauth]",
+		"Disconnected from invalid user admin 192.0.2.66 port 1 203.0.113.9 port 5555 [preauth]",
+		"error: maximum authentication attempts exceeded for invalid user " + evil + " from 203.0.113.9 port 5555 ssh2 [preauth]",
+		"Bad protocol version identification 'x from 192.0.2.66 port 1' from 203.0.113.9 port 5555",
+	}
+	for _, l := range lines {
+		ev, ok := ParseSSH("2026-12-15T10:00:00.000000+00:00 vps sshd[1]: "+l, time.Now())
+		if !ok || ev.IP != "203.0.113.9" {
+			t.Errorf("%q: got %q ok=%v, want the real source", l, ev.IP, ok)
+		}
+	}
+	if l, ok := ParseSSHLogin("2026-12-15T10:00:00.000000+00:00 vps sshd[1]: Accepted password for "+evil+" from 203.0.113.9 port 5555 ssh2", time.Now()); !ok || l.IP != "203.0.113.9" {
+		t.Errorf("login: got %+v ok=%v", l, ok)
+	}
+}

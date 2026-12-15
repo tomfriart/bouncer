@@ -11,6 +11,10 @@ import (
 
 const addrRe = `([0-9A-Fa-f:.]+)`
 
+// tailRe ends a rule at the address sshd appends itself: the user name before it
+// is the client's and may hold anything, "from 192.0.2.1 port 1" included.
+const tailRe = ` port \d+(?: ssh2)?(?: \[preauth\])?\s*$`
+
 var (
 	reSSHProg = regexp.MustCompile(`\ssshd(?:-session)?\[\d+\]: `)
 	sshRules  = []struct {
@@ -20,16 +24,17 @@ var (
 		addr   int
 		detail string
 	}{
-		{regexp.MustCompile(`^Failed (?:password|publickey|keyboard-interactive/pam) for (invalid user )?(\S*) from ` + addrRe + ` port`), 1, 2, 3, ""},
-		{regexp.MustCompile(`^Invalid user (\S*) ?from ` + addrRe + ` port`), -1, 1, 2, ""},
-		{regexp.MustCompile(`^Connection closed by (authenticating|invalid) user (\S*) ` + addrRe + ` port \d+ \[preauth\]`), 1, 2, 3, ""},
-		{regexp.MustCompile(`^Disconnected from (authenticating|invalid) user (\S*) ` + addrRe + ` port`), 1, 2, 3, ""},
-		{regexp.MustCompile(`^error: maximum authentication attempts exceeded for (invalid user )?(\S*) from ` + addrRe + ` port`), 1, 2, 3, ""},
+		{regexp.MustCompile(`^Failed (?:password|publickey|keyboard-interactive/pam) for (invalid user )?(.*) from ` + addrRe + tailRe), 1, 2, 3, ""},
+		{regexp.MustCompile(`^Invalid user (.*?) ?from ` + addrRe + tailRe), -1, 1, 2, ""},
+		{regexp.MustCompile(`^Connection closed by (authenticating|invalid) user (.*) ` + addrRe + tailRe), 1, 2, 3, ""},
+		{regexp.MustCompile(`^Disconnected from (authenticating|invalid) user (.*) ` + addrRe + tailRe), 1, 2, 3, ""},
+		{regexp.MustCompile(`^error: maximum authentication attempts exceeded for (invalid user )?(.*) from ` + addrRe + tailRe), 1, 2, 3, ""},
 		{regexp.MustCompile(`^Unable to negotiate with ` + addrRe + ` port`), 0, 0, 1, "negotiate"},
 		{regexp.MustCompile(`^banner exchange: Connection from ` + addrRe + ` port \d+: invalid format`), 0, 0, 1, "banner"},
-		{regexp.MustCompile(`^Bad protocol version identification .* from ` + addrRe + ` port`), 0, 0, 1, "bad protocol"},
+		{regexp.MustCompile(`^Bad protocol version identification .* from ` + addrRe + tailRe), 0, 0, 1, "bad protocol"},
 	}
-	reAccepted = regexp.MustCompile(`^Accepted (?:password|publickey|keyboard-interactive/pam) for (\S+) from ` + addrRe + ` port`)
+	// a public key login ends with the key type and fingerprint, written by sshd
+	reAccepted = regexp.MustCompile(`^Accepted (?:password|publickey|keyboard-interactive/pam) for (.+) from ` + addrRe + ` port \d+(?: ssh2)?(?:: [A-Z0-9-]+(?:-CERT)? SHA256:[A-Za-z0-9+/=]+(?: ID .*)?)?\s*$`)
 )
 
 // maxDetail caps a user name or path kept as an event's detail.

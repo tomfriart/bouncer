@@ -23,7 +23,9 @@ type detected struct {
 	fwd       []services.Forward
 	listening []services.Port
 	err       string
-	last      services.Result
+	// whether the latest listing of each kind worked; until it does, the stored
+	// ports of that kind keep their time (a failed listing never closes a port)
+	fwdOK, listenOK bool
 }
 
 // Detect lists the NAT tables and the listening sockets. A part that fails
@@ -50,6 +52,7 @@ func (e *Engine) Detect(ctx context.Context) {
 	}
 	e.smu.Lock()
 	defer e.smu.Unlock()
+	e.det.fwdOK, e.det.listenOK = fwdOK, listenOK || e.Listening == nil
 	if fwdOK {
 		e.det.fwd = fwd
 	}
@@ -96,8 +99,14 @@ func (e *Engine) buildServices(now int64, save bool) (services.Result, error) {
 		return services.Result{}, err
 	}
 	e.smu.Lock()
+	hold := map[string]bool{"forward": !e.det.fwdOK, "listening": !e.det.listenOK}
+	for k, s := range seen {
+		if hold[s.Source] {
+			s.At = now
+			seen[k] = s
+		}
+	}
 	r := services.Build(now, e.det.fwd, e.det.listening, manual, seen, prefs)
-	e.det.last = r
 	e.smu.Unlock()
 	if save {
 		if err := e.St.SavePortSeen(r.Seen); err != nil {

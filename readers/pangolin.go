@@ -20,8 +20,13 @@ var (
 // "Username or password incorrect. Email: … IP: 203.0.113.7."
 func ParsePangolin(line string, now time.Time) (event.Event, bool) {
 	line = strings.ToValidUTF8(line, "�")
-	loc := rePangolinIP.FindStringSubmatchIndex(line)
-	if loc == nil || !rePangolinFail.MatchString(line[:loc[0]]) {
+	// the last "IP: ": the email before it is whatever the visitor typed
+	all := rePangolinIP.FindAllStringSubmatchIndex(line, -1)
+	if all == nil {
+		return event.Event{}, false
+	}
+	loc := all[len(all)-1]
+	if !rePangolinFail.MatchString(line[:loc[0]]) {
 		return event.Event{}, false
 	}
 	a, err := netip.ParseAddr(strings.TrimRight(line[loc[2]:loc[3]], "."))

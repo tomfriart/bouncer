@@ -208,3 +208,20 @@ func TestNewOnlyForwarded(t *testing.T) {
 		t.Fatalf("a listening port is announced as a new forward: %s", strs(r.New))
 	}
 }
+
+// A service added by hand wins per port; the found service has to say so, or
+// its switches look like they work.
+func TestOverriddenByManual(t *testing.T) {
+	fwd := []Forward{{Dest: "10.9.0.2", Ports: []Port{{"tcp", 25, 25}, {"tcp", 587, 587}}}}
+	manual := []Service{{ID: "manual:1", Name: "From OPEN_PORTS", Ports: []Port{{"tcp", 25, 25}}, Country: true, Lists: true}}
+	r := Build(now, fwd, nil, manual, nil, nil)
+	var got []Overridden
+	for _, s := range r.Services {
+		if s.Source == "forward" {
+			got = s.Overridden
+		}
+	}
+	if len(got) != 1 || got[0].Port.String() != "25/tcp" || got[0].By != "From OPEN_PORTS" {
+		t.Fatalf("got %+v", got)
+	}
+}

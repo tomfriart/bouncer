@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"bouncer/detect"
 	"bouncer/engine"
 	"bouncer/event"
 	"bouncer/services"
@@ -352,5 +353,25 @@ func TestPageHasServicesAndCountries(t *testing.T) {
 	js := v.do("GET", "/app.js", "", lan, nil).Body.String()
 	if strings.Contains(js, `"/api/`+`summary`) {
 		t.Error("app.js calls the old API")
+	}
+}
+
+// The page shows where each protected network comes from: the container's
+// PROTECT setting can't be changed on the page, the page's own entries can.
+func TestAllowNamesProtectSource(t *testing.T) {
+	v := setup(t)
+	detect.SetProtected([]string{"198.51.100.0/24"})
+	detect.SetExtraProtected([]string{"203.0.113.0/24"})
+	t.Cleanup(func() { detect.SetProtected(nil); detect.SetExtraProtected(nil) })
+	var r struct {
+		Protected []struct{ Network, Why string }
+	}
+	v.get(t, "/api/v1/allow", &r)
+	why := map[string]string{}
+	for _, p := range r.Protected {
+		why[p.Network] = p.Why
+	}
+	if why["198.51.100.0/24"] != "the PROTECT setting" || why["203.0.113.0/24"] != "protected on the page" {
+		t.Fatalf("got %v", why)
 	}
 }

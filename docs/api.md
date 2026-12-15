@@ -124,7 +124,7 @@ every port.
 
 `source` is `forward` (found in the NAT rules), `listening` (a socket on the host) or
 `manual` (added by you). `gone`: found before, not now; they stay open for 24 hours.
-`new`: found ports you haven't answered for yet. `error`: why finding services failed
+`overridden` (only when set): found ports where a service you added decides the switches, as `{"port": "25/tcp", "by": "<name>"}`. `new`: found ports you haven't answered for yet. `error`: why finding services failed
 (the last good result is kept).
 
 ### `POST /api/v1/services`

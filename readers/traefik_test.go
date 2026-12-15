@@ -184,3 +184,15 @@ func TestParseTraefikHostile(t *testing.T) {
 	}
 	parse02(t, "{\"ClientHost\":\"203.0.113.5\",\"RequestPath\":\"/\xff\xfe\",\"DownstreamStatus\":404}", rules02)
 }
+
+func TestExploitKeepsSpaces(t *testing.T) {
+	r := WebRules{Exploits: []string{";cat "}, Codes: []int{404}}
+	line := `{"ClientHost":"203.0.113.5","RequestPath":"/shop;category=1","DownstreamStatus":200,"RouterName":"app@docker","time":"2026-12-15T10:00:00Z"}`
+	if ev, ok := ParseTraefik(line, r); ok {
+		t.Fatalf("a normal path matched %q as %s", ev.Detail, ev.Kind)
+	}
+	line = `{"ClientHost":"203.0.113.5","RequestPath":"/x?a=1;cat%20/etc/passwd","DownstreamStatus":200,"RouterName":"app@docker","time":"2026-12-15T10:00:00Z"}`
+	if ev, ok := ParseTraefik(line, r); !ok || ev.Kind != "exploit" {
+		t.Fatalf("exploit missed: %+v %v", ev, ok)
+	}
+}

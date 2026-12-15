@@ -28,6 +28,7 @@ services:
       TZ: Europe/Brussels
     volumes:
       - ./bouncer-data:/data
-      - /var/log/auth.log:/host/log/auth.log:ro
+      # the folder, not the file: logrotate replaces auth.log with a new file
+      - /var/log:/host/log:ro
       - ./config/traefik/logs:/host/traefik:ro
       - ./config/logs:/host/pangolin:ro

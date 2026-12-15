@@ -63,7 +63,7 @@ func IsProbe(path string, patterns []string) bool {
 // firstIn returns the first entry of list that s (lower-cased) contains.
 func firstIn(s string, list []string) (string, bool) {
 	for _, x := range list {
-		if x = strings.TrimSpace(x); x != "" && strings.Contains(s, strings.ToLower(x)) {
+		if strings.TrimSpace(x) != "" && strings.Contains(s, strings.ToLower(x)) { // spaces count: ";cat " is not ";category"
 			return x, true
 		}
 	}

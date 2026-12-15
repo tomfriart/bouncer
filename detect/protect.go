@@ -57,6 +57,20 @@ func SetProtected(entries []string) error {
 	return nil
 }
 
+// EnvProtect returns the PROTECT setting's addresses and networks.
+func EnvProtect() []netip.Prefix {
+	protMu.RLock()
+	defer protMu.RUnlock()
+	return append([]netip.Prefix(nil), extra...)
+}
+
+// PageProtect returns the addresses and networks protected on the page.
+func PageProtect() []netip.Prefix {
+	protMu.RLock()
+	defer protMu.RUnlock()
+	return append([]netip.Prefix(nil), page...)
+}
+
 // Protect returns the protected addresses and networks: PROTECT, then the page's.
 func Protect() []netip.Prefix {
 	protMu.RLock()

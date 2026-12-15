@@ -569,8 +569,11 @@ func (s *Server) listAllow(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	for _, p := range detect.Protect() {
+	for _, p := range detect.EnvProtect() {
 		prot = append(prot, protectedRow{p.String(), "the PROTECT setting"})
+	}
+	for _, p := range detect.PageProtect() {
+		prot = append(prot, protectedRow{p.String(), "protected on the page"})
 	}
 	for _, p := range detect.NeverRanges() {
 		prot = append(prot, protectedRow{p.String(), "private or reserved range"})

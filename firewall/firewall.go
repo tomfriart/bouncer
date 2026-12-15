@@ -154,6 +154,7 @@ func Script(s Spec) string {
 	}
 	// mangle priority: before Docker's DNAT, so published ports are covered too
 	b.WriteString("\tchain pre {\n\t\ttype filter hook prerouting priority mangle; policy accept;\n")
+	b.WriteString("\t\tfib saddr type local accept comment \"self\"\n") // the server's own addresses
 	b.WriteString("\t\tip saddr @allow4 counter accept comment \"allow\"\n")
 	b.WriteString("\t\tip6 saddr @allow6 counter accept comment \"allow\"\n")
 	b.WriteString("\t\tip saddr @ban4 counter drop comment \"ban\"\n")
