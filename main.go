@@ -252,7 +252,7 @@ func run(log *slog.Logger) error {
 	}
 	srv := &http.Server{
 		Addr:              listen,
-		Handler:           web.NewServer(web.Info{Version: version}, web.Extras{Blocklists: bl, NFLogDropped: dropped, Client: client}, st, eng, g, allowNets, list(os.Getenv("ALLOWED_HOSTS"))),
+		Handler:           web.NewServer(web.Info{Version: version}, web.Extras{Blocklists: bl, NFLogDropped: dropped, Client: client}, st, eng, g, allowNets, list(os.Getenv("ALLOWED_HOSTS")), ""),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,

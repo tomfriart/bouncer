@@ -161,3 +161,12 @@ func TestTrapUsesOpenPorts(t *testing.T) {
 		t.Fatalf("banned for a forwarded port: %+v", bans)
 	}
 }
+
+func TestSaveDroppedCountry(t *testing.T) {
+	v := setup(t, false)
+	v.e.SaveDropped(map[string]uint64{"country": 5})
+	v.e.SaveDropped(map[string]uint64{"country": 2})
+	if got, _ := v.st.Get("dropped:country"); got != "7" {
+		t.Fatalf("got %q", got)
+	}
+}

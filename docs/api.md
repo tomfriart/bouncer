@@ -1,0 +1,187 @@
+# bouncer API, version 1
+
+The page uses this API, and so can your own scripts. Every path starts with `/api/v1/`.
+Requests and answers are JSON. Times are Unix seconds.
+
+## Who may call it
+
+- The caller must be inside `ALLOW_NET`, judged by the connection's address. Otherwise: `403`.
+- The `Host` header must be an IP address or a name in `ALLOWED_HOSTS`. Otherwise: `403`.
+- The page changes things only from its own origin. A script sends a token instead:
+
+  ```
+  Authorization: Bearer <token>
+  ```
+
+  Set the token with `API_TOKEN`, or `API_TOKEN_FILE` (a file holding it). A wrong token,
+  or the header while no token is set, gets `401 {"error":"wrong or missing API token"}`.
+  There is no fall-back to the page check. The token never replaces `ALLOW_NET`.
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" http://10.0.0.1:47233/api/v1/info
+```
+
+## Errors
+
+Failures answer `{"error": "<what went wrong>"}` with `400` (a bad value), `401` (token),
+`403` (not allowed), `404` (no such thing), `409` (already there) or `500`.
+Some changes answer `200` with a `"warning"`: saved, but the firewall table was not written
+yet. It is tried again within 30 seconds.
+
+## General
+
+### `GET /api/v1/info`
+
+```json
+{"version": "0.2.0", "api": 1}
+```
+
+### `GET /api/v1/summary`
+
+The header of the page: `version`, `now`, `dryRun`, `banned`, `newBans24h`,
+`events24h` (count per kind), `pending`, `lastCheck`, `lastNewBans`, `sources` (each reader:
+`name`, `lastActivity`, `lastEvent`, `events`, `error`, `errorSince`), `home` (each protected
+host name: `name`, `addrs`, `lastOK`, `error`, `failingSince`), `firewall`
+(`error`, `errorAt`, `applied`, `listEntries`), `dropped` (`ban`, `scan`, `country` packet
+counts), `nflogDropped`, `traefikNoAgent` (Traefik logs lines but never a User-Agent).
+
+### `GET /api/v1/stats?days=90`
+
+`perDay` (`day`, `byKind`, `bans`), `topIPs`, `kinds`, `ports` (last 7 days), `paths`, `users`,
+`topNets`, `topCountries`, `uniqueIPs` and `suggest`: closed ports that 20 or more addresses
+tried in the last day, `[{"port": "8443/tcp", "addresses": 37}]`.
+
+### `GET /api/v1/activity?limit=200&kind=ssh&after=<id>`
+
+`{"events": [...], "decisions": [...]}`. Events have `id`, `time`, `kind`, `ip`, `detail`,
+`source`, `raw`, `country`. Without `after`: newest first. With `after`: events with a larger
+id, oldest first; use the last id you got as the next `after`. `kind` is one of `scan`, `ssh`,
+`probe`, `exploit`, `agent`, `nohost`, `web`, `login`. `limit` is at most 2000.
+
+### `GET /api/v1/pending`
+
+In dry run: `{"wouldBan": [...], "protected": [...]}`, decisions the rules made but didn't apply.
+
+## Bans
+
+### `GET /api/v1/bans`
+
+Active bans, each with `network`, `source` (`rule` or `manual`), `rule`, `reason`, `note`,
+`created`, `expires` (null: for good), `country`, `firstSeen`, `lastSeen`, `events`, `kinds`,
+`coveredBy` and `protected` (why it can't be applied).
+
+### `GET /api/v1/bans/detail?network=203.0.113.5/32`
+
+One ban with its `evidence`, `events` and `decisions`.
+
+### `POST /api/v1/bans`
+
+```json
+{"network": "203.0.113.5", "expires": null, "note": "seen in the mail log", "widen": false}
+```
+
+`widen` bans the /24 (IPv4) or /48 (IPv6) around the address. Answers `201`.
+A protected address gets `400` with the reason.
+
+### `PUT /api/v1/bans`
+
+Same body: changes the end date or the note of an active ban.
+
+### `DELETE /api/v1/bans?network=203.0.113.5/32`
+
+Lifts a ban. `404` when it isn't banned.
+
+## Allowlist
+
+### `GET /api/v1/allow`
+
+`{"list": [{"network", "note", "on"}], "protected": [{"network", "why"}]}`: the allowlist and, read-only, what else is protected.
+
+### `POST /api/v1/allow`
+
+`{"network": "198.51.100.0/24", "note": "office"}`. Lifts any ban it overlaps.
+
+### `DELETE /api/v1/allow?network=198.51.100.0/24`
+
+## Services
+
+A service is a set of ports. Connections to them are never scans. Each says whether country
+blocking (`country`) and blocklists (`lists`) apply to new connections to it. Bans apply to
+every port.
+
+### `GET /api/v1/services`
+
+```json
+{
+  "services": [
+    {"id": "fwd:10.9.0.2", "name": "Forwarded to 10.9.0.2", "source": "forward",
+     "ports": ["25/tcp", "587/tcp"], "country": true, "lists": true, "gone": ["110/tcp"]}
+  ],
+  "new": ["25/tcp", "587/tcp"],
+  "error": ""
+}
+```
+
+`source` is `forward` (found in the NAT rules), `listening` (a socket on the host) or
+`manual` (added by you). `gone`: found before, not now; they stay open for 24 hours.
+`new`: found ports you haven't answered for yet. `error`: why finding services failed
+(the last good result is kept).
+
+### `POST /api/v1/services`
+
+```json
+{"name": "Mail", "ports": "25/tcp, 465/tcp, 587/tcp, 8000-8010/tcp", "country": false, "lists": true}
+```
+
+Adds a service. Answers `201 {"service": {...}}`.
+
+### `PUT /api/v1/services`
+
+`{"id": "...", "name": "...", "country": false, "lists": true}`, and for an added service
+also `"ports"`. For a found service the name and switches are kept per port, so they stay
+when a forward gets a new destination.
+
+### `DELETE /api/v1/services?id=manual:3`
+
+Only added services. A found one answers `400`.
+
+### `POST /api/v1/services/answer`
+
+`{"ports": ["25/tcp", "587/tcp"], "exempt": true}`: the answer to "new forwarded ports:
+exempt them from country blocking?". `exempt: false` keeps country blocking on them.
+
+## Settings
+
+### `GET /api/v1/settings`
+
+All rule settings. Each rule is `{"count": n, "minutes": m}`; count 0 turns it off:
+`scanPorts`, `scanEvents`, `ssh`, `probe`, `web`, `login`, `trap`, `nohost`, `exploit`,
+`agent`, `sshUser`, `multi`. Lists: `probePaths`, `webIgnore`, `trapPorts`, `catchAll`,
+`exploits`, `agents`, `sshUsers`, `webCodes`, `protect`, `countries`. Others: `dryRun`,
+`rangeIPs`, `rangeDays`, `escalate`, `firstDays`, `secondDays`, `scanRate`, `scanBurst`.
+
+### `PUT /api/v1/settings`
+
+Send the fields to change; the others keep their value. Checked: `ssh`, `web`, `login` and
+`multi` need a count of at least 2; `trapPorts` like `23/tcp` or `8000-8010/tcp`; `webCodes`
+100–599; `scanRate` 1–1000 and `scanBurst` from the rate to 5000; `protect` addresses,
+networks or host names; `countries` ISO codes (`NL`). Answers
+`{"settings": {...}, "banned": n, "warning": "..."}`.
+
+### `GET /api/v1/countries`
+
+`[{"code": "NL", "name": "Netherlands"}, ...]`, empty until the country database is downloaded.
+
+## Blocklists
+
+- `GET /api/v1/blocklists`: `{"lists": [{"id", "name", "url", "on", "builtin", "entries", "updated", "tried", "error", "dropped"}], "firewall": {"entries", "error", "applied"}}`
+- `POST /api/v1/blocklists`: `{"name": "...", "url": "https://..."}` → `201 {"id": n}`; `409` when already added.
+- `PUT /api/v1/blocklists`: `{"id": n, "on": true}`
+- `DELETE /api/v1/blocklists?id=n`: only lists you added.
+- `POST /api/v1/blocklists/refresh`: fetches every list that is on.
+
+## Alerts
+
+- `GET /api/v1/notify`: `{"ntfy": bool, "ntfyHost": "...", "ntfyToken": bool, "discord": bool}`. Secrets are never sent back.
+- `PUT /api/v1/notify`: `{"ntfyURL": "...", "ntfyToken": "...", "discordURL": "..."}`; a field left out keeps its value, `""` clears it.
+- `POST /api/v1/notify/test`: sends "bouncer test alert" to every channel.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -14,6 +15,8 @@ import (
 
 	"bouncer/detect"
 	"bouncer/event"
+	"bouncer/geo"
+	"bouncer/services"
 	"bouncer/store"
 )
 
@@ -75,13 +78,14 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 	if s.x.NFLogDropped != nil {
 		out["nflogDropped"] = s.x.NFLogDropped()
 	}
+	out["traefikNoAgent"] = s.x.TraefikNoAgent != nil && s.x.TraefikNoAgent()
 	writeJSON(w, 200, out)
 }
 
 // dropped is the packets the ban rules dropped and the scans logged: the totals
 // saved before each rewrite plus the live table's counters.
 func (s *Server) dropped() map[string]uint64 {
-	out := map[string]uint64{"ban": 0, "scan": 0}
+	out := map[string]uint64{"ban": 0, "scan": 0, "country": 0}
 	for k := range out {
 		if v, _ := s.st.Get("dropped:" + k); v != "" {
 			var n uint64
@@ -92,6 +96,7 @@ func (s *Server) dropped() map[string]uint64 {
 	if c, err := s.eng.Table.Counters(); err == nil {
 		out["ban"] += c["ban"]
 		out["scan"] += c["scan"]
+		out["country"] += c["country"]
 	}
 	return out
 }
@@ -188,7 +193,44 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
 		"days": days, "perDay": perDay, "topIPs": topIPs, "kinds": kinds, "ports": ports, "paths": paths, "users": users,
 		"topNets": topMap(nets, 15, s), "topCountries": topMap(countries, 15, nil), "uniqueIPs": len(perIP),
+		"suggest": s.suggest(),
 	})
+}
+
+type suggestion struct {
+	Port      string `json:"port"`
+	Addresses int    `json:"addresses"`
+}
+
+// suggest lists closed ports that many addresses tried in the last day: maybe a
+// service that isn't found by itself.
+func (s *Server) suggest() []suggestion {
+	out := []suggestion{}
+	res, _ := s.eng.Services() // before the query: the store has one connection
+	rows, err := s.st.DB().Query(`SELECT detail, count(DISTINCT ip) n FROM events WHERE kind='scan' AND time>=?
+		GROUP BY detail HAVING n >= 20 ORDER BY n DESC, detail LIMIT 40`, now()-86400)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var d string
+		var n int
+		rows.Scan(&d, &n)
+		proto, num, ok := strings.Cut(d, "/")
+		port, err := strconv.ParseUint(num, 10, 16)
+		if !ok || err != nil {
+			continue
+		}
+		open := false
+		for _, p := range res.Open {
+			open = open || p.Contains(proto, uint16(port))
+		}
+		if !open && len(out) < 10 {
+			out = append(out, suggestion{fmt.Sprintf("%d/%s", port, proto), n})
+		}
+	}
+	return out
 }
 
 func topMap(m map[string]int, n int, s *Server) []kv {
@@ -626,15 +668,46 @@ func cleanList(name string, in []string) ([]string, error) {
 	return out, nil
 }
 
-func checkSettings(st *store.Settings) error {
+// cleanEntries checks a list whose entries may hold spaces (user agents, exploit
+// strings). With trim, entries lose their outer spaces; without, an exploit
+// string like ";cat " keeps them.
+func cleanEntries(name string, in []string, trim bool) ([]string, error) {
+	out := []string{}
+	for _, p := range in {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		if trim {
+			p = strings.TrimSpace(p)
+		}
+		if len(p) > 200 || strings.ContainsAny(p, "\r\n") {
+			return nil, fmt.Errorf("%s: %q is too long (at most 200 characters, one per line)", name, p)
+		}
+		out = append(out, p)
+	}
+	if len(out) > 500 {
+		return nil, fmt.Errorf("%s: at most 500 entries", name)
+	}
+	return out, nil
+}
+
+var countryRe = regexp.MustCompile(`^[A-Z]{2}$`)
+
+func checkSettings(st *store.Settings, known []geo.Country) error {
 	for _, t := range []struct {
 		name string
 		th   detect.Threshold
-	}{{"scan ports", st.ScanPorts}, {"scan events", st.ScanEvents}, {"ssh", st.SSH}, {"probes", st.Probe}, {"web errors", st.Web}, {"logins", st.Login}} {
+		min  int
+	}{{"scan ports", st.ScanPorts, 1}, {"scan events", st.ScanEvents, 1}, {"ssh", st.SSH, 2}, {"probes", st.Probe, 1},
+		{"web errors", st.Web, 2}, {"logins", st.Login, 2}, {"trap ports", st.Trap, 1}, {"no matching site", st.NoHost, 1},
+		{"exploit strings", st.Exploit, 1}, {"scanner tools", st.Agent, 1}, {"unused user names", st.SSHUser, 1},
+		{"several kinds", st.Multi, 2}} {
 		switch {
 		case t.th.Count < 0 || t.th.Count > 100000:
 			return fmt.Errorf("%s: the count must be between 0 and 100000 (0 turns the rule off)", t.name)
-		case t.th.Count == 1:
+		case t.th.Count > 0 && t.th.Count < t.min && t.name == "several kinds":
+			return fmt.Errorf("%s: one kind is not several; use at least 2", t.name)
+		case t.th.Count > 0 && t.th.Count < t.min:
 			return fmt.Errorf("%s: a count of 1 would ban after a single mistake; use at least 2", t.name)
 		case t.th.Count > 0 && (t.th.Minutes < 1 || t.th.Minutes > 7*1440):
 			return fmt.Errorf("%s: the window must be between 1 minute and 7 days", t.name)
@@ -653,22 +726,92 @@ func checkSettings(st *store.Settings) error {
 	if st.ProbePaths, err = cleanList("probe paths", st.ProbePaths); err != nil {
 		return err
 	}
-	st.WebIgnore, err = cleanList("ignored paths", st.WebIgnore)
-	return err
+	if st.WebIgnore, err = cleanList("ignored paths", st.WebIgnore); err != nil {
+		return err
+	}
+	if st.CatchAll, err = cleanList("catch-all routers", st.CatchAll); err != nil {
+		return err
+	}
+	if st.SSHUsers, err = cleanList("unused user names", st.SSHUsers); err != nil {
+		return err
+	}
+	if st.Agents, err = cleanEntries("scanner tools", st.Agents, true); err != nil {
+		return err
+	}
+	if st.Exploits, err = cleanEntries("exploit strings", st.Exploits, false); err != nil {
+		return err
+	}
+	ports, err := services.ParsePorts(strings.Join(st.TrapPorts, ","))
+	if err != nil {
+		return fmt.Errorf("trap ports: %w", err)
+	}
+	st.TrapPorts = portStrings(ports)
+	if len(st.WebCodes) == 0 || len(st.WebCodes) > 50 {
+		return fmt.Errorf("web errors: give between 1 and 50 status codes")
+	}
+	for _, c := range st.WebCodes {
+		if c < 100 || c > 599 {
+			return fmt.Errorf("web errors: %d is not an HTTP status code", c)
+		}
+	}
+	if st.ScanRate < 1 || st.ScanRate > 1000 {
+		return fmt.Errorf("scan logging: the rate must be between 1 and 1000 a minute")
+	}
+	if st.ScanBurst < st.ScanRate || st.ScanBurst > 5000 {
+		return fmt.Errorf("scan logging: the burst must be at least the rate and at most 5000")
+	}
+	if st.Protect, err = cleanList("protected", st.Protect); err != nil {
+		return err
+	}
+	if len(st.Protect) > 100 {
+		return fmt.Errorf("protected: at most 100 entries")
+	}
+	if _, _, err := detect.SplitProtect(st.Protect); err != nil {
+		return err
+	}
+	codes := []string{}
+	for _, c := range st.Countries {
+		c = strings.ToUpper(strings.TrimSpace(c))
+		if c == "" || slices.Contains(codes, c) {
+			continue
+		}
+		ok := countryRe.MatchString(c)
+		if ok && len(known) > 0 {
+			ok = slices.ContainsFunc(known, func(k geo.Country) bool { return k.Code == c })
+		}
+		if !ok {
+			return fmt.Errorf("countries: %q is not a country code of the database", c)
+		}
+		codes = append(codes, c)
+	}
+	st.Countries = codes
+	return nil
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	old, _ := s.st.Settings()
-	st := old // fields the page leaves out keep their value
-	st.ProbePaths, st.WebIgnore = slices.Clone(old.ProbePaths), slices.Clone(old.WebIgnore)
+	var st store.Settings // fields the page leaves out keep their value
+	b, _ := json.Marshal(old)
+	json.Unmarshal(b, &st)
 	if !decode(w, r, &st) {
 		return
 	}
-	if err := checkSettings(&st); err != nil {
+	var known []geo.Country
+	if s.geo != nil {
+		known = s.geo.Countries()
+	}
+	if err := checkSettings(&st, known); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
 	if err := s.st.SaveSettings(st); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	ctx0, cancel0 := s.ctx(r)
+	err := s.eng.SettingsChanged(ctx0, st)
+	cancel0()
+	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -692,7 +835,33 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			banned++
 		}
 	}
-	writeJSON(w, 200, map[string]any{"settings": st, "banned": banned, "warning": s.reconcile(r)})
+	warning := s.reconcile(r)
+	if home := s.homeCountry(st.Countries); home != "" {
+		warning = strings.TrimSpace(warning + " Your home address is in " + home + ". It stays protected.")
+	}
+	writeJSON(w, 200, map[string]any{"settings": st, "banned": banned, "warning": warning})
+}
+
+// homeCountry returns the name of a chosen country that holds a home address.
+func (s *Server) homeCountry(codes []string) string {
+	if s.geo == nil || s.eng.Home == nil || len(codes) == 0 {
+		return ""
+	}
+	for _, h := range s.eng.Home.Status() {
+		for _, a := range h.Addrs {
+			c := s.geo.Country(a)
+			if !slices.Contains(codes, c) {
+				continue
+			}
+			for _, k := range s.geo.Countries() {
+				if k.Code == c {
+					return k.Name
+				}
+			}
+			return c
+		}
+	}
+	return ""
 }
 
 func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
@@ -706,7 +875,16 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "unknown kind")
 		return
 	}
-	evs, err := s.st.Events(store.EventQuery{Limit: limit, Kind: event.Kind(kind)})
+	var after int64
+	if a := q.Get("after"); a != "" {
+		n, err := strconv.ParseInt(a, 10, 64)
+		if err != nil || n < 0 {
+			writeErr(w, 400, "after: give an event id")
+			return
+		}
+		after = n
+	}
+	evs, err := s.st.Events(store.EventQuery{Limit: limit, Kind: event.Kind(kind), AfterID: after})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

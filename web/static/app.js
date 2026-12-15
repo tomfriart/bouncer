@@ -109,7 +109,7 @@ function renderHealth(s) {
 
 async function loadSummary() {
   try {
-    const s = await api("GET", "/api/summary");
+    const s = await api("GET", "/api/v1/summary");
     state.summary = s;
     $("#version").textContent = `bouncer ${s.version}.`;
     $("#cBans").textContent = fmtN(s.banned);
@@ -144,7 +144,7 @@ $("#enforce").addEventListener("click", async () => {
   btn.disabled = true;
   btn.textContent = "Adding bans…";
   try {
-    const r = await api("PUT", "/api/settings", { dryRun: false });
+    const r = await api("PUT", "/api/v1/settings", { dryRun: false });
     toast(`Enforcing. Added ${fmtN(r.banned)} ${r.banned === 1 ? "ban" : "bans"}.`);
     await loadSummary();
     showTab("bans");
@@ -156,7 +156,7 @@ $("#enforce").addEventListener("click", async () => {
 // ---- ban list
 async function loadBans() {
   try {
-    state.bans = await api("GET", "/api/bans");
+    state.bans = await api("GET", "/api/v1/bans");
     renderBans();
   } catch (e) { toast(e.message, true); }
   loadPending();
@@ -210,7 +210,7 @@ $("#banTable tbody").addEventListener("click", (ev) => {
 
 async function addBan(network, expires, note) {
   try {
-    const r = await api("POST", "/api/bans", { network, expires, note });
+    const r = await api("POST", "/api/v1/bans", { network, expires, note });
     toast(`Banned ${r.ban.network}.`);
     loadBans(); loadSummary();
     return true;
@@ -226,7 +226,7 @@ $("#addBan").addEventListener("submit", async (ev) => {
 async function unban(net) {
   if (!confirm(`Unban ${net}? bouncer bans it again only if it attacks again.`)) return;
   try {
-    await api("DELETE", "/api/bans?network=" + encodeURIComponent(net));
+    await api("DELETE", "/api/v1/bans?network=" + encodeURIComponent(net));
     toast(`Unbanned ${net}.`);
     closeDrawer(); loadBans(); loadSummary();
   } catch (e) { toast(e.message, true); }
@@ -253,7 +253,7 @@ $("#editDlg").addEventListener("close", async () => {
   const f = $("#editForm");
   if (f.widen.checked && !confirm(`Ban the whole range around ${editing.network}? That blocks every address in it.`)) return;
   try {
-    const r = await api("PUT", "/api/bans", { network: editing.network, expires: dateToTs(f.until.value), note: f.note.value.trim(), widen: f.widen.checked });
+    const r = await api("PUT", "/api/v1/bans", { network: editing.network, expires: dateToTs(f.until.value), note: f.note.value.trim(), widen: f.widen.checked });
     toast(f.widen.checked ? `Widened to ${r.ban.network}.` : `Saved changes to ${r.ban.network}.`);
     closeDrawer(); loadBans();
   } catch (e) { toast(e.message, true); }
@@ -262,7 +262,7 @@ $("#editDlg").addEventListener("close", async () => {
 // would-ban lists: dry run, and protected hits
 async function loadPending() {
   try {
-    const p = await api("GET", "/api/pending");
+    const p = await api("GET", "/api/v1/pending");
     const dry = state.summary && state.summary.dryRun;
     $("#pending").hidden = !dry || !p.wouldBan.length;
     $("#pendingTable tbody").innerHTML = p.wouldBan.map((d) =>
@@ -289,7 +289,7 @@ async function openDetail(net) {
   dr.hidden = false;
   $("#dClose").focus();
   try {
-    const d = await api("GET", "/api/bans/detail?network=" + encodeURIComponent(net));
+    const d = await api("GET", "/api/v1/bans/detail?network=" + encodeURIComponent(net));
     const row = state.bans.find((b) => b.network === d.network);
     const b = d.ban && d.ban.active ? d.ban : null;
     const evIDs = new Set(d.evidence.map((e) => e.id));
@@ -407,7 +407,7 @@ function hbars(el, items, label, cls = () => "s1") {
 
 async function loadStats() {
   try {
-    const s = await api("GET", "/api/stats?days=" + $("#days").value);
+    const s = await api("GET", "/api/v1/stats?days=" + $("#days").value);
     const days = s.perDay.map((d) => d.day);
     const present = KIND_ORDER.filter((k) => s.perDay.some((d) => d.byKind[k]));
     const series = present.map((k) => ({ key: kindName(k), cls: slot(k), values: s.perDay.map((d) => d.byKind[k] || 0) }));
@@ -440,7 +440,7 @@ async function loadActivity() {
   try {
     const kind = $("#aKind").value;
     const q = kind && kind !== "decision" ? "&kind=" + encodeURIComponent(kind) : "";
-    const a = await api("GET", "/api/activity?limit=300" + q);
+    const a = await api("GET", "/api/v1/activity?limit=300" + q);
     const items = [
       ...(kind && kind !== "decision" ? [] : a.decisions.map((d) => ({
         time: d.time, decision: true,
@@ -459,7 +459,7 @@ $("#aKind").addEventListener("change", loadActivity);
 // ---- allowlist
 async function loadAllow() {
   try {
-    const a = await api("GET", "/api/allow");
+    const a = await api("GET", "/api/v1/allow");
     $("#allowTable tbody").innerHTML = a.list.map((x) =>
       `<tr><td class="net">${esc(x.network)}</td><td>${esc(x.note)}</td><td class="actions"><button class="small danger" data-net="${esc(x.network)}">Remove</button></td></tr>`).join("") ||
       '<tr><td colspan="3" class="muted">The allowlist is empty.</td></tr>';
@@ -470,7 +470,7 @@ $("#addAllow").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = ev.target;
   try {
-    const r = await api("POST", "/api/allow", { network: f.network.value.trim(), note: f.note.value.trim() });
+    const r = await api("POST", "/api/v1/allow", { network: f.network.value.trim(), note: f.note.value.trim() });
     toast(`Added ${r.network} to the allowlist.` + (r.unbanned?.length ? ` Unbanned ${r.unbanned.join(", ")}.` : ""));
     f.reset(); loadAllow(); loadSummary();
   } catch (e) { toast(e.message, true); }
@@ -478,7 +478,7 @@ $("#addAllow").addEventListener("submit", async (ev) => {
 $("#allowTable").addEventListener("click", async (ev) => {
   const net = ev.target.closest("button")?.dataset.net;
   if (!net || !confirm(`Remove ${net} from the allowlist? It can be banned again after that.`)) return;
-  try { await api("DELETE", "/api/allow?network=" + encodeURIComponent(net)); toast(`Removed ${net} from the allowlist.`); loadAllow(); }
+  try { await api("DELETE", "/api/v1/allow?network=" + encodeURIComponent(net)); toast(`Removed ${net} from the allowlist.`); loadAllow(); }
   catch (e) { toast(e.message, true); }
 });
 
@@ -487,7 +487,7 @@ const THRESHOLDS = ["scanPorts", "scanEvents", "ssh", "probe", "web", "login"];
 const NUMBERS = ["rangeIPs", "rangeDays", "firstDays", "secondDays"];
 async function loadSettings() {
   try {
-    const s = await api("GET", "/api/settings");
+    const s = await api("GET", "/api/v1/settings");
     const f = $("#settings");
     for (const k of THRESHOLDS) { f[k + ".count"].value = s[k].count; f[k + ".minutes"].value = s[k].minutes; }
     for (const k of NUMBERS) f[k].value = s[k];
@@ -506,7 +506,7 @@ $("#settings").addEventListener("submit", async (ev) => {
   for (const k of NUMBERS) body[k] = Number(f[k].value);
   if (state.summary?.dryRun && !body.dryRun && !confirm("Turn off dry run? The rules will start blocking addresses right away.")) return;
   try {
-    const r = await api("PUT", "/api/settings", body);
+    const r = await api("PUT", "/api/v1/settings", body);
     toast(r.banned ? `Saved settings. The rules added ${fmtN(r.banned)} ${r.banned === 1 ? "ban" : "bans"}.` : "Saved settings.");
     loadSettings(); loadSummary();
   }
@@ -516,7 +516,7 @@ $("#settings").addEventListener("submit", async (ev) => {
 // ---- blocklists
 async function loadBlocklists() {
   try {
-    const r = await api("GET", "/api/blocklists");
+    const r = await api("GET", "/api/v1/blocklists");
     const fw = r.firewall;
     
     $("#fwStatus").innerHTML = fw.error
@@ -540,11 +540,11 @@ $("#blTable tbody").addEventListener("click", async (ev) => {
   const id = Number(tr.dataset.id);
   try {
     if (act === "on") {
-      await api("PUT", "/api/blocklists", { id, on: ev.target.checked });
+      await api("PUT", "/api/v1/blocklists", { id, on: ev.target.checked });
       toast(ev.target.checked ? "List switched on. It is fetched and applied in the background." : "List switched off.");
     } else if (act === "del") {
       if (!confirm("Remove this list?")) return;
-      await api("DELETE", "/api/blocklists?id=" + id);
+      await api("DELETE", "/api/v1/blocklists?id=" + id);
       toast("List removed.");
     }
   } catch (e) { toast(e.message, true); }
@@ -554,14 +554,14 @@ $("#addList").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = ev.target;
   try {
-    await api("POST", "/api/blocklists", { name: f.name.value.trim(), url: f.url.value.trim() });
+    await api("POST", "/api/v1/blocklists", { name: f.name.value.trim(), url: f.url.value.trim() });
     toast("List added. It is fetched and applied in the background.");
     f.reset();
   } catch (e) { toast(e.message, true); }
   setTimeout(loadBlocklists, 2500);
 });
 $("#blRefresh").addEventListener("click", async () => {
-  try { await api("POST", "/api/blocklists/refresh"); toast("Fetching all lists. This can take a minute."); }
+  try { await api("POST", "/api/v1/blocklists/refresh"); toast("Fetching all lists. This can take a minute."); }
   catch (e) { toast(e.message, true); }
   setTimeout(loadBlocklists, 5000);
 });
@@ -569,7 +569,7 @@ $("#blRefresh").addEventListener("click", async () => {
 // ---- alerts
 async function loadNotify() {
   try {
-    const n = await api("GET", "/api/notify");
+    const n = await api("GET", "/api/v1/notify");
     $("#ntfyState").textContent = n.ntfy ? `ntfy is set up (${n.ntfyHost}${n.ntfyToken ? ", with a token" : ""}).` : "ntfy is not set up.";
     $("#discordState").textContent = n.discord ? "The Discord webhook is set up." : "Discord is not set up.";
   } catch (e) { toast(e.message, true); }
@@ -579,16 +579,16 @@ $("#notify").addEventListener("submit", async (ev) => {
   const f = ev.target, body = {};
   for (const k of ["ntfyURL", "ntfyToken", "discordURL"]) if (f[k].value.trim()) body[k] = f[k].value.trim();
   if (!Object.keys(body).length) { toast("Nothing to save: fill in an address first.", true); return; }
-  try { await api("PUT", "/api/notify", body); f.reset(); toast("Saved alerts."); loadNotify(); }
+  try { await api("PUT", "/api/v1/notify", body); f.reset(); toast("Saved alerts."); loadNotify(); }
   catch (e) { toast(e.message, true); }
 });
 $("#notify").addEventListener("click", async (ev) => {
   const t = ev.target.dataset.test, c = ev.target.dataset.clear;
   try {
-    if (t) { await api("POST", "/api/notify/test", { channel: t }); toast(`Sent a test alert to ${t === "ntfy" ? "ntfy" : "Discord"}.`); }
+    if (t) { await api("POST", "/api/v1/notify/test", { channel: t }); toast(`Sent a test alert to ${t === "ntfy" ? "ntfy" : "Discord"}.`); }
     if (c) {
       if (!confirm(`Remove the ${c === "ntfy" ? "ntfy" : "Discord"} alert address?`)) return;
-      await api("PUT", "/api/notify", c === "ntfy" ? { ntfyURL: "", ntfyToken: "" } : { discordURL: "" });
+      await api("PUT", "/api/v1/notify", c === "ntfy" ? { ntfyURL: "", ntfyToken: "" } : { discordURL: "" });
       toast("Removed."); loadNotify();
     }
   } catch (e) { toast(e.message, true); }

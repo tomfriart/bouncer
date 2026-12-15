@@ -22,14 +22,17 @@ import (
 	"bouncer/store"
 )
 
-type fakeRunner struct{ scripts []string }
+type fakeRunner struct {
+	scripts []string
+	nat     [][]byte
+}
 
 func (f *fakeRunner) Check(s string) error { return nil }
 func (f *fakeRunner) Apply(s string) error { f.scripts = append(f.scripts, s); return nil }
 func (f *fakeRunner) ListJSON() ([]byte, error) {
 	return nil, errors.New("no table")
 }
-func (f *fakeRunner) ListNAT() ([][]byte, error) { return nil, nil }
+func (f *fakeRunner) ListNAT() ([][]byte, error) { return f.nat, nil }
 func (f *fakeRunner) last() string {
 	if len(f.scripts) == 0 {
 		return ""
@@ -57,6 +60,11 @@ func setup(t *testing.T) *env { return setupX(t, nil) }
 
 // setupX builds the server; extras, when given, receives the store and engine to add parts.
 func setupX(t *testing.T, extras func(*store.Store, *engine.Engine) Extras) *env {
+	return setupT(t, extras, "")
+}
+
+// setupT is setupX with an API token ("": none).
+func setupT(t *testing.T, extras func(*store.Store, *engine.Engine) Extras, token string) *env {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -78,7 +86,7 @@ func setupX(t *testing.T, extras func(*store.Store, *engine.Engine) Extras) *env
 		x = extras(st, eng)
 	}
 	h := NewServer(Info{Version: "1.2.3"}, x, st, eng, nil,
-		[]netip.Prefix{netip.MustParsePrefix("10.20.30.0/24"), netip.MustParsePrefix("10.40.50.0/24")}, []string{"vps.example.net:47233"})
+		[]netip.Prefix{netip.MustParsePrefix("10.20.30.0/24"), netip.MustParsePrefix("10.40.50.0/24")}, []string{"vps.example.net:47233"}, token)
 	return &env{h, st, eng, fw}
 }
 
@@ -126,10 +134,10 @@ func errMsg(w *httptest.ResponseRecorder) string {
 
 func TestForbiddenOutsideSubnet(t *testing.T) {
 	v := setup(t)
-	if w := v.do("GET", "/api/summary", "", "10.70.0.5:1234", nil); w.Code != 403 {
+	if w := v.do("GET", "/api/v1/summary", "", "10.70.0.5:1234", nil); w.Code != 403 {
 		t.Fatalf("outside got %d", w.Code)
 	}
-	if w := v.do("GET", "/api/summary", "", lan, nil); w.Code != 200 {
+	if w := v.do("GET", "/api/v1/summary", "", lan, nil); w.Code != 200 {
 		t.Fatalf("inside got %d %s", w.Code, w.Body)
 	}
 	if w := v.do("GET", "/", "", "172.31.99.1:1", map[string]string{"X-Forwarded-For": "10.20.30.20"}); w.Code != 403 {
@@ -142,7 +150,7 @@ func TestForbiddenOutsideSubnet(t *testing.T) {
 
 func TestSecondAllowedNetwork(t *testing.T) {
 	v := setup(t)
-	if w := v.do("GET", "/api/summary", "", "10.40.50.248:4000", nil); w.Code != 200 {
+	if w := v.do("GET", "/api/v1/summary", "", "10.40.50.248:4000", nil); w.Code != 200 {
 		t.Fatalf("10.40.50.x got %d", w.Code)
 	}
 }
@@ -150,20 +158,20 @@ func TestSecondAllowedNetwork(t *testing.T) {
 func TestCSRFGuard(t *testing.T) {
 	v := setup(t)
 	body := `{"network":"203.0.113.7"}`
-	if w := v.do("POST", "/api/bans", body, lan, map[string]string{"Origin": ""}); w.Code != 403 {
+	if w := v.do("POST", "/api/v1/bans", body, lan, map[string]string{"Origin": ""}); w.Code != 403 {
 		t.Fatalf("no origin got %d", w.Code)
 	}
-	if w := v.do("POST", "/api/bans", body, lan, map[string]string{"Origin": "http://evil.example"}); w.Code != 403 {
+	if w := v.do("POST", "/api/v1/bans", body, lan, map[string]string{"Origin": "http://evil.example"}); w.Code != 403 {
 		t.Fatalf("other origin got %d", w.Code)
 	}
-	if w := v.do("POST", "/api/bans", body, lan, nil); w.Code != 201 {
+	if w := v.do("POST", "/api/v1/bans", body, lan, nil); w.Code != 201 {
 		t.Fatalf("same origin got %d %s", w.Code, w.Body)
 	}
 }
 
 func TestUnknownHostRefused(t *testing.T) {
 	v := setup(t)
-	if w := v.do("GET", "/api/summary", "", lan, map[string]string{"Host": "evil.example:47233"}); w.Code != 403 {
+	if w := v.do("GET", "/api/v1/summary", "", lan, map[string]string{"Host": "evil.example:47233"}); w.Code != 403 {
 		t.Fatalf("rebinding host got %d", w.Code)
 	}
 }
@@ -171,7 +179,7 @@ func TestUnknownHostRefused(t *testing.T) {
 func TestIPLiteralHostAllowed(t *testing.T) {
 	v := setup(t)
 	for _, h := range []string{"10.20.30.11", "10.20.30.11:47233", "[fd00::1]:47233"} {
-		if w := v.do("GET", "/api/summary", "", lan, map[string]string{"Host": h}); w.Code != 200 {
+		if w := v.do("GET", "/api/v1/summary", "", lan, map[string]string{"Host": h}); w.Code != 200 {
 			t.Errorf("%s got %d", h, w.Code)
 		}
 	}
@@ -202,12 +210,12 @@ func TestAddBanValidation(t *testing.T) {
 	t.Cleanup(func() { detect.SetProtected(nil) })
 	v.st.SetAllow("198.51.100.0/24", "", true)
 	for _, bad := range []string{"1.2.3.4/33", "vps.example.net", "", "10.20.30.50", "198.18.200.1", "198.51.100.9", "192.0.2.77"} {
-		w := v.do("POST", "/api/bans", `{"network":"`+bad+`"}`, lan, nil)
+		w := v.do("POST", "/api/v1/bans", `{"network":"`+bad+`"}`, lan, nil)
 		if w.Code != 400 || errMsg(w) == "" {
 			t.Errorf("%q got %d %s", bad, w.Code, w.Body)
 		}
 	}
-	w := v.do("POST", "/api/bans", `{"network":"203.0.113.7","note":"spam"}`, lan, nil)
+	w := v.do("POST", "/api/v1/bans", `{"network":"203.0.113.7","note":"spam"}`, lan, nil)
 	if w.Code != 201 {
 		t.Fatalf("good got %d %s", w.Code, w.Body)
 	}
@@ -218,15 +226,15 @@ func TestAddBanValidation(t *testing.T) {
 	if !strings.Contains(v.fw.last(), "203.0.113.7") {
 		t.Fatal("not written to the table right away")
 	}
-	if w := v.do("POST", "/api/bans", `{"network":"203.0.113.7"}`, lan, nil); w.Code != 409 {
+	if w := v.do("POST", "/api/v1/bans", `{"network":"203.0.113.7"}`, lan, nil); w.Code != 409 {
 		t.Fatalf("duplicate got %d", w.Code)
 	}
 }
 
 func TestEditBan(t *testing.T) {
 	v := setup(t)
-	v.do("POST", "/api/bans", `{"network":"203.0.113.7"}`, lan, nil)
-	w := v.do("PUT", "/api/bans", `{"network":"203.0.113.7/32","expires":4000000000,"note":"later"}`, lan, nil)
+	v.do("POST", "/api/v1/bans", `{"network":"203.0.113.7"}`, lan, nil)
+	w := v.do("PUT", "/api/v1/bans", `{"network":"203.0.113.7/32","expires":4000000000,"note":"later"}`, lan, nil)
 	if w.Code != 200 {
 		t.Fatalf("got %d %s", w.Code, w.Body)
 	}
@@ -234,15 +242,15 @@ func TestEditBan(t *testing.T) {
 	if b.Expires == nil || *b.Expires != 4000000000 || b.Note != "later" {
 		t.Fatalf("ban %+v", b)
 	}
-	if w := v.do("PUT", "/api/bans", `{"network":"203.0.113.9/32"}`, lan, nil); w.Code != 404 {
+	if w := v.do("PUT", "/api/v1/bans", `{"network":"203.0.113.9/32"}`, lan, nil); w.Code != 404 {
 		t.Fatalf("missing got %d", w.Code)
 	}
 }
 
 func TestWiden(t *testing.T) {
 	v := setup(t)
-	v.do("POST", "/api/bans", `{"network":"203.0.113.7"}`, lan, nil)
-	if w := v.do("PUT", "/api/bans", `{"network":"203.0.113.7/32","widen":true}`, lan, nil); w.Code != 200 {
+	v.do("POST", "/api/v1/bans", `{"network":"203.0.113.7"}`, lan, nil)
+	if w := v.do("PUT", "/api/v1/bans", `{"network":"203.0.113.7/32","widen":true}`, lan, nil); w.Code != 200 {
 		t.Fatalf("got %d %s", w.Code, w.Body)
 	}
 	act, _ := v.st.ActiveBans()
@@ -260,7 +268,7 @@ func TestWidenKeepsExistingRangeBan(t *testing.T) {
 	v.st.PutBan(&store.Ban{Network: "203.0.113.0/24", Source: "rule", Rule: "range", Reason: "3 banned addresses", Created: now(), Active: true, Strikes: 3})
 	exp := now() + 7*86400
 	v.st.PutBan(&store.Ban{Network: "203.0.113.7/32", Source: "manual", Reason: "manual", Created: 1, Expires: &exp, Active: true})
-	w := v.do("PUT", "/api/bans", fmt.Sprintf(`{"network":"203.0.113.7/32","widen":true,"expires":%d}`, exp), lan, nil)
+	w := v.do("PUT", "/api/v1/bans", fmt.Sprintf(`{"network":"203.0.113.7/32","widen":true,"expires":%d}`, exp), lan, nil)
 	if w.Code != 200 {
 		t.Fatalf("got %d %s", w.Code, w.Body)
 	}
@@ -275,14 +283,14 @@ func TestWidenKeepsExistingRangeBan(t *testing.T) {
 
 func TestUnban(t *testing.T) {
 	v := setup(t)
-	v.do("POST", "/api/bans", `{"network":"203.0.113.7"}`, lan, nil)
-	if w := v.do("DELETE", "/api/bans?network=203.0.113.7/32", "", lan, nil); w.Code != 200 {
+	v.do("POST", "/api/v1/bans", `{"network":"203.0.113.7"}`, lan, nil)
+	if w := v.do("DELETE", "/api/v1/bans?network=203.0.113.7/32", "", lan, nil); w.Code != 200 {
 		t.Fatalf("got %d", w.Code)
 	}
 	if strings.Contains(v.fw.last(), "203.0.113.7") {
 		t.Fatal("still in the table")
 	}
-	if w := v.do("DELETE", "/api/bans?network=203.0.113.9/32", "", lan, nil); w.Code != 404 {
+	if w := v.do("DELETE", "/api/v1/bans?network=203.0.113.9/32", "", lan, nil); w.Code != 404 {
 		t.Fatalf("missing got %d", w.Code)
 	}
 }
@@ -291,7 +299,7 @@ func TestUnban(t *testing.T) {
 func TestUnbanResetsSteps(t *testing.T) {
 	v := setup(t)
 	v.st.PutBan(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "ssh", Created: 1, Active: true, Strikes: 2})
-	if w := v.do("DELETE", "/api/bans?network=203.0.113.42/32", "", lan, nil); w.Code != 200 {
+	if w := v.do("DELETE", "/api/v1/bans?network=203.0.113.42/32", "", lan, nil); w.Code != 200 {
 		t.Fatalf("got %d %s", w.Code, w.Body)
 	}
 	if b, _ := v.st.BanByNetwork("203.0.113.42/32"); b.Strikes != 0 {
@@ -314,7 +322,7 @@ func TestBanEvidence(t *testing.T) {
 		Events   int    `json:"events"`
 		LastSeen int64  `json:"lastSeen"`
 	}
-	v.get(t, "/api/bans", &rows)
+	v.get(t, "/api/v1/bans", &rows)
 	if len(rows) != 1 || rows[0].Events != 2 || rows[0].LastSeen != now()-10 {
 		t.Fatalf("rows %+v", rows)
 	}
@@ -322,7 +330,7 @@ func TestBanEvidence(t *testing.T) {
 		Evidence []detect.Stored `json:"evidence"`
 		Events   []detect.Stored `json:"events"`
 	}
-	v.get(t, "/api/bans/detail?network=203.0.113.5/32", &d)
+	v.get(t, "/api/v1/bans/detail?network=203.0.113.5/32", &d)
 	if len(d.Evidence) != 2 || len(d.Events) != 2 {
 		t.Fatalf("detail %+v", d)
 	}
@@ -338,8 +346,8 @@ func TestBanEvidence(t *testing.T) {
 
 func TestAllowUnbansOverlap(t *testing.T) {
 	v := setup(t)
-	v.do("POST", "/api/bans", `{"network":"203.0.113.7"}`, lan, nil)
-	if w := v.do("POST", "/api/allow", `{"network":"203.0.113.0/24","note":"partner"}`, lan, nil); w.Code != 201 {
+	v.do("POST", "/api/v1/bans", `{"network":"203.0.113.7"}`, lan, nil)
+	if w := v.do("POST", "/api/v1/allow", `{"network":"203.0.113.0/24","note":"partner"}`, lan, nil); w.Code != 201 {
 		t.Fatalf("got %d %s", w.Code, w.Body)
 	}
 	if act, _ := v.st.ActiveBans(); len(act) != 0 {
@@ -348,7 +356,7 @@ func TestAllowUnbansOverlap(t *testing.T) {
 	if !strings.Contains(v.fw.last(), "203.0.113.0/24") || strings.Contains(v.fw.last(), "203.0.113.7") {
 		t.Fatalf("table:\n%s", v.fw.last())
 	}
-	if w := v.do("DELETE", "/api/allow?network=203.0.113.0/24", "", lan, nil); w.Code != 200 {
+	if w := v.do("DELETE", "/api/v1/allow?network=203.0.113.0/24", "", lan, nil); w.Code != 200 {
 		t.Fatalf("delete got %d", w.Code)
 	}
 	if es, _ := v.st.AllowEntries(); len(es) != 0 {
@@ -368,7 +376,7 @@ func TestAllowShowsProtectedHome(t *testing.T) {
 			Why     string `json:"why"`
 		} `json:"protected"`
 	}
-	v.get(t, "/api/allow", &got)
+	v.get(t, "/api/v1/allow", &got)
 	if len(got.List) != 1 || got.List[0].Network != "203.0.113.0/24" {
 		t.Fatalf("list %+v", got.List)
 	}
@@ -398,7 +406,7 @@ func TestSummaryHasSources(t *testing.T) {
 		} `json:"firewall"`
 		NFLogDropped uint64 `json:"nflogDropped"`
 	}
-	v.get(t, "/api/summary", &s)
+	v.get(t, "/api/v1/summary", &s)
 	if s.Version != "1.2.3" || !s.DryRun || len(s.Sources) != 1 || s.Sources[0].Name != "sshd" {
 		t.Fatalf("summary %+v", s)
 	}
@@ -426,7 +434,7 @@ func TestPendingShowsProtected(t *testing.T) {
 		WouldBan  []store.Decision `json:"wouldBan"`
 		Protected []store.Decision `json:"protected"`
 	}
-	v.get(t, "/api/pending", &p)
+	v.get(t, "/api/v1/pending", &p)
 	if len(p.WouldBan) != 1 || p.WouldBan[0].Network != "203.0.113.5/32" {
 		t.Fatalf("would ban %+v", p.WouldBan)
 	}
@@ -434,7 +442,7 @@ func TestPendingShowsProtected(t *testing.T) {
 		t.Fatalf("protected %+v", p.Protected)
 	}
 	var s map[string]any
-	v.get(t, "/api/summary", &s)
+	v.get(t, "/api/v1/summary", &s)
 	if s["pending"] != 1.0 {
 		t.Fatalf("pending %v", s["pending"])
 	}
@@ -443,12 +451,12 @@ func TestPendingShowsProtected(t *testing.T) {
 func TestSettingsRoundTrip(t *testing.T) {
 	v := setup(t)
 	body := `{"dryRun":false,"ssh":{"count":3,"minutes":5},"scanPorts":{"count":0,"minutes":10},"probePaths":["/.env"," /wp-login.php ",""],"webIgnore":["/health"]}`
-	w := v.do("PUT", "/api/settings", body, lan, nil)
+	w := v.do("PUT", "/api/v1/settings", body, lan, nil)
 	if w.Code != 200 {
 		t.Fatalf("got %d %s", w.Code, w.Body)
 	}
 	var s store.Settings
-	v.get(t, "/api/settings", &s)
+	v.get(t, "/api/v1/settings", &s)
 	if s.DryRun || s.SSH != (detect.Threshold{Count: 3, Minutes: 5}) || s.ScanPorts.Count != 0 || s.Web != (detect.Threshold{Count: 40, Minutes: 10}) {
 		t.Fatalf("settings %+v", s)
 	}
@@ -470,7 +478,7 @@ func TestSettingsValidation(t *testing.T) {
 		`{"escalate":true,"secondDays":4000}`,
 		`{"probePaths":["/a b"]}`,
 	} {
-		if w := v.do("PUT", "/api/settings", bad, lan, nil); w.Code != 400 {
+		if w := v.do("PUT", "/api/v1/settings", bad, lan, nil); w.Code != 400 {
 			t.Errorf("%s got %d", bad, w.Code)
 		}
 	}
@@ -486,7 +494,7 @@ func TestEnforceAppliesImmediately(t *testing.T) {
 		evs = append(evs, event.Event{Time: now() - int64(10*(5-i)), Kind: event.SSH, IP: "198.51.100.7", Detail: "root", Source: "sshd"})
 	}
 	v.st.AddEvents("sshd", "1", evs)
-	w := v.do("PUT", "/api/settings", `{"dryRun":false}`, lan, nil)
+	w := v.do("PUT", "/api/v1/settings", `{"dryRun":false}`, lan, nil)
 	var res map[string]any
 	json.Unmarshal(w.Body.Bytes(), &res)
 	if w.Code != 200 || res["banned"] != 1.0 {
@@ -496,7 +504,7 @@ func TestEnforceAppliesImmediately(t *testing.T) {
 		t.Fatal("not in the table right away")
 	}
 	var s map[string]any
-	v.get(t, "/api/summary", &s)
+	v.get(t, "/api/v1/summary", &s)
 	if s["lastCheck"] == nil || s["lastCheck"].(float64) == 0 || s["lastNewBans"] != 1.0 {
 		t.Fatalf("summary %v", s)
 	}
@@ -506,13 +514,13 @@ func TestBanLengthSettings(t *testing.T) {
 	v := setup(t)
 	created := now()
 	v.st.PutBan(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "ssh", Created: created, Started: created, Active: true, Strikes: 1})
-	if w := v.do("PUT", "/api/settings", `{"escalate":true,"firstDays":30,"secondDays":180}`, lan, nil); w.Code != 200 {
+	if w := v.do("PUT", "/api/v1/settings", `{"escalate":true,"firstDays":30,"secondDays":180}`, lan, nil); w.Code != 200 {
 		t.Fatalf("got %d %s", w.Code, w.Body)
 	}
 	if b, _ := v.st.BanByNetwork("203.0.113.42/32"); b.Expires == nil || *b.Expires != created+30*86400 {
 		t.Fatalf("end date not moved: %+v", b)
 	}
-	if w := v.do("PUT", "/api/settings", `{"escalate":false}`, lan, nil); w.Code != 200 {
+	if w := v.do("PUT", "/api/v1/settings", `{"escalate":false}`, lan, nil); w.Code != 200 {
 		t.Fatalf("off got %d %s", w.Code, w.Body)
 	}
 	if b, _ := v.st.BanByNetwork("203.0.113.42/32"); b.Expires != nil {
@@ -525,10 +533,10 @@ func TestBanLengthsKeepHandSetEndDates(t *testing.T) {
 	v := setup(t)
 	exp := now() + 10*86400
 	v.st.PutBan(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "ssh", Created: now(), Started: now(), Expires: &exp, Active: true, Strikes: 1})
-	if w := v.do("PUT", "/api/bans", `{"network":"203.0.113.42/32","expires":null}`, lan, nil); w.Code != 200 {
+	if w := v.do("PUT", "/api/v1/bans", `{"network":"203.0.113.42/32","expires":null}`, lan, nil); w.Code != 200 {
 		t.Fatalf("edit got %d %s", w.Code, w.Body)
 	}
-	v.do("PUT", "/api/settings", `{"firstDays":30}`, lan, nil)
+	v.do("PUT", "/api/v1/settings", `{"firstDays":30}`, lan, nil)
 	if b, _ := v.st.BanByNetwork("203.0.113.42/32"); b.Expires != nil {
 		t.Fatalf("hand-set 'for good' overwritten: %+v", b)
 	}
@@ -553,7 +561,7 @@ func TestStats(t *testing.T) {
 			ByKind map[string]int `json:"byKind"`
 		} `json:"perDay"`
 	}
-	v.get(t, "/api/stats?days=7", &s)
+	v.get(t, "/api/v1/stats?days=7", &s)
 	if len(s.Ports) != 2 || s.Ports[0] != (kv{Key: "tcp/3389", Count: 2}) {
 		t.Fatalf("ports %+v", s.Ports)
 	}
@@ -567,7 +575,7 @@ func TestStats(t *testing.T) {
 
 func TestEmptyEndpoints(t *testing.T) {
 	v := setup(t)
-	for _, p := range []string{"/api/stats?days=90", "/api/activity?limit=10", "/api/allow", "/api/settings", "/api/pending", "/api/bans", "/api/bans/detail?network=203.0.113.4"} {
+	for _, p := range []string{"/api/v1/stats?days=90", "/api/v1/activity?limit=10", "/api/v1/allow", "/api/v1/settings", "/api/v1/pending", "/api/v1/bans", "/api/v1/bans/detail?network=203.0.113.4"} {
 		if w := v.do("GET", p, "", lan, nil); w.Code != 200 {
 			t.Errorf("%s got %d %s", p, w.Code, w.Body)
 		}

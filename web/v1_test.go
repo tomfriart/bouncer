@@ -1,0 +1,339 @@
+package web
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"bouncer/engine"
+	"bouncer/event"
+	"bouncer/services"
+	"bouncer/store"
+)
+
+func natJSON(dest string, ports ...int) []byte {
+	var rules []string
+	for _, p := range ports {
+		rules = append(rules, fmt.Sprintf(`{"rule":{"family":"ip","table":"nat","chain":"PREROUTING","expr":[{"match":{"op":"==","left":{"payload":{"protocol":"tcp","field":"dport"}},"right":%d}},{"dnat":{"addr":%q}}]}}`, p, dest))
+	}
+	return []byte(`{"nftables":[` + strings.Join(rules, ",") + `]}`)
+}
+
+func TestInfo(t *testing.T) {
+	v := setup(t)
+	var got map[string]any
+	v.get(t, "/api/v1/info", &got)
+	if got["version"] != "1.2.3" || got["api"] != float64(1) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestTokenAllowsNoOrigin(t *testing.T) {
+	v := setupT(t, nil, "s3cret")
+	w := v.do("POST", "/api/v1/allow", `{"network":"203.0.113.9"}`, lan, map[string]string{"Origin": "", "Authorization": "Bearer s3cret"})
+	if w.Code != 201 && w.Code != 200 {
+		t.Fatalf("got %d %s", w.Code, w.Body)
+	}
+	// without the header, the page rule still applies
+	if w := v.do("POST", "/api/v1/allow", `{"network":"203.0.113.10"}`, lan, map[string]string{"Origin": ""}); w.Code != 403 {
+		t.Fatalf("no token, no origin: %d", w.Code)
+	}
+}
+
+func TestTokenWrong(t *testing.T) {
+	v := setupT(t, nil, "s3cret")
+	for _, h := range []string{"Bearer wrong", "Bearer ", "s3cret", "Basic czNjcmV0"} {
+		w := v.do("GET", "/api/v1/info", "", lan, map[string]string{"Authorization": h})
+		if w.Code != 401 || errMsg(w) != "wrong or missing API token" {
+			t.Errorf("%q: %d %s", h, w.Code, w.Body)
+		}
+	}
+}
+
+func TestTokenNotConfigured(t *testing.T) {
+	v := setup(t)
+	if w := v.do("GET", "/api/v1/info", "", lan, map[string]string{"Authorization": "Bearer "}); w.Code != 401 {
+		t.Fatalf("got %d", w.Code)
+	}
+	if w := v.do("GET", "/api/v1/info", "", lan, map[string]string{"Authorization": "Bearer anything"}); w.Code != 401 {
+		t.Fatalf("got %d", w.Code)
+	}
+}
+
+func TestTokenStillNeedsAllowNet(t *testing.T) {
+	v := setupT(t, nil, "s3cret")
+	if w := v.do("GET", "/api/v1/info", "", "203.0.113.50:4000", map[string]string{"Authorization": "Bearer s3cret"}); w.Code != 403 {
+		t.Fatalf("got %d", w.Code)
+	}
+}
+
+func TestActivityAfter(t *testing.T) {
+	v := setup(t)
+	var evs []event.Event
+	for i := 0; i < 4; i++ {
+		evs = append(evs, event.Event{Time: now() - int64(10-i), Kind: event.SSH, IP: "203.0.113.5", Source: "sshd"})
+	}
+	v.st.AddEvents("sshd", "", evs)
+	var got struct {
+		Events []struct {
+			ID int64 `json:"id"`
+		} `json:"events"`
+	}
+	v.get(t, "/api/v1/activity", &got)
+	first := got.Events[len(got.Events)-1].ID
+	v.get(t, fmt.Sprintf("/api/v1/activity?after=%d&limit=2", first), &got)
+	if len(got.Events) != 2 || got.Events[0].ID != first+1 || got.Events[1].ID != first+2 {
+		t.Fatalf("got %+v", got.Events)
+	}
+	if w := v.do("GET", "/api/v1/activity?after=x", "", lan, nil); w.Code != 400 {
+		t.Fatalf("bad after: %d", w.Code)
+	}
+}
+
+type svcList struct {
+	Services []services.Service `json:"services"`
+	New      []string           `json:"new"`
+	Error    string             `json:"error"`
+}
+
+func find(l svcList, id string) *services.Service {
+	for i := range l.Services {
+		if l.Services[i].ID == id {
+			return &l.Services[i]
+		}
+	}
+	return nil
+}
+
+func TestServicesList(t *testing.T) {
+	v := setup(t)
+	v.fw.nat = [][]byte{natJSON("10.9.0.2", 25, 587)}
+	v.eng.Detect(t.Context())
+	var got svcList
+	v.get(t, "/api/v1/services", &got)
+	s := find(got, "fwd:10.9.0.2")
+	if s == nil || s.Name != "Forwarded to 10.9.0.2" || len(s.Ports) != 2 || strings.Join(got.New, ",") != "25/tcp,587/tcp" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestManualServiceCRUD(t *testing.T) {
+	v := setup(t)
+	if w := v.do("POST", "/api/v1/services", `{"name":"Mail","ports":"25/tcp, 587/tcp","country":false,"lists":true}`, lan, nil); w.Code != 201 {
+		t.Fatalf("post %d %s", w.Code, w.Body)
+	}
+	for _, bad := range []string{`{"name":"","ports":"25/tcp"}`, `{"name":"x","ports":""}`, `{"name":"x","ports":"25"}`} {
+		if w := v.do("POST", "/api/v1/services", bad, lan, nil); w.Code != 400 {
+			t.Errorf("%s: %d", bad, w.Code)
+		}
+	}
+	var got svcList
+	v.get(t, "/api/v1/services", &got)
+	if len(got.Services) != 1 || got.Services[0].Source != "manual" || got.Services[0].Country {
+		t.Fatalf("got %+v", got)
+	}
+	id := got.Services[0].ID
+	if w := v.do("PUT", "/api/v1/services", `{"id":"`+id+`","name":"Mail server","ports":"25/tcp","country":true,"lists":true}`, lan, nil); w.Code != 200 {
+		t.Fatalf("put %d %s", w.Code, w.Body)
+	}
+	v.get(t, "/api/v1/services", &got)
+	if s := got.Services[0]; s.Name != "Mail server" || !s.Country || len(s.Ports) != 1 {
+		t.Fatalf("after put %+v", s)
+	}
+	if !strings.Contains(v.fw.last(), "open_tcp") || !strings.Contains(setLine(v.fw.last(), "open_tcp"), "25") {
+		t.Fatalf("table not written with the service: %s", setLine(v.fw.last(), "open_tcp"))
+	}
+	if w := v.do("DELETE", "/api/v1/services?id="+id, "", lan, nil); w.Code != 200 {
+		t.Fatalf("delete %d", w.Code)
+	}
+	v.get(t, "/api/v1/services", &got)
+	if len(got.Services) != 0 {
+		t.Fatalf("after delete %+v", got)
+	}
+	if w := v.do("PUT", "/api/v1/services", `{"id":"manual:999","name":"x"}`, lan, nil); w.Code != 404 {
+		t.Fatalf("unknown id %d", w.Code)
+	}
+}
+
+func setLine(script, name string) string {
+	for _, l := range strings.Split(script, "\n") {
+		if strings.Contains(l, "set "+name+" ") {
+			return l
+		}
+	}
+	return ""
+}
+
+func TestFoundServiceCantBeDeleted(t *testing.T) {
+	v := setup(t)
+	v.fw.nat = [][]byte{natJSON("10.9.0.2", 25)}
+	v.eng.Detect(t.Context())
+	w := v.do("DELETE", "/api/v1/services?id=fwd:10.9.0.2", "", lan, nil)
+	if w.Code != 400 || errMsg(w) != "found services can't be removed; remove the forward instead" {
+		t.Fatalf("got %d %s", w.Code, w.Body)
+	}
+}
+
+func TestAnswerNewPorts(t *testing.T) {
+	v := setup(t)
+	v.fw.nat = [][]byte{natJSON("10.9.0.2", 25, 587)}
+	v.eng.Detect(t.Context())
+	if w := v.do("POST", "/api/v1/services/answer", `{"ports":["25/tcp","587/tcp"],"exempt":true}`, lan, nil); w.Code != 200 {
+		t.Fatalf("got %d %s", w.Code, w.Body)
+	}
+	var got svcList
+	v.get(t, "/api/v1/services", &got)
+	if len(got.New) != 0 {
+		t.Fatalf("still new: %v", got.New)
+	}
+	if s := find(got, "fwd:10.9.0.2"); s == nil || s.Country || !s.Lists {
+		t.Fatalf("service %+v", s)
+	}
+	if !strings.Contains(setLine(v.fw.last(), "cx_tcp"), "25, 587") {
+		t.Fatalf("cx_tcp %q", setLine(v.fw.last(), "cx_tcp"))
+	}
+	if w := v.do("POST", "/api/v1/services/answer", `{"ports":["x"],"exempt":true}`, lan, nil); w.Code != 400 {
+		t.Fatalf("bad port %d", w.Code)
+	}
+}
+
+func TestRenameFoundService(t *testing.T) {
+	v := setup(t)
+	v.fw.nat = [][]byte{natJSON("10.9.0.2", 25)}
+	v.eng.Detect(t.Context())
+	if w := v.do("PUT", "/api/v1/services", `{"id":"fwd:10.9.0.2","name":"Mail","country":false,"lists":true}`, lan, nil); w.Code != 200 {
+		t.Fatalf("got %d %s", w.Code, w.Body)
+	}
+	v.fw.nat = [][]byte{natJSON("10.9.0.3", 25)}
+	v.eng.Detect(t.Context())
+	var got svcList
+	v.get(t, "/api/v1/services", &got)
+	if s := find(got, "fwd:10.9.0.3"); s == nil || s.Name != "Mail" || s.Country {
+		t.Fatalf("got %+v", got.Services)
+	}
+}
+
+func TestStatsSuggest(t *testing.T) {
+	v := setup(t)
+	var evs []event.Event
+	for i := 0; i < 25; i++ {
+		evs = append(evs, event.Event{Time: now() - 60, Kind: event.Scan, IP: fmt.Sprintf("203.0.113.%d", i+1), Detail: "tcp/8443", Source: "nflog"})
+		if i < 10 {
+			evs = append(evs, event.Event{Time: now() - 60, Kind: event.Scan, IP: fmt.Sprintf("198.51.100.%d", i+1), Detail: "tcp/9999", Source: "nflog"})
+		}
+	}
+	v.st.AddEvents("nflog", "", evs)
+	var got struct {
+		Suggest []struct {
+			Port      string `json:"port"`
+			Addresses int    `json:"addresses"`
+		} `json:"suggest"`
+	}
+	v.get(t, "/api/v1/stats", &got)
+	if len(got.Suggest) != 1 || got.Suggest[0].Port != "8443/tcp" || got.Suggest[0].Addresses != 25 {
+		t.Fatalf("got %+v", got.Suggest)
+	}
+	// a port that is a service now is not suggested
+	sv := services.Service{Name: "x", Ports: []services.Port{{Proto: "tcp", From: 8443, To: 8443}}, Country: true, Lists: true}
+	v.st.PutService(&sv)
+	v.get(t, "/api/v1/stats", &got)
+	if len(got.Suggest) != 0 {
+		t.Fatalf("service suggested: %+v", got.Suggest)
+	}
+}
+
+func putSettings(v *env, mod func(m map[string]any)) (int, string) {
+	st, _ := v.st.Settings()
+	b, _ := json.Marshal(st)
+	var m map[string]any
+	json.Unmarshal(b, &m)
+	mod(m)
+	b, _ = json.Marshal(m)
+	w := v.do("PUT", "/api/v1/settings", string(b), lan, nil)
+	return w.Code, errMsg(w)
+}
+
+func TestSettingsMinimums(t *testing.T) {
+	v := setup(t)
+	if code, _ := putSettings(v, func(m map[string]any) { m["ssh"] = map[string]int{"count": 1, "minutes": 10} }); code != 400 {
+		t.Fatalf("ssh 1: %d", code)
+	}
+	if code, msg := putSettings(v, func(m map[string]any) { m["trap"] = map[string]int{"count": 1, "minutes": 60} }); code != 200 {
+		t.Fatalf("trap 1: %d %s", code, msg)
+	}
+	if code, _ := putSettings(v, func(m map[string]any) { m["multi"] = map[string]int{"count": 1, "minutes": 60} }); code != 400 {
+		t.Fatalf("multi 1: %d", code)
+	}
+}
+
+func TestSettingsBadTrapPort(t *testing.T) {
+	v := setup(t)
+	if code, msg := putSettings(v, func(m map[string]any) { m["trapPorts"] = []string{"23"} }); code != 400 || !strings.Contains(msg, "trap ports") {
+		t.Fatalf("got %d %q", code, msg)
+	}
+}
+
+func TestSettingsOtherChecks(t *testing.T) {
+	v := setup(t)
+	for name, mod := range map[string]func(m map[string]any){
+		"codes":   func(m map[string]any) { m["webCodes"] = []int{99} },
+		"nocodes": func(m map[string]any) { m["webCodes"] = []int{} },
+		"rate":    func(m map[string]any) { m["scanRate"] = 0 },
+		"burst":   func(m map[string]any) { m["scanRate"], m["scanBurst"] = 30, 10 },
+		"protect": func(m map[string]any) { m["protect"] = []string{"not a host"} },
+		"agents":  func(m map[string]any) { m["agents"] = []string{strings.Repeat("a", 201)} },
+	} {
+		if code, _ := putSettings(v, mod); code != 400 {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+}
+
+func TestSettingsCountryUnknown(t *testing.T) {
+	v := setup(t)
+	if code, _ := putSettings(v, func(m map[string]any) { m["countries"] = []string{"Netherlands"} }); code != 400 {
+		t.Fatalf("got %d", code)
+	}
+	if code, msg := putSettings(v, func(m map[string]any) { m["countries"] = []string{"nl"} }); code != 200 {
+		t.Fatalf("nl: %d %s", code, msg)
+	}
+	st, _ := v.st.Settings()
+	if len(st.Countries) != 1 || st.Countries[0] != "NL" {
+		t.Fatalf("stored %v", st.Countries)
+	}
+}
+
+func TestSettingsProtectApplied(t *testing.T) {
+	v := setup(t)
+	t.Cleanup(func() { v.eng.SettingsChanged(t.Context(), store.DefaultSettings()) })
+	if code, msg := putSettings(v, func(m map[string]any) { m["protect"] = []string{"198.51.100.4"} }); code != 200 {
+		t.Fatalf("got %d %s", code, msg)
+	}
+	if w := v.do("POST", "/api/v1/bans", `{"network":"198.51.100.4"}`, lan, nil); w.Code != 400 {
+		t.Fatalf("protected address banned: %d", w.Code)
+	}
+}
+
+func TestSummaryCountryAndAgent(t *testing.T) {
+	v := setupX(t, func(*store.Store, *engine.Engine) Extras {
+		return Extras{TraefikNoAgent: func() bool { return true }}
+	})
+	var got struct {
+		Dropped        map[string]uint64 `json:"dropped"`
+		TraefikNoAgent bool              `json:"traefikNoAgent"`
+	}
+	v.get(t, "/api/v1/summary", &got)
+	if _, ok := got.Dropped["country"]; !ok || !got.TraefikNoAgent {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestCountriesEmptyWithoutDB(t *testing.T) {
+	v := setup(t)
+	var got []map[string]string
+	v.get(t, "/api/v1/countries", &got)
+	if got == nil || len(got) != 0 {
+		t.Fatalf("got %v", got)
+	}
+}

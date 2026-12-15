@@ -2,6 +2,7 @@
 package web
 
 import (
+	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"io/fs"
@@ -31,40 +32,49 @@ type Server struct {
 	geo   *geo.DB
 	allow []netip.Prefix
 	hosts map[string]bool
+	token string // API token; "": none
 }
 
 // allowNets are the client networks that may use the page; hosts are the Host
-// header values it may be opened with (DNS rebinding guard).
-func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, g *geo.DB, allowNets []netip.Prefix, hosts []string) http.Handler {
-	s := &Server{info: info, x: x, st: st, eng: eng, geo: g, allow: allowNets, hosts: map[string]bool{}}
+// header values it may be opened with (DNS rebinding guard); token lets scripts
+// change things without the page (sent as "Authorization: Bearer <token>").
+func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, g *geo.DB, allowNets []netip.Prefix, hosts []string, token string) http.Handler {
+	s := &Server{info: info, x: x, st: st, eng: eng, geo: g, allow: allowNets, hosts: map[string]bool{}, token: token}
 	for _, h := range hosts {
 		s.hosts[strings.ToLower(strings.TrimSpace(h))] = true
 	}
 	mux := http.NewServeMux()
 	sub, _ := fs.Sub(static, "static")
 	mux.Handle("GET /", http.FileServerFS(sub))
-	mux.HandleFunc("GET /api/summary", s.summary)
-	mux.HandleFunc("GET /api/stats", s.stats)
-	mux.HandleFunc("GET /api/bans", s.listBans)
-	mux.HandleFunc("GET /api/bans/detail", s.banDetail)
-	mux.HandleFunc("POST /api/bans", s.addBan)
-	mux.HandleFunc("PUT /api/bans", s.editBan)
-	mux.HandleFunc("DELETE /api/bans", s.unban)
-	mux.HandleFunc("GET /api/allow", s.listAllow)
-	mux.HandleFunc("POST /api/allow", s.addAllow)
-	mux.HandleFunc("DELETE /api/allow", s.delAllow)
-	mux.HandleFunc("GET /api/settings", s.getSettings)
-	mux.HandleFunc("PUT /api/settings", s.putSettings)
-	mux.HandleFunc("GET /api/activity", s.activity)
-	mux.HandleFunc("GET /api/pending", s.pending)
-	mux.HandleFunc("GET /api/blocklists", s.listBlocklists)
-	mux.HandleFunc("POST /api/blocklists", s.addBlocklist)
-	mux.HandleFunc("PUT /api/blocklists", s.switchBlocklist)
-	mux.HandleFunc("DELETE /api/blocklists", s.delBlocklist)
-	mux.HandleFunc("POST /api/blocklists/refresh", s.refreshBlocklists)
-	mux.HandleFunc("GET /api/notify", s.getNotify)
-	mux.HandleFunc("PUT /api/notify", s.putNotify)
-	mux.HandleFunc("POST /api/notify/test", s.testNotify)
+	mux.HandleFunc("GET /api/v1/summary", s.summary)
+	mux.HandleFunc("GET /api/v1/stats", s.stats)
+	mux.HandleFunc("GET /api/v1/bans", s.listBans)
+	mux.HandleFunc("GET /api/v1/bans/detail", s.banDetail)
+	mux.HandleFunc("POST /api/v1/bans", s.addBan)
+	mux.HandleFunc("PUT /api/v1/bans", s.editBan)
+	mux.HandleFunc("DELETE /api/v1/bans", s.unban)
+	mux.HandleFunc("GET /api/v1/allow", s.listAllow)
+	mux.HandleFunc("POST /api/v1/allow", s.addAllow)
+	mux.HandleFunc("DELETE /api/v1/allow", s.delAllow)
+	mux.HandleFunc("GET /api/v1/settings", s.getSettings)
+	mux.HandleFunc("PUT /api/v1/settings", s.putSettings)
+	mux.HandleFunc("GET /api/v1/activity", s.activity)
+	mux.HandleFunc("GET /api/v1/pending", s.pending)
+	mux.HandleFunc("GET /api/v1/blocklists", s.listBlocklists)
+	mux.HandleFunc("POST /api/v1/blocklists", s.addBlocklist)
+	mux.HandleFunc("PUT /api/v1/blocklists", s.switchBlocklist)
+	mux.HandleFunc("DELETE /api/v1/blocklists", s.delBlocklist)
+	mux.HandleFunc("POST /api/v1/blocklists/refresh", s.refreshBlocklists)
+	mux.HandleFunc("GET /api/v1/notify", s.getNotify)
+	mux.HandleFunc("PUT /api/v1/notify", s.putNotify)
+	mux.HandleFunc("POST /api/v1/notify/test", s.testNotify)
+	mux.HandleFunc("GET /api/v1/info", s.apiInfo)
+	mux.HandleFunc("GET /api/v1/services", s.listServices)
+	mux.HandleFunc("POST /api/v1/services", s.addService)
+	mux.HandleFunc("PUT /api/v1/services", s.editService)
+	mux.HandleFunc("DELETE /api/v1/services", s.delService)
+	mux.HandleFunc("POST /api/v1/services/answer", s.answerPorts)
+	mux.HandleFunc("GET /api/v1/countries", s.countries)
 	return s.guard(mux)
 }
 
@@ -90,7 +100,13 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			http.Error(w, "unknown host name; add it to ALLOWED_HOSTS", http.StatusForbidden)
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && !sameOrigin(r) {
+		if h := r.Header.Get("Authorization"); h != "" {
+			// a script: the token replaces the page check; a wrong one never falls back to it
+			if s.token == "" || subtle.ConstantTimeCompare([]byte(h), []byte("Bearer "+s.token)) != 1 {
+				writeErr(w, http.StatusUnauthorized, "wrong or missing API token")
+				return
+			}
+		} else if r.Method != http.MethodGet && r.Method != http.MethodHead && !sameOrigin(r) {
 			writeErr(w, http.StatusForbidden, "request did not come from the bouncer page")
 			return
 		}

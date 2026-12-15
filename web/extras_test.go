@@ -51,10 +51,10 @@ func TestBlocklistsAPI(t *testing.T) {
 	var pushes []string
 	srv := remote(t, &pushes)
 	v := setupX(t, extras(srv))
-	if w := v.do("POST", "/api/blocklists", `{"name":"mine","url":"ftp://x/y"}`, lan, nil); w.Code != 400 {
+	if w := v.do("POST", "/api/v1/blocklists", `{"name":"mine","url":"ftp://x/y"}`, lan, nil); w.Code != 400 {
 		t.Fatalf("ftp got %d", w.Code)
 	}
-	w := v.do("POST", "/api/blocklists", `{"name":"mine","url":"`+srv.URL+`/list.txt"}`, lan, nil)
+	w := v.do("POST", "/api/v1/blocklists", `{"name":"mine","url":"`+srv.URL+`/list.txt"}`, lan, nil)
 	if w.Code != 201 {
 		t.Fatalf("add got %d %s", w.Code, w.Body)
 	}
@@ -68,24 +68,24 @@ func TestBlocklistsAPI(t *testing.T) {
 			Error   string `json:"error"`
 		} `json:"firewall"`
 	}
-	v.get(t, "/api/blocklists", &got)
+	v.get(t, "/api/v1/blocklists", &got)
 	if len(got.Lists) != 7 || got.Lists[6].Entries != 1 || got.Firewall.Entries != 1 {
 		t.Fatalf("got %+v", got)
 	}
 	id := got.Lists[6].ID
-	if w := v.do("PUT", "/api/blocklists", `{"id":`+itoa(id)+`,"on":false}`, lan, nil); w.Code != 200 {
+	if w := v.do("PUT", "/api/v1/blocklists", `{"id":`+itoa(id)+`,"on":false}`, lan, nil); w.Code != 200 {
 		t.Fatalf("switch got %d %s", w.Code, w.Body)
 	}
 	if strings.Contains(v.fw.last(), "203.0.113.0/24") {
 		t.Fatal("switched-off list still applied")
 	}
-	if w := v.do("DELETE", "/api/blocklists?id="+itoa(got.Lists[0].ID), "", lan, nil); w.Code != 400 {
+	if w := v.do("DELETE", "/api/v1/blocklists?id="+itoa(got.Lists[0].ID), "", lan, nil); w.Code != 400 {
 		t.Fatalf("deleting a built-in list got %d", w.Code)
 	}
-	if w := v.do("DELETE", "/api/blocklists?id="+itoa(id), "", lan, nil); w.Code != 200 {
+	if w := v.do("DELETE", "/api/v1/blocklists?id="+itoa(id), "", lan, nil); w.Code != 200 {
 		t.Fatalf("delete got %d %s", w.Code, w.Body)
 	}
-	if w := v.do("POST", "/api/blocklists/refresh", "", lan, nil); w.Code != 200 {
+	if w := v.do("POST", "/api/v1/blocklists/refresh", "", lan, nil); w.Code != 200 {
 		t.Fatalf("refresh got %d", w.Code)
 	}
 }
@@ -94,27 +94,27 @@ func TestNotifyAPI(t *testing.T) {
 	var pushes []string
 	srv := remote(t, &pushes)
 	v := setupX(t, extras(srv))
-	if w := v.do("PUT", "/api/notify", `{"discordURL":"https://evil.example/hook"}`, lan, nil); w.Code != 400 {
+	if w := v.do("PUT", "/api/v1/notify", `{"discordURL":"https://evil.example/hook"}`, lan, nil); w.Code != 400 {
 		t.Fatalf("bad discord got %d", w.Code)
 	}
-	if w := v.do("PUT", "/api/notify", `{"ntfyURL":"`+srv.URL+`/topic","ntfyToken":"tk_secret"}`, lan, nil); w.Code != 200 {
+	if w := v.do("PUT", "/api/v1/notify", `{"ntfyURL":"`+srv.URL+`/topic","ntfyToken":"tk_secret"}`, lan, nil); w.Code != 200 {
 		t.Fatalf("save got %d %s", w.Code, w.Body)
 	}
-	body := v.do("GET", "/api/notify", "", lan, nil).Body.String()
+	body := v.do("GET", "/api/v1/notify", "", lan, nil).Body.String()
 	if strings.Contains(body, "tk_secret") || strings.Contains(body, "/topic") || !strings.Contains(body, `"ntfy":true`) {
 		t.Fatalf("GET shows %s", body)
 	}
-	if w := v.do("POST", "/api/notify/test", `{"channel":"ntfy"}`, lan, nil); w.Code != 200 || len(pushes) != 1 || !strings.Contains(pushes[0], "bouncer") {
+	if w := v.do("POST", "/api/v1/notify/test", `{"channel":"ntfy"}`, lan, nil); w.Code != 200 || len(pushes) != 1 || !strings.Contains(pushes[0], "bouncer") {
 		t.Fatalf("test got %d %s, pushes %v", w.Code, w.Body, pushes)
 	}
-	if w := v.do("POST", "/api/notify/test", `{"channel":"discord"}`, lan, nil); w.Code != 400 {
+	if w := v.do("POST", "/api/v1/notify/test", `{"channel":"discord"}`, lan, nil); w.Code != 400 {
 		t.Fatalf("unset discord got %d", w.Code)
 	}
-	v.do("PUT", "/api/notify", `{"discordURL":""}`, lan, nil)
+	v.do("PUT", "/api/v1/notify", `{"discordURL":""}`, lan, nil)
 	if c := notify.Load(v.st); c.NtfyToken != "tk_secret" {
 		t.Fatalf("config %+v", c)
 	}
-	v.do("PUT", "/api/notify", `{"ntfyURL":"","ntfyToken":""}`, lan, nil)
+	v.do("PUT", "/api/v1/notify", `{"ntfyURL":"","ntfyToken":""}`, lan, nil)
 	if c := notify.Load(v.st); c != (notify.Config{}) {
 		t.Fatalf("not cleared %+v", c)
 	}

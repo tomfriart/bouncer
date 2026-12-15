@@ -8,7 +8,8 @@ data/
 *.bak*
 # local work notes
 .superpowers/
-docs/
+docs/*
+!docs/api.md
 /bouncer
 .DS_Store
 go.sh

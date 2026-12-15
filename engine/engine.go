@@ -420,7 +420,7 @@ func (e *Engine) SaveDropped(c firewall.Counters) {
 			lists[id] += n
 			continue
 		}
-		if name == "ban" || name == "scan" {
+		if name == "ban" || name == "scan" || name == "country" {
 			var old uint64
 			if v, _ := e.St.Get("dropped:" + name); v != "" {
 				fmt.Sscan(v, &old)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strconv"
+	"strings"
 	"time"
 
 	"bouncer/detect"
@@ -67,11 +68,16 @@ func (e *Engine) Detect(ctx context.Context) {
 	}
 }
 
-// Services returns the services of the latest build and the detection error.
+// Services builds the services now and returns them with the detection error.
 func (e *Engine) Services() (services.Result, string) {
+	r, err := e.buildServices(e.now(), false)
 	e.smu.Lock()
-	defer e.smu.Unlock()
-	return e.det.last, e.det.err
+	msg := e.det.err
+	e.smu.Unlock()
+	if err != nil {
+		msg = strings.TrimPrefix(msg+"; "+err.Error(), "; ")
+	}
+	return r, msg
 }
 
 // buildServices puts the found ports, the services added by hand and the
