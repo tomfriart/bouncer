@@ -116,19 +116,18 @@ func (f *fakeRunner) Delete() error              { f.deleted++; return nil }
 func (f *fakeRunner) ListJSON() ([]byte, error)  { return []byte(f.json), nil }
 func (f *fakeRunner) ListNAT() ([][]byte, error) { return nil, nil }
 
-func TestApplyCheckFails(t *testing.T) {
-	r := &fakeRunner{checkErr: errors.New("syntax error")}
+// One transaction: nft refuses a bad script as a whole and the old table stays, so
+// there is no separate check run (it doubled the time of every write).
+func TestApplyFails(t *testing.T) {
+	r := &fakeRunner{applyErr: errors.New("syntax error"), checkErr: errors.New("check must not run")}
 	tb := &Table{R: r}
-	if err := tb.Apply(full); err == nil {
-		t.Fatal("no error")
-	}
-	if len(r.applied) != 0 {
-		t.Fatal("applied after a failed check")
+	if err := tb.Apply(full); err == nil || !strings.Contains(err.Error(), "syntax error") {
+		t.Fatalf("got %v", err)
 	}
 	if msg, at := tb.LastError(); !strings.Contains(msg, "syntax error") || at == 0 {
 		t.Fatalf("LastError = %q %d", msg, at)
 	}
-	r.checkErr = nil
+	r.applyErr, r.checkErr = nil, nil
 	if err := tb.Apply(full); err != nil {
 		t.Fatal(err)
 	}
@@ -300,5 +299,33 @@ func TestListJSONOnlyTheChain(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(dir, "args"))
 	if got := strings.TrimSpace(string(b)); got != "-j list chain inet bouncer pre" {
 		t.Fatalf("nft %s", got)
+	}
+}
+
+// With real nft (in a container of its own): a broken script is refused as a
+// whole and the table written before stays, which is why Apply needs no
+// separate check run.
+func TestApplyAtomicRealNft(t *testing.T) {
+	if os.Getenv("REAL_NFT") == "" {
+		t.Skip("set REAL_NFT=1, in a container of its own")
+	}
+	n := NFT{}
+	if err := n.Apply(Script(full)); err != nil {
+		t.Fatal(err)
+	}
+	broken := strings.Replace(Script(full), "203.0.113.5", "203.0.113.999", 1)
+	if err := n.Apply(broken); err == nil {
+		t.Fatal("broken script accepted")
+	}
+	js, err := n.ListJSON()
+	if err != nil {
+		t.Fatalf("table gone after a refused script: %v", err)
+	}
+	if c, _ := ParseCounters(js); len(c) == 0 {
+		t.Fatal("old table's rules gone")
+	}
+	out, _ := n.run("", "list", "set", "inet", "bouncer", "ban4")
+	if !strings.Contains(string(out), "203.0.113.5") {
+		t.Fatalf("old ban set gone:\n%s", out)
 	}
 }

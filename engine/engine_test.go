@@ -44,6 +44,7 @@ func (f *fakeSource) Poll(ctx context.Context, cursor string) ([]event.Event, st
 }
 
 type fakeRunner struct {
+	applyErr error
 	deleted  int
 	applied  []string
 	checkErr error
@@ -52,8 +53,14 @@ type fakeRunner struct {
 }
 
 func (f *fakeRunner) Check(s string) error { return f.checkErr }
-func (f *fakeRunner) Apply(s string) error { f.applied = append(f.applied, s); return nil }
-func (f *fakeRunner) Delete() error        { f.deleted++; return nil }
+func (f *fakeRunner) Apply(s string) error {
+	if f.applyErr != nil {
+		return f.applyErr
+	}
+	f.applied = append(f.applied, s)
+	return nil
+}
+func (f *fakeRunner) Delete() error { f.deleted++; return nil }
 func (f *fakeRunner) ListJSON() ([]byte, error) {
 	return nil, errors.New("no table")
 }
@@ -256,13 +263,13 @@ func TestApplyOnlyOnChange(t *testing.T) {
 
 func TestNftFailureRaisesAlert(t *testing.T) {
 	v := setup(t, true)
-	v.fw.checkErr = errors.New("Error: syntax error")
+	v.fw.applyErr = errors.New("Error: syntax error")
 	v.e.Reconcile(v.ctx)
 	v.e.Reconcile(v.ctx)
 	if len(*v.sent) != 1 || !strings.Contains((*v.sent)[0].title, "firewall") {
 		t.Fatalf("sent %+v", *v.sent)
 	}
-	v.fw.checkErr = nil
+	v.fw.applyErr = nil
 	v.e.Reconcile(v.ctx)
 	if len(*v.sent) != 2 || !strings.HasPrefix((*v.sent)[1].title, "Resolved") {
 		t.Fatalf("sent %+v", *v.sent)

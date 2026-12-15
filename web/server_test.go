@@ -83,7 +83,7 @@ func setupT(t *testing.T, extras func(*store.Store, *engine.Engine) Extras, toke
 	t.Cleanup(func() { detect.SetHome(nil) })
 	eng := &engine.Engine{St: st, Sources: []engine.Source{fakeSource{"sshd"}}, Table: &firewall.Table{R: fw}, Home: res,
 		LogGroup: 7, Log: quiet}
-	x := Extras{}
+	x := Extras{Sync: true} // table writes before the answer, so tests can look at them
 	if extras != nil {
 		x = extras(st, eng)
 	}

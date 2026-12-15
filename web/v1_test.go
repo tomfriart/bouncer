@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"bouncer/detect"
 	"bouncer/engine"
@@ -549,5 +550,33 @@ func TestMailProvidersAPI(t *testing.T) {
 		if (p.ID == "proton" || p.ID == "google") && p.Networks != 1 {
 			t.Fatalf("not refreshed: %+v", got.Providers)
 		}
+	}
+}
+
+type slowRunner struct {
+	fakeRunner
+	release chan struct{}
+}
+
+func (s *slowRunner) Apply(script string) error { <-s.release; return s.fakeRunner.Apply(script) }
+
+// A change answers at once; the firewall table is written right after (it can
+// take seconds on a small server with big country and blocklist sets).
+func TestChangeAnswersBeforeTableWrite(t *testing.T) {
+	slow := &slowRunner{release: make(chan struct{})}
+	defer close(slow.release)
+	v := setupX(t, func(st *store.Store, eng *engine.Engine) Extras {
+		eng.Table.R = slow
+		return Extras{}
+	})
+	done := make(chan int, 1)
+	go func() { done <- v.do("POST", "/api/v1/allow", `{"network":"198.51.100.20"}`, lan, nil).Code }()
+	select {
+	case code := <-done:
+		if code >= 300 {
+			t.Fatalf("code %d", code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the answer waited for the table write")
 	}
 }

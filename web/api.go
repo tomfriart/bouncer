@@ -29,12 +29,15 @@ func (s *Server) ctx(r *http.Request) (context.Context, context.CancelFunc) {
 
 // reconcile writes store changes to the firewall table right away; a failure is
 // retried by the engine loop.
+// reconcile writes the firewall table after a change, after the answer: on a small
+// server with big country and blocklist sets that takes seconds. A failure shows
+// in the summary's firewall error (the page's red banner); bouncer retries.
 func (s *Server) reconcile(r *http.Request) string {
-	ctx, cancel := s.ctx(r)
-	defer cancel()
-	if err := s.eng.Reconcile(ctx); err != nil {
-		return "saved, but the firewall table could not be written yet (" + err.Error() + "); bouncer will retry"
-	}
+	s.background(func(ctx context.Context) {
+		if err := s.eng.Reconcile(ctx); err != nil {
+			s.eng.Log.Warn("firewall table after a change", "err", err)
+		}
+	})
 	return ""
 }
 

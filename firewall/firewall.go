@@ -334,15 +334,15 @@ func (t *Table) Apply(s Spec) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	script := Script(s)
-	err := t.R.Check(script)
-	if err == nil {
-		var old Counters
-		if js, lerr := t.R.ListJSON(); lerr == nil {
-			old, _ = ParseCounters(js)
-		}
-		if err = t.R.Apply(script); err == nil && t.OnReset != nil && len(old) > 0 {
-			t.OnReset(old)
-		}
+	// one transaction: a bad script is refused as a whole and the old table stays,
+	// so there is no separate check run (it doubled the time of every write)
+	var old Counters
+	if js, lerr := t.R.ListJSON(); lerr == nil {
+		old, _ = ParseCounters(js)
+	}
+	err := t.R.Apply(script)
+	if err == nil && t.OnReset != nil && len(old) > 0 {
+		t.OnReset(old)
 	}
 	now := time.Now().Unix()
 	if err != nil {
