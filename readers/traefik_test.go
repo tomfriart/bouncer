@@ -1,6 +1,8 @@
 package readers
 
 import (
+	"encoding/json"
+	"strings"
 	"fmt"
 	"testing"
 
@@ -10,7 +12,7 @@ import (
 var webRules = WebRules{ProbePaths: DefaultProbePaths, Ignore: DefaultIgnore}
 
 func tline(ip, path string, status int) string {
-	return fmt.Sprintf(`{"ClientHost":%q,"RequestHost":"app.example.com","RequestMethod":"GET","RequestPath":%q,"DownstreamStatus":%d,"StartUTC":"2026-12-13T09:00:01.5Z"}`, ip, path, status)
+	return fmt.Sprintf(`{"ClientHost":%q,"RequestHost":"app.example.com","RouterName":"app@docker","RequestMethod":"GET","RequestPath":%q,"DownstreamStatus":%d,"StartUTC":"2026-12-13T09:00:01.5Z"}`, ip, path, status)
 }
 
 func mustWeb(t *testing.T, line string) event.Event {
@@ -103,4 +105,82 @@ func TestTraefikMissingTimeUsesNow(t *testing.T) {
 	if !ok || ev.Time == 0 {
 		t.Fatalf("got %+v %v", ev, ok)
 	}
+}
+
+var rules02 = WebRules{ProbePaths: DefaultProbePaths, Ignore: DefaultIgnore, Exploits: DefaultExploits, Agents: DefaultAgents}
+
+func parse02(t *testing.T, line string, r WebRules) (event.Event, bool) {
+	t.Helper()
+	return ParseTraefik(line, r)
+}
+
+func jline(fields map[string]any) string {
+	fields["ClientHost"] = "203.0.113.5"
+	fields["StartUTC"] = "2026-12-13T09:00:01.5Z"
+	b, _ := json.Marshal(fields)
+	return string(b)
+}
+
+func TestParseTraefikExploitInQuery(t *testing.T) {
+	ev, ok := parse02(t, jline(map[string]any{"RequestPath": "/search?q=${jndi:ldap://x}", "RouterName": "r", "DownstreamStatus": 200}), rules02)
+	if !ok || ev.Kind != event.Exploit || !strings.HasPrefix(ev.Detail, "${jndi:") {
+		t.Fatalf("got %+v %v", ev, ok)
+	}
+}
+
+func TestParseTraefikAgent(t *testing.T) {
+	ev, ok := parse02(t, jline(map[string]any{"RequestPath": "/", "RouterName": "r", "DownstreamStatus": 200, "request_User-Agent": "Mozilla/5.0 zgrab/0.x"}), rules02)
+	if !ok || ev.Kind != event.Agent {
+		t.Fatalf("got %+v %v", ev, ok)
+	}
+	if _, ok := parse02(t, jline(map[string]any{"RequestPath": "/", "RouterName": "r", "DownstreamStatus": 200, "request_User-Agent": "Go-http-client/1.1"}), rules02); ok {
+		t.Fatal("Go-http-client counted")
+	}
+}
+
+func TestParseTraefikNoHost(t *testing.T) {
+	ev, ok := parse02(t, jline(map[string]any{"RequestPath": "/", "RequestHost": "203.0.113.9", "DownstreamStatus": 404}), rules02)
+	if !ok || ev.Kind != event.NoHost || ev.Detail != "203.0.113.9" {
+		t.Fatalf("missing router: %+v %v", ev, ok)
+	}
+	r := rules02
+	r.CatchAll = []string{"catchall@file"}
+	if ev, ok := parse02(t, jline(map[string]any{"RequestPath": "/", "RequestHost": "x.example.net", "RouterName": "catchall@file", "DownstreamStatus": 404}), r); !ok || ev.Kind != event.NoHost {
+		t.Fatalf("catch-all: %+v %v", ev, ok)
+	}
+	if ev, ok := parse02(t, jline(map[string]any{"RequestPath": "/missing", "RouterName": "app@docker", "DownstreamStatus": 404}), rules02); !ok || ev.Kind != event.Web {
+		t.Fatalf("routed 404: %+v %v", ev, ok)
+	}
+}
+
+func TestParseTraefikPrecedence(t *testing.T) {
+	if ev, _ := parse02(t, jline(map[string]any{"RequestPath": "/.env?x=../../etc/passwd", "RouterName": "r", "DownstreamStatus": 404}), rules02); ev.Kind != event.Exploit {
+		t.Fatalf("want exploit, got %+v", ev)
+	}
+	if ev, _ := parse02(t, jline(map[string]any{"RequestPath": "/.env", "DownstreamStatus": 404}), rules02); ev.Kind != event.Probe {
+		t.Fatalf("want probe, got %+v", ev)
+	}
+}
+
+func TestParseTraefikCodes(t *testing.T) {
+	r := rules02
+	r.Codes = []int{429}
+	if ev, ok := parse02(t, jline(map[string]any{"RequestPath": "/x", "RouterName": "r", "DownstreamStatus": 429}), r); !ok || ev.Kind != event.Web {
+		t.Fatalf("429: %+v %v", ev, ok)
+	}
+	if _, ok := parse02(t, jline(map[string]any{"RequestPath": "/x", "RouterName": "r", "DownstreamStatus": 404}), r); ok {
+		t.Fatal("404 counted with codes [429]")
+	}
+}
+
+func TestParseTraefikHostile(t *testing.T) {
+	big := strings.Repeat("A", 1<<20) + " nuclei"
+	ev, ok := parse02(t, jline(map[string]any{"RequestPath": "/", "RouterName": "r", "DownstreamStatus": 200, "request_User-Agent": big}), rules02)
+	if !ok || ev.Kind != event.Agent || len(ev.Detail) > 120 {
+		t.Fatalf("big UA: kind %v ok %v len %d", ev.Kind, ok, len(ev.Detail))
+	}
+	if ev, ok := parse02(t, jline(map[string]any{"RequestPath": "/%zz/../x", "RouterName": "r", "DownstreamStatus": 200}), rules02); !ok || ev.Kind != event.Exploit {
+		t.Fatalf("bad escape: %+v %v", ev, ok)
+	}
+	parse02(t, "{\"ClientHost\":\"203.0.113.5\",\"RequestPath\":\"/\xff\xfe\",\"DownstreamStatus\":404}", rules02)
 }

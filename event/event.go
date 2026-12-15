@@ -11,10 +11,14 @@ const (
 	Probe Kind = "probe" // a web request for a known weak spot (/.env, /wp-login.php…)
 	Web   Kind = "web"   // a refused web request (400, 401, 403, 404)
 	Login Kind = "login" // a failed Pangolin login
+
+	Exploit Kind = "exploit" // a web request carrying an exploit string (${jndi:, ../, /etc/passwd…)
+	Agent   Kind = "agent"   // a web request from a known scanner tool (by its User-Agent)
+	NoHost  Kind = "nohost"  // a web request for a site this server doesn't have (bare IP, unknown host)
 )
 
 // Kinds lists every kind, in the order the page shows them.
-var Kinds = []Kind{Scan, SSH, Probe, Web, Login}
+var Kinds = []Kind{Scan, SSH, Probe, Exploit, Agent, NoHost, Web, Login}
 
 type Event struct {
 	Time   int64  `json:"time"`

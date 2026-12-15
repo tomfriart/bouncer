@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,12 +16,25 @@ import (
 type WebRules struct {
 	ProbePaths []string // case-insensitive; "/x" matches a path prefix, "*.php" a suffix, "x" a substring
 	Ignore     []string // path prefixes never counted as refused requests (Pangolin's own login pages…)
+	Exploits   []string // substrings of the decoded path and query, case-insensitive
+	Agents     []string // substrings of the User-Agent, case-insensitive
+	CatchAll   []string // router names that mean "no site matched" (besides an empty RouterName)
+	Codes      []int    // statuses that count as refused requests; nil: DefaultCodes
 }
 
 var DefaultProbePaths = []string{"/.env", "/.git", "/wp-login.php", "/wp-admin", "/xmlrpc.php", "phpmyadmin", "/cgi-bin/",
 	"/vendor/phpunit", "/boaform", "/HNAP1", "/actuator", "/.aws", "/server-status", "/owa/", "/remote/login", "*.php"}
 
 var DefaultIgnore = []string{"/api/v1/", "/auth/", "/_next/", "/favicon.ico", "/robots.txt", "/apple-touch-icon"}
+
+var DefaultCodes = []int{400, 401, 403, 404}
+
+var DefaultExploits = []string{"${jndi:", "../", "..%2f", "/etc/passwd", "/bin/sh", "/bin/bash", "cmd.exe", "eval-stdin.php",
+	"wget http", "curl http", "base64_decode", "<script", "union select", ";cat "}
+
+// DefaultAgents never holds Go-http-client: Pangolin's newt uses it.
+var DefaultAgents = []string{"zgrab", "masscan", "nuclei", "sqlmap", "nikto", "Nmap Scripting Engine", "gobuster", "dirbuster",
+	"ffuf", "wpscan", "l9explore"}
 
 // IsProbe reports whether path matches one of the probe patterns.
 func IsProbe(path string, patterns []string) bool {
@@ -45,14 +60,29 @@ func IsProbe(path string, patterns []string) bool {
 	return false
 }
 
+// firstIn returns the first entry of list that s (lower-cased) contains.
+func firstIn(s string, list []string) (string, bool) {
+	for _, x := range list {
+		if x = strings.TrimSpace(x); x != "" && strings.Contains(s, strings.ToLower(x)) {
+			return x, true
+		}
+	}
+	return "", false
+}
+
 // ParseTraefik reads one line of Traefik's JSON access log. Only ClientHost (the
-// connection's source) is trusted; forwarded-for headers are ignored.
+// connection's source) is trusted; forwarded-for headers are ignored. A line
+// gives at most one event, the first that matches: exploit string, scanner
+// tool, probe, no matching site, refused request.
 func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	var in struct {
 		ClientHost       string
 		RequestPath      string
+		RequestHost      string
+		RouterName       string
 		DownstreamStatus int
 		StartUTC         string
+		UserAgent        string `json:"request_User-Agent"`
 	}
 	if err := json.Unmarshal([]byte(line), &in); err != nil {
 		return event.Event{}, false
@@ -61,23 +91,44 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	if err != nil {
 		return event.Event{}, false
 	}
-	path, _, _ := strings.Cut(strings.ToValidUTF8(in.RequestPath, "�"), "?")
+	full := strings.ToValidUTF8(in.RequestPath, "�")
+	path, _, _ := strings.Cut(full, "?")
 	ev := event.Event{IP: a.Unmap().String(), Source: "traefik", Raw: event.Clean(line), Time: time.Now().Unix()}
 	if t, err := time.Parse(time.RFC3339Nano, in.StartUTC); err == nil {
 		ev.Time = t.Unix()
 	}
-	switch {
-	case IsProbe(path, r.ProbePaths):
+	decoded := full
+	if d, err := url.PathUnescape(full); err == nil {
+		decoded = strings.ToValidUTF8(d, "�")
+	}
+	codes := r.Codes
+	if codes == nil {
+		codes = DefaultCodes
+	}
+	if m, ok := firstIn(strings.ToLower(decoded), r.Exploits); ok {
+		ev.Kind, ev.Detail = event.Exploit, cut(m+" in "+full, maxDetail)
+		return ev, true
+	}
+	if _, ok := firstIn(strings.ToLower(in.UserAgent), r.Agents); ok {
+		ev.Kind, ev.Detail = event.Agent, cut(strings.ToValidUTF8(in.UserAgent, "�"), maxDetail)
+		return ev, true
+	}
+	if IsProbe(path, r.ProbePaths) {
 		ev.Kind, ev.Detail = event.Probe, cut(path, maxDetail)
-	case in.DownstreamStatus == 400 || in.DownstreamStatus == 401 || in.DownstreamStatus == 403 || in.DownstreamStatus == 404:
-		for _, ig := range r.Ignore {
-			if ig = strings.TrimSpace(ig); ig != "" && strings.HasPrefix(strings.ToLower(path), strings.ToLower(ig)) {
-				return event.Event{}, false
-			}
-		}
-		ev.Kind, ev.Detail = event.Web, cut(fmt.Sprintf("%d %s", in.DownstreamStatus, path), maxDetail)
-	default:
+		return ev, true
+	}
+	if in.RouterName == "" || slices.Contains(r.CatchAll, in.RouterName) {
+		ev.Kind, ev.Detail = event.NoHost, cut(strings.ToValidUTF8(in.RequestHost, "�"), maxDetail)
+		return ev, true
+	}
+	if !slices.Contains(codes, in.DownstreamStatus) {
 		return event.Event{}, false
 	}
+	for _, ig := range r.Ignore {
+		if ig = strings.TrimSpace(ig); ig != "" && strings.HasPrefix(strings.ToLower(path), strings.ToLower(ig)) {
+			return event.Event{}, false
+		}
+	}
+	ev.Kind, ev.Detail = event.Web, cut(fmt.Sprintf("%d %s", in.DownstreamStatus, path), maxDetail)
 	return ev, true
 }
