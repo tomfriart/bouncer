@@ -731,5 +731,11 @@ func (e *Engine) addBans(ds []store.Decision) {
 	if err := e.Table.AddBans(ps); err != nil {
 		e.Log.Warn("quick ban add failed, writing the whole table", "err", err)
 		e.addFailed = true
+		return
 	}
+	// the live table now differs from the last full write: the next one must
+	// not be skipped as unchanged (it also undoes an add an unban raced)
+	e.mu.Lock()
+	e.lastHash = [32]byte{}
+	e.mu.Unlock()
 }

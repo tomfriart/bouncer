@@ -355,7 +355,7 @@ reached in. These defaults apply until you change them.
 | Error codes | `400, 403, 404` | comma separated, 100–599 |
 | Pangolin logins | 10 within 15 minutes | failed logins on Pangolin |
 | Probe paths list | about 150: secret files (`/.env`, `/.git`, `/.ssh`, `/.aws`, `/id_rsa`, `/wp-config`), tool settings, backups and dumps (`*.sql`, `*.zip`), `*.php` and more | `/path` matches the start, `*.ext` the end (only when the answer is 404), anything else matches anywhere |
-| Never web errors | `/favicon.ico`, `/robots.txt`, `/_next/`, `/remote.php/dav/` and more | paths whose errors are never counted, and that never count as probes |
+| Never web errors | `/favicon.ico`, `/robots.txt`, `/_next/`, Nextcloud's WebDAV and share paths and more | paths whose errors are never counted, and that never count as probes |
 | Exploit string list | `${jndi:`, `../`, `/etc/passwd`, `union select` and more | spaces count |
 | Scanner tool list | `zgrab`, `masscan`, `nuclei`, `sqlmap` and more | |
 | Catch-all routers | none | Traefik router names that answer requests for unknown sites |

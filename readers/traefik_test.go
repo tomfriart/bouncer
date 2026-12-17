@@ -225,6 +225,7 @@ func TestProbeSuffixNeeds404(t *testing.T) {
 // old.php or backup.zip gets a 404 and must never count as a probe.
 func TestProbeNotUnderIgnoredPaths(t *testing.T) {
 	for _, p := range []string{"/remote.php/dav/files/me/site/old.php", "/remote.php/dav/files/me/backup.zip",
+		"/remote.php/webdav/Documents/config.ini", "/public.php/webdav/Thumbs.db", "/index.php/s/AbC123/download/x.zip", "/s/AbC123/old.php",
 		"/public.php/dav/files/abc/notes.log", "/remote.php/dav/files/me/project/.env"} {
 		if ev, ok := ParseTraefik(tline("203.0.113.5", p, 404), webRules); ok {
 			t.Errorf("%s counted: %+v", p, ev)

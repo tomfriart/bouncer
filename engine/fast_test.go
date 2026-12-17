@@ -2,6 +2,8 @@ package engine
 
 import (
 	"errors"
+
+	"bouncer/store"
 	"strings"
 	"testing"
 )
@@ -70,3 +72,24 @@ func TestStepAddFailsFullWriteNext(t *testing.T) {
 }
 
 var errTest = errors.New("test failure")
+
+// A quick add changes the live table behind the full write's back (an unban
+// may have raced it), so the next full write must not be skipped as unchanged:
+// it puts the table back in line with the store.
+func TestQuickAddForcesNextFullWrite(t *testing.T) {
+	v := setup(t, false)
+	v.e.Reconcile(v.ctx)
+	n := len(v.fw.applied)
+	v.e.Reconcile(v.ctx)
+	if len(v.fw.applied) != n {
+		t.Fatal("unchanged table written again")
+	}
+	var d store.Decision
+	d.Network, d.Applied = "203.0.113.14/32", true // decided, then unbanned before the add
+	v.e.addBans([]store.Decision{d})
+	n = len(v.fw.applied)
+	v.e.Reconcile(v.ctx)
+	if len(v.fw.applied) != n+1 || strings.Contains(banSet(v.fw.applied[n]), "203.0.113.14") {
+		t.Fatalf("stale add not overwritten: %q", v.fw.applied[n:])
+	}
+}

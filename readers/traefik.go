@@ -53,9 +53,9 @@ var DefaultProbePaths = []string{
 }
 
 // DefaultIgnore: paths never counted as probes or refused requests. Nextcloud's
-// file paths can hold any file name.
+// file paths and share links can hold any file name.
 var DefaultIgnore = []string{"/api/v1/", "/auth/", "/_next/", "/favicon.ico", "/robots.txt", "/apple-touch-icon",
-	"/remote.php/dav/", "/public.php/dav/"}
+	"/remote.php/dav/", "/public.php/dav/", "/remote.php/webdav/", "/public.php/webdav/", "/index.php/s/", "/s/"}
 
 // 401 is left out: apps with an expired login retry it non-stop
 var DefaultCodes = []int{400, 403, 404}
