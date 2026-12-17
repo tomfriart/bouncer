@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // SourceHealth is one reader's state, for the page and the alerts.
@@ -141,6 +142,36 @@ func (e *Engine) RunChecks(ctx context.Context) {
 		case snap.Check != "down":
 			e.clear(ctx, key, name+" is running again.")
 		}
+	}
+	e.checkRouting(ctx)
+}
+
+// routingKey: the alert for sites without routes
+const routingKey = "sites without routes"
+
+// routingFresh: a miss this recent means the sites are still without routes
+const routingFresh = 2 * 60
+
+// checkRouting alerts when the owner's sites have found no route for
+// checkAfter (Pangolin down or restarting for long), and when they answer again.
+func (e *Engine) checkRouting(ctx context.Context) {
+	down, now := e.RoutingDown(), e.now()
+	if down == 0 {
+		e.routingSince.Store(0)
+		e.clear(ctx, routingKey, "Your sites answer again, or nobody asked for one for 15 minutes.") // sends only after a problem was sent
+		return
+	}
+	// the rules wait 15 minutes after the last miss; the alert counts only
+	// while misses keep coming, so a short restart sends nothing
+	if now-down > routingFresh {
+		e.routingSince.Store(0)
+		return
+	}
+	e.routingSince.CompareAndSwap(0, now)
+	if since := e.routingSince.Load(); now-since >= checkAfter {
+		e.problem(ctx, routingKey, "bouncer: Your sites have no route",
+			fmt.Sprintf("Visitors of your sites have found no route in Traefik for %d minutes, the last at %s. Pangolin is probably down or restarting. Bans for unknown names wait meanwhile.",
+				(now-since)/60, time.Unix(down, 0).Format("15:04")))
 	}
 }
 

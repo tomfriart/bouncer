@@ -1,0 +1,69 @@
+package web
+
+import (
+	"net/http"
+	"slices"
+)
+
+// The page's own choices, kept by bouncer so every browser opens on them.
+
+var statsPeriods = []string{"24h", "7", "30", "90", "365", "3650"} // the Period list on the page
+
+// activityKinds: the Show list on the Activity tab ("" is everything)
+var activityKinds = []string{"", "decision", "scan", "ssh", "probe", "exploit", "agent", "nohost", "web", "login"}
+
+type pref struct {
+	key, def string
+	ok       func(s *Server, v string) bool
+	err      string
+}
+
+func oneOf(list []string) func(*Server, string) bool {
+	return func(_ *Server, v string) bool { return slices.Contains(list, v) }
+}
+
+var prefs = []pref{
+	{"statsPeriod", "90", oneOf(statsPeriods), "unknown period"},
+	{"activityKind", "", oneOf(activityKinds), "unknown activity filter"},
+	{"logName", "", func(s *Server, v string) bool {
+		return v == "" || slices.ContainsFunc(s.x.Logs, func(l LogFile) bool { return l.Name == v })
+	}, "bouncer reads no log of that name"},
+}
+
+func (s *Server) getPrefs(w http.ResponseWriter, r *http.Request) {
+	out := map[string]string{}
+	for _, p := range prefs {
+		v, err := s.st.Get("pref:" + p.key)
+		if err != nil || !p.ok(s, v) { // never saved, or no longer offered
+			v = p.def
+		}
+		out[p.key] = v
+	}
+	writeJSON(w, 200, out)
+}
+
+// putPrefs takes the fields to change; all are checked before any is kept.
+func (s *Server) putPrefs(w http.ResponseWriter, r *http.Request) {
+	var in map[string]string
+	if !decode(w, r, &in) {
+		return
+	}
+	for k, v := range in {
+		i := slices.IndexFunc(prefs, func(p pref) bool { return p.key == k })
+		if i < 0 {
+			writeErr(w, 400, "unknown choice "+k)
+			return
+		}
+		if !prefs[i].ok(s, v) {
+			writeErr(w, 400, prefs[i].err)
+			return
+		}
+	}
+	for k, v := range in {
+		if err := s.st.Put("pref:"+k, v); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	s.getPrefs(w, r)
+}

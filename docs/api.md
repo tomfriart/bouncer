@@ -58,6 +58,13 @@ route for 2 or more addresses in the last 15 minutes (Pangolin restarting; the u
 `topNets`, `topCountries`, `uniqueIPs` and `suggest`: closed ports that 20 or more addresses
 tried in the last day, `[{"port": "8443/tcp", "addresses": 37}]`.
 
+### `GET /api/v1/prefs`, `PUT /api/v1/prefs`
+
+The page's choices bouncer keeps: `{"statsPeriod": "90", "activityKind": "", "logName": ""}`.
+`statsPeriod` is `24h`, `7`, `30`, `90`, `365` or `3650`; `activityKind` one of the Activity filters
+(`""` for everything); `logName` a log bouncer reads (`""` for the first). PUT takes the fields to
+change, checks them all before keeping any, and answers with all of them.
+
 ### `GET /api/v1/logs`
 
 Each log bouncer reads: `name`, `file` (the one read now), `size`, `rotated` (older copies next
@@ -108,6 +115,12 @@ Same body: changes the end date or the note of an active ban.
 ### `DELETE /api/v1/bans?network=203.0.113.5/32`
 
 Lifts a ban. `404` when it isn't banned.
+
+### `POST /api/v1/bans/unban`
+
+`{"networks": ["203.0.113.5", "198.51.100.0/24"]}` lifts several bans at once (at most 20000), in one
+table update; their ban lengths start over. Answers `{"unbanned": 1, "missing": 1}`: `missing` counts
+those that weren't banned.
 
 ## Allowlist
 

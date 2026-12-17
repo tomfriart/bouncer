@@ -71,6 +71,10 @@ and servers can make mistakes:
   look like someone guessing names. Once 2 or more addresses ask for a site that
   answered in the day before and find no route, every unknown-name rule waits
   until 15 minutes after the last such request, and the top of the page says so.
+- **Lifting many bans at once:** filter the Ban list by rule, by when it was
+  banned or by text, then use *Unban all shown*.
+- **Remembered choices:** the Statistics period, the Activity filter and the log
+  last opened are kept by bouncer, so every browser opens on them.
 - **Probe patterns that match a file ending** (`*.php`, `*.zip`) count only when the
   file doesn't exist (404), so PHP apps such as Nextcloud never trip them. Paths
   on the *never web errors* list (Nextcloud's `/remote.php/dav/` by default) never
@@ -146,7 +150,9 @@ A service can be exempted from the blocklists.
 Optionally bouncer sends a message to an [ntfy](https://ntfy.sh) topic or a
 Discord webhook (Settings, with test buttons), once per problem: a log that
 can't be read, a program behind one that stops (sshd, Traefik, UFW), a firewall table that can't be written, a
-home name that stops resolving, or country blocking that can't be built. A
+home name that stops resolving, or country blocking that can't be built. It also
+says when visitors of your sites have found no route for 5 minutes (Pangolin down or
+restarting), and when they find one again. A
 message follows when it is fixed. It also tells you when someone logs in over
 SSH from an address that hasn't in 90 days (your home connection excepted).
 
@@ -516,7 +522,7 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.8.1` | exactly that release |
+| `0.8.2` | exactly that release |
 | `0.8` | patch releases of 0.8 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 

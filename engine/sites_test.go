@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"strings"
 	"testing"
 
 	"bouncer/event"
@@ -42,5 +43,73 @@ func TestKnownSitesNoBan(t *testing.T) {
 	v.now += 31 * 86400
 	if v.e.Sites.Known("cloud.example.com") {
 		t.Fatal("still known after 30 days")
+	}
+}
+
+// Sites without routes for 5 minutes send one alert; a site answering again
+// resolves it.
+func TestRoutingAlert(t *testing.T) {
+	v := setup(t, false)
+	v.e.Sites = &Sites{Now: v.e.now}
+	v.e.Sites.Saw("cloud.example.com", v.now-3600)
+	miss := func() {
+		for _, ip := range []string{"203.0.113.5", "203.0.113.6"} {
+			v.src.queue = append(v.src.queue, event.Event{Time: v.now - 1, Kind: event.NoHost, IP: ip, Detail: "cloud.example.com", Source: "traefik"})
+		}
+		v.round(t)
+		v.e.RunChecks(v.ctx)
+	}
+	titles := func() string {
+		var s []string
+		for _, m := range *v.sent {
+			s = append(s, m.title)
+		}
+		return strings.Join(s, "|")
+	}
+	miss()
+	v.now += 4 * 60
+	miss()
+	if strings.Contains(titles(), "no route") {
+		t.Fatalf("alert after 4 minutes: %s", titles())
+	}
+	v.now += 60
+	miss()
+	v.now += 60
+	miss()
+	if n := strings.Count(titles(), "Your sites have no route"); n != 1 {
+		t.Fatalf("want one alert: %s", titles())
+	}
+	v.now += 30
+	v.e.Sites.Saw("cloud.example.com", v.now)
+	v.round(t)
+	v.e.RunChecks(v.ctx)
+	if !strings.Contains(titles(), "Resolved") {
+		t.Fatalf("no resolve: %s", titles())
+	}
+}
+
+// A short restart (2 minutes of misses) sends no alert, even though the rules
+// keep waiting for 15 minutes after it.
+func TestRoutingAlertShortRestart(t *testing.T) {
+	v := setup(t, false)
+	v.e.Sites = &Sites{Now: v.e.now}
+	v.e.Sites.Saw("cloud.example.com", v.now-3600)
+	for m := 0; m < 12; m++ {
+		if m < 2 {
+			for _, ip := range []string{"203.0.113.5", "203.0.113.6"} {
+				v.src.queue = append(v.src.queue, event.Event{Time: v.now - 1, Kind: event.NoHost, IP: ip, Detail: "cloud.example.com", Source: "traefik"})
+			}
+		}
+		v.round(t)
+		v.e.RunChecks(v.ctx)
+		v.now += 60
+	}
+	if v.e.RoutingDown() == 0 {
+		t.Fatal("the rules stopped waiting early")
+	}
+	for _, m := range *v.sent {
+		if strings.Contains(m.title, "no route") {
+			t.Fatalf("alert for a 2-minute restart: %v", *v.sent)
+		}
 	}
 }

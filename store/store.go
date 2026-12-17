@@ -794,3 +794,23 @@ func (s *Store) PruneSites(before int64) error {
 	_, err := s.db.Exec(`DELETE FROM sites WHERE last<?`, before)
 	return err
 }
+
+// LiftMany ends the owner's chosen bans in one transaction and starts their
+// steps over; it answers how many were active.
+func (s *Store) LiftMany(networks []string, at int64) (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	n := 0
+	for _, net := range networks {
+		res, err := tx.Exec(`UPDATE bans SET active=0, unbanned=?, strikes=0 WHERE network=? AND active=1`, at, net)
+		if err != nil {
+			return 0, err
+		}
+		c, _ := res.RowsAffected()
+		n += int(c)
+	}
+	return n, tx.Commit()
+}

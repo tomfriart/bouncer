@@ -698,3 +698,24 @@ func TestHealthRoutingDown(t *testing.T) {
 		t.Fatalf("%v", h)
 	}
 }
+
+// Several bans lift in one request: each is unbanned and its steps start over;
+// ones not banned are reported, not an error.
+func TestUnbanMany(t *testing.T) {
+	v := setup(t)
+	for _, n := range []string{"203.0.113.1/32", "203.0.113.2/32", "203.0.113.3/32"} {
+		v.st.PutBan(&store.Ban{Network: n, Source: "rule", Rule: "owndomain", Created: now() - 60, Active: true, Strikes: 1})
+	}
+	w := v.do("POST", "/api/v1/bans/unban", `{"networks":["203.0.113.1","203.0.113.2/32","198.51.100.9"]}`, lan, nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"unbanned":2`) || !strings.Contains(w.Body.String(), `"missing":1`) {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	for n, want := range map[string]bool{"203.0.113.1/32": false, "203.0.113.2/32": false, "203.0.113.3/32": true} {
+		if b, _ := v.st.BanByNetwork(n); b.Active != want || (!want && b.Strikes != 0) {
+			t.Fatalf("%s: %+v", n, b)
+		}
+	}
+	if w := v.do("POST", "/api/v1/bans/unban", `{"networks":["not an address"]}`, lan, nil); w.Code != 400 {
+		t.Fatalf("bad address: %d", w.Code)
+	}
+}

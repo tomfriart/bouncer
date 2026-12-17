@@ -423,8 +423,10 @@ type banReq struct {
 	Widen   bool   `json:"widen"`
 }
 
-func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(v); err != nil {
+func decode(w http.ResponseWriter, r *http.Request, v any) bool { return decodeMax(w, r, v, 64<<10) }
+
+func decodeMax(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(v); err != nil {
 		writeErr(w, 400, "bad request: "+err.Error())
 		return false
 	}
@@ -566,6 +568,41 @@ func (s *Server) unban(w http.ResponseWriter, r *http.Request) {
 	s.st.ResetStrikes(n) // the owner lifted it: a later ban starts at the first step again
 	s.eng.Unlock()
 	writeJSON(w, 200, map[string]any{"ok": true, "warning": s.reconcile(r)})
+}
+
+// maxUnbanMany: the most bans one request lifts
+const maxUnbanMany = 20000
+
+// unbanMany lifts several bans at once (the ban list's "Unban all shown"), with
+// one table update. Networks that aren't banned are counted, not refused.
+func (s *Server) unbanMany(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Networks []string `json:"networks"`
+	}
+	if !decodeMax(w, r, &in, 2<<20) {
+		return
+	}
+	if len(in.Networks) == 0 || len(in.Networks) > maxUnbanMany {
+		writeErr(w, 400, fmt.Sprintf("give 1 to %d addresses or ranges", maxUnbanMany))
+		return
+	}
+	nets := make([]string, 0, len(in.Networks))
+	for _, raw := range in.Networks {
+		n, err := s.network(raw)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		nets = append(nets, n)
+	}
+	s.eng.Lock()
+	done, err := s.st.LiftMany(nets, now())
+	s.eng.Unlock()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"unbanned": done, "missing": len(nets) - done, "warning": s.reconcile(r)})
 }
 
 type protectedRow struct {

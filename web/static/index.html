@@ -113,8 +113,10 @@
   <div class="bar filters">
     <label>Source <select id="fSource"><option value="">any</option><option value="rule">rule</option><option value="manual">by hand</option></select></label>
     <label>Rule <select id="fRule"><option value="">any</option><option>scan</option><option>ssh</option><option>probe</option><option>web</option><option>login</option><option>trap</option><option>nohost</option><option>owndomain</option><option>exploit</option><option>agent</option><option>sshuser</option><option>multi</option><option>range</option></select></label>
+    <label>Banned <select id="fAge"><option value="">any time</option><option value="3600">last hour</option><option value="86400">last 24 hours</option><option value="604800">last 7 days</option><option value="2592000">last 30 days</option></select></label>
     <label class="grow">Search <input id="fText" type="search" placeholder="address, country, reason or note"></label>
     <span id="banCount" class="muted"></span>
+    <button id="unbanShown" class="small danger" type="button" hidden>Unban all shown</button>
   </div>
   <div class="scroll">
     <table id="banTable" class="bans">

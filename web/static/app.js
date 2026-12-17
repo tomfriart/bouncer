@@ -252,10 +252,16 @@ const kindsText = (k) => Object.entries(k || {}).sort((a, b) => b[1] - a[1]).map
 
 function renderBans() {
   const src = $("#fSource").value, rule = $("#fRule").value, q = $("#fText").value.trim().toLowerCase();
+  const age = Number($("#fAge").value), since = Date.now() / 1000 - age;
   const rows = state.bans.filter((b) =>
-    (!src || b.source === src) && (!rule || b.rule === rule) &&
+    (!src || b.source === src) && (!rule || b.rule === rule) && (!age || b.created >= since) &&
     (!q || [b.network, b.country, b.reason, b.note].join(" ").toLowerCase().includes(q)));
+  state.shown = rows;
   $("#banCount").textContent = `${fmtN(rows.length)} of ${fmtN(state.bans.length)}`;
+  // lifting everything at once only once a filter narrows the list
+  const narrowed = src || rule || age || q;
+  $("#unbanShown").hidden = !narrowed || !rows.length;
+  $("#unbanShown").textContent = `Unban all ${fmtN(rows.length)} shown`;
   const tb = $("#banTable tbody");
   if (!rows.length) {
     tb.innerHTML = `<tr><td colspan="8" class="muted">${state.bans.length ? "Nothing matches these filters." : "No bans yet. Add one above, or wait for the rules."}</td></tr>`;
@@ -277,7 +283,20 @@ function renderBans() {
       <td class="actions"><button class="small" data-act="edit">Change</button><button class="small danger" data-act="unban">Unban</button></td></tr>`;
   }).join("");
 }
-["#fSource", "#fRule", "#fText"].forEach((s) => $(s).addEventListener("input", renderBans));
+["#fSource", "#fRule", "#fAge", "#fText"].forEach((s) => $(s).addEventListener("input", renderBans));
+$("#unbanShown").addEventListener("click", async () => {
+  const nets = (state.shown || []).map((b) => b.network);
+  if (!nets.length) return;
+  if (!confirm(`Unban the ${fmtN(nets.length)} ${nets.length === 1 ? "ban" : "bans"} shown? bouncer bans them again only if they attack again.`)) return;
+  const btn = $("#unbanShown");
+  btn.disabled = true;
+  try {
+    const r = await api("POST", "/api/v1/bans/unban", { networks: nets });
+    toast(`Unbanned ${fmtN(r.unbanned)}.` + (r.missing ? ` ${fmtN(r.missing)} had already ended.` : ""));
+    loadBans(); loadSummary();
+  } catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; }
+});
 
 $("#banTable tbody").addEventListener("click", (ev) => {
   const tr = ev.target.closest("tr[data-net]");
@@ -491,8 +510,35 @@ function hbars(el, items, label, cls = () => "s1") {
   el.innerHTML = items.map((x) => `<li><span class="k">${label(x)}</span><span class="v">${fmtN(x.count)}</span><span class="b ${cls(x)}" style="width:${Math.max(1, (x.count / max) * 100)}%"></span></li>`).join("");
 }
 
+// ---- the page's choices bouncer keeps (period, Activity filter, log), read
+// once per page load
+let prefsReady = null;
+const touched = new Set(); // choices made on this page before the saved ones came
+function getPrefs() {
+  prefsReady ||= api("GET", "/api/v1/prefs").catch(() => {
+    prefsReady = null; // bouncer didn't answer: ask again on the next load
+    return {};
+  }).then((p) => {
+    state.prefs = p;
+    const pick = (sel, v) => {
+      if (!touched.has(sel) && v !== undefined && [...$(sel).options].some((o) => o.value === v)) $(sel).value = v;
+    };
+    pick("#days", p.statsPeriod);
+    pick("#aKind", p.activityKind);
+    return p;
+  });
+  return prefsReady;
+}
+async function savePref(key, value) {
+  touched.add({ statsPeriod: "#days", activityKind: "#aKind" }[key]);
+  try {
+    state.prefs = await api("PUT", "/api/v1/prefs", { [key]: value });
+  } catch (e) { toast("Couldn't save that choice: " + e.message, true); }
+}
+
 async function loadStats() {
   try {
+    await getPrefs();
     const p = $("#days").value;
     const s = await api("GET", "/api/v1/stats?" + (p === "24h" ? "hours=24" : "days=" + p));
     const per = s.unit === "hour" ? "hour" : "day";
@@ -522,7 +568,7 @@ async function loadStats() {
       `<li><code>${esc(x.port)}</code> <span class="muted">${fmtN(x.addresses)} addresses</span> <button class="small" data-port="${esc(x.port)}">Add as service</button></li>`).join("");
   } catch (e) { toast(e.message, true); }
 }
-$("#days").addEventListener("change", loadStats);
+$("#days").addEventListener("change", () => { loadStats(); savePref("statsPeriod", $("#days").value); });
 $$("[data-table]").forEach((b) => b.addEventListener("click", () => {
   const t = $("#" + b.dataset.table);
   t.hidden = !t.hidden;
@@ -532,6 +578,7 @@ $$("[data-table]").forEach((b) => b.addEventListener("click", () => {
 // ---- activity
 async function loadActivity() {
   try {
+    await getPrefs();
     const kind = $("#aKind").value;
     const q = kind && kind !== "decision" ? "&kind=" + encodeURIComponent(kind) : "";
     const a = await api("GET", "/api/v1/activity?limit=300" + q);
@@ -548,7 +595,7 @@ async function loadActivity() {
     $("#feed").innerHTML = items.map((x) => `<li class="${x.decision ? "decision" : ""}"><time>${esc(fmtTime(x.time))}</time>${x.html}</li>`).join("") || '<li class="muted">Nothing yet.</li>';
   } catch (e) { toast(e.message, true); }
 }
-$("#aKind").addEventListener("change", loadActivity);
+$("#aKind").addEventListener("change", () => { loadActivity(); savePref("activityKind", $("#aKind").value); });
 
 // ---- allowlist
 // a host name's line under it: what it resolved to, or why the lookup fails
@@ -1014,8 +1061,12 @@ function renderLogLines() {
 }
 async function loadLogs() {
   try {
-    state.log.files = await api("GET", "/api/v1/logs");
-    if (!state.log.files.some((f) => f.name === state.log.name)) await openLog(state.log.files[0]?.name || "");
+    const [files, p] = await Promise.all([api("GET", "/api/v1/logs"), getPrefs()]);
+    state.log.files = files;
+    if (!files.some((f) => f.name === state.log.name)) {
+      const saved = files.find((f) => f.name === p.logName); // the log opened last time
+      await openLog((saved || files[0])?.name || "");
+    }
     else if (!state.log.cursor && !state.log.opening) await openLog(state.log.name); // its last open failed: try again
     renderLogPick();
     renderLogSize();
@@ -1064,7 +1115,7 @@ async function pollLog() {
 $("#logPick").addEventListener("click", (ev) => {
   const b = ev.target.closest("button[data-log]");
   // the same log again: open it anew (also after a failed open)
-  if (b) openLog(b.dataset.log);
+  if (b) { openLog(b.dataset.log); savePref("logName", b.dataset.log); }
 });
 $("#logFilter").addEventListener("input", renderLogLines);
 $("#logPause").addEventListener("click", () => {
@@ -1077,8 +1128,8 @@ $("#logPause").addEventListener("click", () => {
 $("#sources").addEventListener("click", (ev) => {
   const s = ev.target.closest(".src[data-log]");
   if (!s) return;
+  if (s.dataset.log !== state.log.name) { openLog(s.dataset.log); savePref("logName", s.dataset.log); }
   showTab("logs", true);
-  if (s.dataset.log !== state.log.name) openLog(s.dataset.log);
 });
 $("#rotateRule").textContent = `/path/to/pangolin/config/traefik/logs/access.log {
     daily

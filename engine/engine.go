@@ -96,19 +96,20 @@ type Engine struct {
 	Log   *slog.Logger
 	Now   func() int64
 
-	mu          sync.Mutex // serialises Evaluate/Reconcile with actions from the web page
-	pending     []store.Decision
-	protected   []store.Decision // protected hits of the latest run
-	lastCheck   int64
-	lastNew     int
-	lastRest    [32]byte       // the last full write, without its bans
-	liveBans    []netip.Prefix // the bans in the live sets
-	lastApply   int64
-	lastPrune   int64        // when old events were last pruned
-	routingDown atomic.Int64 // when a known site last found no route (detect.RoutingDown)
-	addFailed   bool         // a quick ban add failed: write the whole table next step
-	listCount   int
-	lastLists   []firewall.List // used when the lists can't be read
+	mu           sync.Mutex // serialises Evaluate/Reconcile with actions from the web page
+	pending      []store.Decision
+	protected    []store.Decision // protected hits of the latest run
+	lastCheck    int64
+	lastNew      int
+	lastRest     [32]byte       // the last full write, without its bans
+	liveBans     []netip.Prefix // the bans in the live sets
+	lastApply    int64
+	lastPrune    int64        // when old events were last pruned
+	routingDown  atomic.Int64 // when a known site last found no route (detect.RoutingDown)
+	routingSince atomic.Int64 // when the checks first saw routing down (0: not down)
+	addFailed    bool         // a quick ban add failed: write the whole table next step
+	listCount    int
+	lastLists    []firewall.List // used when the lists can't be read
 
 	hmu    sync.Mutex
 	health map[string]*SourceHealth
