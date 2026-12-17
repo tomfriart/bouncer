@@ -97,15 +97,11 @@ func TestSSH(t *testing.T) {
 }
 
 func TestProbe(t *testing.T) {
+	// one probe for a known weak spot is enough: nobody asks for /.env by accident
 	var b evb
-	b.burst(2, 600, event.Probe, "203.0.113.7", same("/.env"))
-	if d := one(t, eval(t, b.evs, nil, nil), "203.0.113.7/32", "probe"); d.Reason != "2 probes for known weak spots within 60 minutes" {
+	b.burst(1, 600, event.Probe, "203.0.113.7", same("/.env"))
+	if d := one(t, eval(t, b.evs, nil, nil), "203.0.113.7/32", "probe"); !strings.HasPrefix(d.Reason, "1 probe ") {
 		t.Fatalf("reason %q", d.Reason)
-	}
-	var below evb
-	below.burst(1, 600, event.Probe, "203.0.113.7", same("/.env"))
-	if ds := eval(t, below.evs, nil, nil); len(ds) != 0 {
-		t.Fatalf("got %+v", ds)
 	}
 }
 

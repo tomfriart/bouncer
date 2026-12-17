@@ -69,7 +69,7 @@ var DefaultTrapPorts = []string{"23/tcp", "2323/tcp", "135/tcp", "139/tcp", "445
 var DefaultSSHUsers = []string{"admin", "test", "ubnt", "oracle", "guest", "pi", "support", "user", "ftpuser", "postgres"}
 
 var DefaultSettings = Settings{DryRun: true,
-	ScanPorts: Threshold{5, 10}, ScanEvents: Threshold{30, 60}, SSH: Threshold{5, 10}, Probe: Threshold{2, 60},
+	ScanPorts: Threshold{5, 10}, ScanEvents: Threshold{30, 60}, SSH: Threshold{5, 10}, Probe: Threshold{1, 60},
 	Web: Threshold{40, 10}, Login: Threshold{10, 15}, RangeIPs: 5, RangeDays: 30,
 	Escalate: true, FirstDays: 30, SecondDays: 365,
 	ProbePaths: readers.DefaultProbePaths, WebIgnore: readers.DefaultIgnore,

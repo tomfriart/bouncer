@@ -22,7 +22,7 @@ any Linux server with nftables.
 | **Trap port** | 1 connection to a port nobody has a reason to try here (telnet, SMB, RDP, databases…) within 60 minutes | UFW's log |
 | **SSH** | 5 failed logins within 10 minutes | `/var/log/auth.log` |
 | **Unused user name** | 1 login as a user that doesn't exist and is on the list (`admin`, `test`, `pi`…) within 60 minutes | `/var/log/auth.log` |
-| **Probe** | 2 requests for paths like `/.env` or `/wp-login.php` within 60 minutes | Traefik's access log |
+| **Probe** | 1 request for a path like `/.env` or `/wp-login.php` within 60 minutes | Traefik's access log |
 | **Exploit string** | 1 request with `${jndi:`, `../`, `/etc/passwd` and the like in its path or query | Traefik's access log |
 | **Scanner tool** | 1 request from zgrab, masscan, nuclei, sqlmap and the like, by User-Agent | Traefik's access log |
 | **No matching site** | 2 requests within 60 minutes for a site this server doesn't have (the bare IP, someone else's domain); unknown names under *your domains*: 10 within 10 minutes | Traefik's access log |
@@ -343,7 +343,7 @@ reached in. These defaults apply until you change them.
 
 | Setting | Default | |
 |---|---|---|
-| Probe paths | 2 within 60 minutes | requests for paths on the probe list |
+| Probe paths | 1 within 60 minutes | requests for paths on the probe list |
 | Exploit strings | 1 within 60 minutes | requests with a string from the list in the path or query, after decoding |
 | Scanner tools | 1 within 60 minutes | requests whose User-Agent contains a name from the list |
 | Unknown sites | 2 within 60 minutes | requests no router took, or a catch-all router took |
