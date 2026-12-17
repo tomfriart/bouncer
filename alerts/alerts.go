@@ -153,7 +153,7 @@ func FormatSummary(s Summary) (title, text string) {
 				fmt.Fprintf(&b, "  … and %d more\n", len(xs)-10)
 				break
 			}
-			fmt.Fprintf(&b, "  %s: %s\n", x.Network, x.Reason)
+			fmt.Fprintf(&b, "  %s: %s\n", ShowNet(x.Network), x.Reason)
 		}
 	}
 	section("new bans", s.Bans)
@@ -171,4 +171,16 @@ func (a *Alerter) Notify(ctx context.Context, title, text string) {
 			a.warn("alert", "channel", ch.Name, "err", err)
 		}
 	}
+}
+
+// ShowNet writes a ban's network the way a person reads it: one address as
+// itself (203.0.113.5), a range with its size (203.0.113.0/24).
+func ShowNet(n string) string {
+	if a, ok := strings.CutSuffix(n, "/32"); ok && !strings.Contains(a, ":") {
+		return a
+	}
+	if a, ok := strings.CutSuffix(n, "/128"); ok {
+		return a
+	}
+	return n
 }

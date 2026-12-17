@@ -1,17 +1,20 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
 
+	"bouncer/alerts"
 	"bouncer/detect"
 	"bouncer/event"
 	"bouncer/firewall"
 	"bouncer/readers"
 	"bouncer/services"
+	"bouncer/store"
 )
 
 // natJSON is `nft -j list table ip nat` with one DNAT rule per port.
@@ -334,6 +337,9 @@ func TestBanAlertMaybeMistake(t *testing.T) {
 	for _, m := range *v.sent {
 		if strings.Contains(m.title, "203.0.113.9") {
 			found = true
+			if strings.Contains(m.title, "/32") {
+				t.Errorf("a single address shown as a range: %q", m.title)
+			}
 		}
 	}
 	if !found {
@@ -352,5 +358,22 @@ func TestNoBanAlertForAttacks(t *testing.T) {
 		if strings.Contains(m.title, "203.0.113.10") {
 			t.Fatalf("message for an SSH attack: %+v", *v.sent)
 		}
+	}
+}
+
+// The could-be-a-mistake alert says "address" for one address and "range" for a range.
+func TestBanAlertWordsRange(t *testing.T) {
+	v := setup(t, false)
+	var texts []string
+	v.e.Alerts.Channels = func() []alerts.Channel {
+		return []alerts.Channel{{Name: "t", Send: func(ctx context.Context, title, text string, urgent bool) error {
+			texts = append(texts, title+"\n"+text)
+			return nil
+		}}}
+	}
+	v.e.banAlert(v.ctx, &store.Ban{Network: "198.51.100.0/24", Reason: "r"})
+	v.e.banAlert(v.ctx, &store.Ban{Network: "203.0.113.9/32", Reason: "r"})
+	if len(texts) != 2 || !strings.Contains(texts[0], "If you know this range") || !strings.Contains(texts[1], "If you know this address") {
+		t.Fatalf("%q", texts)
 	}
 }

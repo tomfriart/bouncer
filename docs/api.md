@@ -1,7 +1,8 @@
 # bouncer API, version 1
 
 The page uses this API, and so can your own scripts. Every path starts with `/api/v1/`.
-Requests and answers are JSON. Times are Unix seconds.
+Requests and answers are JSON. Times are Unix seconds. A network always carries its size,
+also for one address (`203.0.113.5/32`, IPv6 `/128`); the page shows one address without it.
 
 ## Who may call it
 

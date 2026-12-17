@@ -6,6 +6,10 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmtN = (n) => (n ?? 0).toLocaleString("en-GB");
+// one address shows as itself (203.0.113.5), a range with its size (203.0.113.0/24)
+const fmtNet = (n) => { n = String(n ?? ""); return n.replace(n.includes(":") ? /\/128$/ : /\/32$/, ""); };
+// the same inside a text, such as a stored "on the allowlist (203.0.113.5/32)"
+const fmtNets = (s) => String(s ?? "").replace(/\b(\d{1,3}(?:\.\d{1,3}){3})\/32\b/g, "$1").replace(/([0-9a-f]*:[0-9a-f:.]*)\/128\b/gi, "$1");
 
 // fixed kind → colour slot order (never cycled)
 // new kinds are appended, so the colours of the older ones stay
@@ -203,9 +207,9 @@ function renderBans() {
     const ends = b.expires ? fmtTime(b.expires) : "never";
     const step = b.strikes ? `<div class="muted">${esc(nth(b.strikes))} ban</div>` : "";
     const cov = b.coveredBy ? `<div class="muted">inside ${esc(b.coveredBy)}</div>` : "";
-    const prot = b.protected ? `<div class="bad">not applied: ${esc(b.protected)}</div>` : "";
+    const prot = b.protected ? `<div class="bad">not applied: ${esc(fmtNets(b.protected))}</div>` : "";
     return `<tr data-net="${esc(b.network)}" class="${b.coveredBy ? "covered" : ""}">
-      <td>${stamp(b.country)}<span class="net">${esc(b.network)}</span>${sourceLabel(b)}</td>
+      <td>${stamp(b.country)}<span class="net">${esc(fmtNet(b.network))}</span>${sourceLabel(b)}</td>
       <td>${esc(b.reason)}${cov}${prot}</td>
       <td class="num">${fmtN(b.events)}</td>
       <td class="small">${esc(kindsText(b.kinds))}</td>
@@ -231,7 +235,7 @@ $("#banTable tbody").addEventListener("click", (ev) => {
 async function addBan(network, expires, note) {
   try {
     const r = await api("POST", "/api/v1/bans", { network, expires, note });
-    toast(`Banned ${r.ban.network}.`);
+    toast(`Banned ${fmtNet(r.ban.network)}.`);
     loadBans(); loadSummary();
     return true;
   } catch (e) { toast(e.message, true); return false; }
@@ -244,10 +248,10 @@ $("#addBan").addEventListener("submit", async (ev) => {
 });
 
 async function unban(net) {
-  if (!confirm(`Unban ${net}? bouncer bans it again only if it attacks again.`)) return;
+  if (!confirm(`Unban ${fmtNet(net)}? bouncer bans it again only if it attacks again.`)) return;
   try {
     await api("DELETE", "/api/v1/bans?network=" + encodeURIComponent(net));
-    toast(`Unbanned ${net}.`);
+    toast(`Unbanned ${fmtNet(net)}.`);
     closeDrawer(); loadBans(); loadSummary();
   } catch (e) { toast(e.message, true); }
 }
@@ -257,7 +261,7 @@ let editing = null;
 function openEdit(b) {
   editing = b;
   const f = $("#editForm");
-  $("#eNet").textContent = b.network;
+  $("#eNet").textContent = fmtNet(b.network);
   f.until.value = tsToDate(b.expires);
   f.note.value = b.note || "";
   f.widen.checked = false;
@@ -271,10 +275,10 @@ function openEdit(b) {
 $("#editDlg").addEventListener("close", async () => {
   if ($("#editDlg").returnValue !== "save" || !editing) return;
   const f = $("#editForm");
-  if (f.widen.checked && !confirm(`Ban the whole range around ${editing.network}? That blocks every address in it.`)) return;
+  if (f.widen.checked && !confirm(`Ban the whole range around ${fmtNet(editing.network)}? That blocks every address in it.`)) return;
   try {
     const r = await api("PUT", "/api/v1/bans", { network: editing.network, expires: dateToTs(f.until.value), note: f.note.value.trim(), widen: f.widen.checked });
-    toast(f.widen.checked ? `Widened to ${r.ban.network}.` : `Saved changes to ${r.ban.network}.`);
+    toast(f.widen.checked ? `Widened to ${fmtNet(r.ban.network)}.` : `Saved changes to ${fmtNet(r.ban.network)}.`);
     closeDrawer(); loadBans();
   } catch (e) { toast(e.message, true); }
 });
@@ -286,10 +290,10 @@ async function loadPending() {
     const dry = state.summary && state.summary.dryRun;
     $("#pending").hidden = !dry || !p.wouldBan.length;
     $("#pendingTable tbody").innerHTML = p.wouldBan.map((d) =>
-      `<tr data-net="${esc(d.network)}"><td class="net">${esc(d.network)}</td><td>${esc(ruleName(d.rule))}</td><td>${esc(d.reason)}</td><td>${esc(fmtTime(d.time))}</td></tr>`).join("");
+      `<tr data-net="${esc(d.network)}"><td class="net">${esc(fmtNet(d.network))}</td><td>${esc(ruleName(d.rule))}</td><td>${esc(d.reason)}</td><td>${esc(fmtTime(d.time))}</td></tr>`).join("");
     $("#protHits").hidden = !p.protected.length;
     $("#protTable tbody").innerHTML = p.protected.map((d) =>
-      `<tr data-net="${esc(d.network)}"><td class="net">${esc(d.network)}</td><td>${esc(ruleName(d.rule))}</td><td>${esc(d.reason)}</td><td>would ban, protected: ${esc(d.protected)}</td></tr>`).join("");
+      `<tr data-net="${esc(d.network)}"><td class="net">${esc(fmtNet(d.network))}</td><td>${esc(ruleName(d.rule))}</td><td>${esc(d.reason)}</td><td>would ban, protected: ${esc(fmtNets(d.protected))}</td></tr>`).join("");
   } catch (e) { toast(e.message, true); }
 }
 ["#pendingTable", "#protTable"].forEach((t) => $(t + " tbody").addEventListener("click", (ev) => {
@@ -304,7 +308,7 @@ const evLine = (e, mark) => `<li class="${mark ? "evidence" : ""}"><time>${esc(f
 
 async function openDetail(net) {
   const dr = $("#drawer");
-  $("#dTitle").textContent = net;
+  $("#dTitle").textContent = fmtNet(net);
   $("#dBody").innerHTML = '<p class="muted">Loading…</p>';
   dr.hidden = false;
   $("#dClose").focus();
@@ -318,7 +322,7 @@ async function openDetail(net) {
     evs.forEach((e) => (kinds[e.kind] = (kinds[e.kind] || 0) + 1));
     let html = `<dl>
       <dt>Country</dt><dd>${stamp(d.country)}</dd>
-      <dt>Status</dt><dd>${b ? (b.expires ? "banned until " + esc(fmtTime(b.expires, true)) : "banned for good") + (b.strikes ? ` (${nth(b.strikes)} ban)` : "") : "not banned"}${d.protected ? ` <span class="bad">protected: ${esc(d.protected)}</span>` : ""}</dd>
+      <dt>Status</dt><dd>${b ? (b.expires ? "banned until " + esc(fmtTime(b.expires, true)) : "banned for good") + (b.strikes ? ` (${nth(b.strikes)} ban)` : "") : "not banned"}${d.protected ? ` <span class="bad">protected: ${esc(fmtNets(d.protected))}</span>` : ""}</dd>
       ${b ? `<dt>Why</dt><dd>${esc(b.reason)}</dd><dt>Banned by</dt><dd>${esc(b.source === "rule" ? "the " + ruleName(b.rule) + " rule" : "you, by hand")} on ${esc(fmtTime(b.created, true))}</dd>` : ""}
       ${b && b.note ? `<dt>Note</dt><dd>${esc(b.note)}</dd>` : ""}
       ${d.ban && !d.ban.active && d.ban.unbanned ? `<dt>Unbanned</dt><dd>${esc(fmtTime(d.ban.unbanned, true))}</dd>` : ""}
@@ -332,10 +336,10 @@ async function openDetail(net) {
     if (d.evidence.length) html += `<h3>Evidence for the ban</h3><ul class="evs">` + d.evidence.map((e) => evLine(e, true)).join("") + `</ul>`;
     if (d.decisions?.length) {
       html += `<h3>Rule decisions</h3><ul class="evs">` + d.decisions.map((x) =>
-        `<li><time>${esc(fmtTime(x.time))}</time>${esc(ruleName(x.rule))}: ${esc(x.reason)}${x.protected ? ` <span class="muted">(protected: ${esc(x.protected)})</span>` : x.applied ? "" : ' <span class="muted">(dry run)</span>'}</li>`).join("") + `</ul>`;
+        `<li><time>${esc(fmtTime(x.time))}</time>${esc(ruleName(x.rule))}: ${esc(x.reason)}${x.protected ? ` <span class="muted">(protected: ${esc(fmtNets(x.protected))})</span>` : x.applied ? "" : ' <span class="muted">(dry run)</span>'}</li>`).join("") + `</ul>`;
     }
     html += `<h3>All events (${evs.length >= 1000 ? "newest 1,000" : fmtN(evs.length)})</h3>`;
-    html += `<ul class="evs">` + (evs.map((e) => evLine(e, evIDs.has(e.id))).join("") || '<li class="muted">No events stored for this network.</li>') + `</ul>`;
+    html += `<ul class="evs">` + (evs.map((e) => evLine(e, evIDs.has(e.id))).join("") || '<li class="muted">No events stored.</li>') + `</ul>`;
     $("#dBody").innerHTML = html;
     $("#dBody .acts").addEventListener("click", (ev) => {
       const act = ev.target.closest("button")?.dataset.act;
@@ -467,7 +471,7 @@ async function loadActivity() {
     const items = [
       ...(kind && kind !== "decision" ? [] : a.decisions.map((d) => ({
         time: d.time, decision: true,
-        html: `<span class="what">${d.protected ? "Protected" : d.applied ? "Banned" : "Would ban"}</span><span class="msg"><span class="net">${esc(d.network)}</span>: ${esc(d.reason)} (${esc(ruleName(d.rule))})${d.protected ? ` <span class="muted">${esc(d.protected)}</span>` : ""}</span>`,
+        html: `<span class="what">${d.protected ? "Protected" : d.applied ? "Banned" : "Would ban"}</span><span class="msg"><span class="net">${esc(fmtNet(d.network))}</span>: ${esc(d.reason)} (${esc(ruleName(d.rule))})${d.protected ? ` <span class="muted">${esc(fmtNets(d.protected))}</span>` : ""}</span>`,
       }))),
       ...(kind === "decision" ? [] : a.events.map((e) => ({
         time: e.time,
@@ -491,9 +495,9 @@ async function loadAllow() {
   try {
     const a = await api("GET", "/api/v1/allow");
     $("#allowTable tbody").innerHTML = a.list.map((x) =>
-      `<tr><td class="net">${esc(x.network)}${allowAddrs(x)}</td><td>${esc(x.note)}</td><td class="actions"><button class="small danger" data-net="${esc(x.network)}">Remove</button></td></tr>`).join("") ||
+      `<tr><td class="net">${esc(fmtNet(x.network))}${allowAddrs(x)}</td><td>${esc(x.note)}</td><td class="actions"><button class="small danger" data-net="${esc(x.network)}">Remove</button></td></tr>`).join("") ||
       '<tr><td colspan="3" class="muted">The allowlist is empty.</td></tr>';
-    $("#protList tbody").innerHTML = a.protected.map((x) => `<tr><td class="net">${esc(x.network)}</td><td>${esc(x.why)}</td></tr>`).join("");
+    $("#protList tbody").innerHTML = a.protected.map((x) => `<tr><td class="net">${esc(fmtNet(x.network))}</td><td>${esc(x.why)}</td></tr>`).join("");
   } catch (e) { toast(e.message, true); }
 }
 $("#addAllow").addEventListener("submit", async (ev) => {
@@ -501,14 +505,14 @@ $("#addAllow").addEventListener("submit", async (ev) => {
   const f = ev.target;
   try {
     const r = await api("POST", "/api/v1/allow", { network: f.network.value.trim(), note: f.note.value.trim() });
-    toast(`Added ${r.network} to the allowlist.` + (r.unbanned?.length ? ` Unbanned ${r.unbanned.join(", ")}.` : ""));
+    toast(`Added ${fmtNet(r.network)} to the allowlist.` + (r.unbanned?.length ? ` Unbanned ${r.unbanned.map(fmtNet).join(", ")}.` : ""));
     f.reset(); loadAllow(); loadSummary();
   } catch (e) { toast(e.message, true); }
 });
 $("#allowTable").addEventListener("click", async (ev) => {
   const net = ev.target.closest("button")?.dataset.net;
-  if (!net || !confirm(`Remove ${net} from the allowlist? It can be banned again after that.`)) return;
-  try { await api("DELETE", "/api/v1/allow?network=" + encodeURIComponent(net)); toast(`Removed ${net} from the allowlist.`); loadAllow(); }
+  if (!net || !confirm(`Remove ${fmtNet(net)} from the allowlist? It can be banned again after that.`)) return;
+  try { await api("DELETE", "/api/v1/allow?network=" + encodeURIComponent(net)); toast(`Removed ${fmtNet(net)} from the allowlist.`); loadAllow(); }
   catch (e) { toast(e.message, true); }
 });
 
@@ -682,7 +686,7 @@ $("#keepPorts").addEventListener("click", () => answerPorts(false));
 async function loadEnvProtect() {
   try {
     const a = await api("GET", "/api/v1/allow");
-    const env = a.protected.filter((x) => x.why === "the PROTECT setting").map((x) => x.network);
+    const env = a.protected.filter((x) => x.why === "the PROTECT setting").map((x) => fmtNet(x.network));
     $("#envProtect").textContent = env.length ? `From the container's PROTECT setting: ${env.join(", ")}.` : "";
   } catch (e) { toast(e.message, true); }
 }
@@ -692,13 +696,22 @@ state.countries = [];
 state.chosen = [];
 async function loadCountries() {
   try {
-    const [list, s] = await Promise.all([api("GET", "/api/v1/countries"), api("GET", "/api/v1/settings")]);
+    const [list, s, sv] = await Promise.all([api("GET", "/api/v1/countries"), api("GET", "/api/v1/settings"), api("GET", "/api/v1/services").catch(() => null)]);
     state.countries = list;
+    state.countryOff = sv ? countryOff(sv.services) : [];
     state.chosen = s.countries || [];
     $("#countries").countryMode.value = s.countryMode || "block";
     $("#cState").textContent = list.length ? "" : "The country list appears once the country database is downloaded.";
     renderCountries();
   } catch (e) { toast(e.message, true); }
+}
+// services country blocking does not apply to, with their ports (a found port a
+// manual service overrides goes by that service)
+function countryOff(services) {
+  return services.filter((s) => !s.country).map((s) => {
+    const over = new Set((s.overridden || []).map((o) => o.port));
+    return { name: s.name, ports: [...(s.ports || []), ...(s.gone || [])].filter((p) => !over.has(p)) };
+  }).filter((s) => s.ports.length);
 }
 const countryName = (c) => state.countries.find((x) => x.code === c)?.name || c;
 function renderCountries() {
@@ -706,6 +719,11 @@ function renderCountries() {
   $("#cHelp").textContent = allow
     ? "Allow new connections only from these countries; block the rest, except to services where country blocking is off (Services tab). Your home connection, the allowlist and protected networks are never blocked. With no country chosen, nothing is blocked."
     : "Block new connections from these countries, except to services where country blocking is off (Services tab). Your home connection, the allowlist and protected networks are never blocked.";
+  const off = state.countryOff || [];
+  $("#cExempt").hidden = !off.length || !state.chosen.length;
+  $("#cExempt").textContent = off.length
+    ? `Country blocking is off for these services, so they stay open to every country: ${off.map((s) => `${s.name} (${s.ports.join(", ")})`).join("; ")}. Change this on the Services tab.`
+    : "";
   $("#chosen").innerHTML = state.chosen.length
     ? state.chosen.map((c) => `<span class="tag">${esc(countryName(c))} <button type="button" class="link" data-rm="${esc(c)}" aria-label="Remove ${esc(countryName(c))}">remove</button></span>`).join("")
     : '<span class="muted">No country chosen. Nothing is blocked.</span>';

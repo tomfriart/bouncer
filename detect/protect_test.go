@@ -62,3 +62,18 @@ func TestNormalize(t *testing.T) {
 		t.Fatalf("mapped: %q %v", n, err)
 	}
 }
+
+// A reason names one address without /32, a range with its size.
+func TestProtectedReasonShowsAddress(t *testing.T) {
+	SetProtected([]string{"198.18.200.1"})
+	t.Cleanup(func() { SetProtected(nil) })
+	if why, _ := Protected("198.18.200.1/32", nil); why != "protected by the PROTECT setting (198.18.200.1)" {
+		t.Errorf("got %q", why)
+	}
+	if why, _ := Protected("203.0.113.5/32", []string{"203.0.113.5"}); why != "on the allowlist (203.0.113.5)" {
+		t.Errorf("got %q", why)
+	}
+	if why, _ := Protected("203.0.113.5/32", []string{"203.0.113.0/24"}); why != "on the allowlist (203.0.113.0/24)" {
+		t.Errorf("got %q", why)
+	}
+}

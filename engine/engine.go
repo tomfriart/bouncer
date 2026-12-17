@@ -672,10 +672,14 @@ func (e *Engine) banAlert(ctx context.Context, b *store.Ban) {
 	} else {
 		text += "\nFor good."
 	}
-	text += "\nIf you know this address, unban it on the Ban list"
+	what := "address"
+	if alerts.ShowNet(b.Network) == b.Network {
+		what = "range"
+	}
+	text += "\nIf you know this " + what + ", unban it on the Ban list"
 	if e.PageURL != "" {
 		text += ": " + e.PageURL
 	}
 	text += "."
-	e.Alerts.Notify(ctx, "bouncer banned "+b.Network+" (could be a mistake)", text)
+	e.Alerts.Notify(ctx, "bouncer banned "+alerts.ShowNet(b.Network)+" (could be a mistake)", text)
 }

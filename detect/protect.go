@@ -101,13 +101,13 @@ func Protected(network string, allow []string) (string, bool) {
 	for _, x := range extra {
 		if x.Overlaps(p) {
 			protMu.RUnlock()
-			return "protected by the PROTECT setting (" + x.String() + ")", true
+			return "protected by the PROTECT setting (" + showPrefix(x) + ")", true
 		}
 	}
 	for _, x := range page {
 		if x.Overlaps(p) {
 			protMu.RUnlock()
-			return "protected on the page (" + x.String() + ")", true
+			return "protected on the page (" + showPrefix(x) + ")", true
 		}
 	}
 	protMu.RUnlock()
@@ -119,7 +119,7 @@ func Protected(network string, allow []string) (string, bool) {
 	for _, a := range allow {
 		ap, err := ParsePrefix(a)
 		if err == nil && ap.Overlaps(p) {
-			return "on the allowlist (" + ap.String() + ")", true
+			return "on the allowlist (" + showPrefix(ap) + ")", true
 		}
 	}
 	return "", false
@@ -211,4 +211,12 @@ func SetExtraProtected(entries []string) error {
 	page = out
 	protMu.Unlock()
 	return nil
+}
+
+// showPrefix writes one address as itself and a range with its size.
+func showPrefix(p netip.Prefix) string {
+	if p.IsSingleIP() {
+		return p.Addr().String()
+	}
+	return p.String()
 }

@@ -157,7 +157,7 @@ chain hooks in at `prerouting`, before Docker's port forwarding, so it also
 covers ports Docker publishes (those bypass UFW). In order:
 
 1. the allow set (protected networks and the allowlist) is accepted;
-2. banned networks are dropped, every packet;
+2. banned addresses and ranges are dropped, every packet;
 3. blocklist networks are dropped, new connections only, except to services exempted from the blocklists;
 4. country blocking: new connections from blocked countries (or, in allow mode, from every country not allowed) are dropped, except to services exempted from country blocking;
 5. only with `NFLOG_GROUP` set: a new connection to a port that is not a service

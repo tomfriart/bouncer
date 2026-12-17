@@ -126,7 +126,8 @@ func TestFormatSummary(t *testing.T) {
 		Protected: []SummaryBan{{"192.0.2.9/32", "web", "home connection (x)"}},
 	}
 	title, text := FormatSummary(s)
-	if title == "" || !strings.Contains(text, "3 new bans") || !strings.Contains(text, "ssh 2") || !strings.Contains(text, "203.0.113.5/32") || !strings.Contains(text, "192.0.2.9/32") {
+	if title == "" || !strings.Contains(text, "3 new bans") || !strings.Contains(text, "ssh 2") || !strings.Contains(text, "203.0.113.5: r") ||
+		!strings.Contains(text, "192.0.2.9: ") || strings.Contains(text, "/32") || !strings.Contains(text, "198.51.100.0/24") {
 		t.Fatalf("%q\n%s", title, text)
 	}
 }
@@ -138,5 +139,16 @@ func TestNotifyEveryTime(t *testing.T) {
 	al.Notify(context.Background(), "t", "x")
 	if len(a.msgs) != 2 || len(b.msgs) != 2 {
 		t.Fatalf("ntfy %v discord %v", a.msgs, b.msgs)
+	}
+}
+func TestShowNet(t *testing.T) {
+	for in, want := range map[string]string{
+		"203.0.113.5/32": "203.0.113.5", "198.51.100.0/24": "198.51.100.0/24",
+		"2001:db8::1/128": "2001:db8::1", "2001:db8::/32": "2001:db8::/32", "2001:db8:1:2::/64": "2001:db8:1:2::/64",
+		"203.0.113.5": "203.0.113.5",
+	} {
+		if got := ShowNet(in); got != want {
+			t.Errorf("%s: got %s", in, got)
+		}
 	}
 }

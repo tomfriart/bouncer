@@ -74,10 +74,10 @@
 </section>
 
 <section class="counters" aria-label="Summary">
-  <div><b id="cBans">–</b><span>banned networks</span></div>
+  <div><b id="cBans">–</b><span>bans</span></div>
   <div><b id="cNew">–</b><span>new bans in 24 h</span></div>
   <div><b id="cEvents">–</b><span>attempts in 24 h</span></div>
-  <div><b id="cDropped">–</b><span>packets dropped from banned networks</span></div>
+  <div><b id="cDropped">–</b><span>packets dropped from banned addresses</span></div>
 </section>
 
 <nav class="tabs" role="tablist">
@@ -94,7 +94,7 @@
 <!-- Ban list -->
 <section id="tab-bans" class="tab">
   <form id="addBan" class="bar">
-    <label>Address or network <input name="network" placeholder="203.0.113.7 or 203.0.113.0/24" required autocomplete="off"></label>
+    <label>Address or range <input name="network" placeholder="203.0.113.7 or 203.0.113.0/24" required autocomplete="off"></label>
     <label>Until <input name="until" type="date" title="Leave empty to ban forever"></label>
     <label class="grow">Note <input name="note" placeholder="optional"></label>
     <button class="primary">Ban</button>
@@ -102,11 +102,11 @@
 
   <div id="pending" class="pending" hidden>
     <h2>Would be banned once you start enforcing</h2>
-    <div class="scroll"><table id="pendingTable"><thead><tr><th>Network</th><th>Rule</th><th>Why</th><th>Found</th></tr></thead><tbody></tbody></table></div>
+    <div class="scroll"><table id="pendingTable"><thead><tr><th>Address or range</th><th>Rule</th><th>Why</th><th>Found</th></tr></thead><tbody></tbody></table></div>
   </div>
   <div id="protHits" class="pending" hidden>
     <h2>Would be banned, but protected</h2>
-    <div class="scroll"><table id="protTable"><thead><tr><th>Network</th><th>Rule</th><th>Why</th><th>Protected by</th></tr></thead><tbody></tbody></table></div>
+    <div class="scroll"><table id="protTable"><thead><tr><th>Address or range</th><th>Rule</th><th>Why</th><th>Protected by</th></tr></thead><tbody></tbody></table></div>
   </div>
 
   <div class="bar filters">
@@ -118,7 +118,7 @@
   <div class="scroll">
     <table id="banTable" class="bans">
       <thead><tr>
-        <th>Network</th><th>Why it is banned</th><th class="num">Events</th><th>What it did</th>
+        <th>Address or range</th><th>Why it is banned</th><th class="num">Events</th><th>What it did</th>
         <th>Last seen</th><th>Ends</th><th>Note</th><th><span class="sr">Actions</span></th>
       </tr></thead>
       <tbody></tbody>
@@ -194,19 +194,19 @@
 <section id="tab-allow" class="tab" hidden>
   <p class="intro">Addresses here are never banned or blocked. Adding one lifts any ban that overlaps it.</p>
   <form id="addAllow" class="bar">
-    <label>Address, network or host name <input name="network" required placeholder="198.51.100.0/24 or home.example.com" autocomplete="off"></label>
+    <label>Address, range or host name <input name="network" required placeholder="198.51.100.0/24 or home.example.com" autocomplete="off"></label>
     <label class="grow">Note <input name="note" placeholder="who is this?"></label>
     <button class="primary">Add to allowlist</button>
   </form>
-  <p class="muted small">A host name, such as a dynamic DNS name, is looked up every 5 minutes. Its address is allowed as a /32 (IPv6: its /64); after it changes, the old one stays allowed for 24 hours.</p>
-  <table id="allowTable"><thead><tr><th>Network</th><th>Note</th><th><span class="sr">Actions</span></th></tr></thead><tbody></tbody></table>
+  <p class="muted small">A host name, such as a dynamic DNS name, is looked up every 5 minutes. Its address is allowed (IPv6: its /64 range); after it changes, the old one stays allowed for 24 hours.</p>
+  <table id="allowTable"><thead><tr><th>Address or range</th><th>Note</th><th><span class="sr">Actions</span></th></tr></thead><tbody></tbody></table>
   <h2 class="sub-h">Mail providers</h2>
   <p id="mailState" class="muted"></p>
   <div class="scroll"><table id="mailTable"><thead><tr><th>Allowed</th><th>Provider</th><th>Networks</th><th>Checked</th></tr></thead><tbody></tbody></table></div>
   <p><button id="mailRefresh" class="link" type="button">Look them up now</button></p>
   <h2 class="sub-h">Always protected</h2>
   <p class="muted">Your home connection, the protection settings and private ranges. Change what you protected yourself on the Settings tab; the rest comes from the container settings.</p>
-  <table id="protList"><thead><tr><th>Network</th><th>Why</th></tr></thead><tbody></tbody></table>
+  <table id="protList"><thead><tr><th>Address or range</th><th>Why</th></tr></thead><tbody></tbody></table>
 </section>
 
 <!-- Blocklists -->
@@ -233,6 +233,7 @@
         <label class="check"><input type="radio" name="countryMode" value="allow"> Allow only these countries</label>
       </p>
       <p id="cHelp" class="muted">Block new connections from these countries, except to services where country blocking is off (Services tab). Your home connection, the allowlist and protected networks are never blocked.</p>
+      <p id="cExempt" class="muted" hidden></p>
       <p id="chosen" class="chosen"></p>
       <div class="bar">
         <label class="grow">Find a country <input id="cFind" type="search" placeholder="name or code, like NL" autocomplete="off"></label>
