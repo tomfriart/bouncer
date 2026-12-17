@@ -22,10 +22,40 @@ type WebRules struct {
 	Codes      []int    // statuses that count as refused requests; nil: DefaultCodes
 }
 
-var DefaultProbePaths = []string{"/.env", "/.git", "/wp-login.php", "/wp-admin", "/xmlrpc.php", "phpmyadmin", "/cgi-bin/",
-	"/vendor/phpunit", "/boaform", "/HNAP1", "/actuator", "/.aws", "/server-status", "/owa/", "/remote/login", "*.php"}
+// DefaultProbePaths: requests nobody makes by accident. "/x" matches the start
+// of the path, so a file of that name deeper in a site (a Nextcloud folder with
+// a .git in it) never counts; "*.ext" counts only on a 404.
+var DefaultProbePaths = []string{
+	// apps this server doesn't run, and router or appliance exploits
+	"/wp-login.php", "/wp-admin", "/xmlrpc.php", "phpmyadmin", "/cgi-bin/", "/vendor/phpunit", "/boaform", "/HNAP1",
+	"/actuator", "/server-status", "/owa/", "/remote/login", "/_profiler", "/phpinfo", "/elmah.axd", "/trace.axd",
+	// version control and editor folders
+	"/.git", "/.svn", "/.hg", "/.bzr", "/CVS/", "/_darcs", "/.DS_Store", "/.idea", "/.vscode",
+	// secrets, keys and the settings of tools that hold them
+	"/.env", "/.aws", "/.azure", "/.kube", "/.docker", "/.dockercfg", "/.config/", "/.ssh", "/.ht", "/.npmrc",
+	"/.yarnrc", "/.composer", "/.netrc", "/_netrc", "/.boto", "/.s3cfg", "/.pgpass", "/.my.cnf", "/.bash", "/.zsh",
+	"/.vault-token", "/.terraform", "/.m2/", "/.cargo", "/.gem/", "/.pip/", "/.flaskenv", "/.esmtprc",
+	"/.claude", "/.cursor", "/.mcp.json", "/.roo/", "/.continue/", "/.codeium", "/.codex", "/.aider", "/.anthropic",
+	"/.auth0", "/.chalice", "/.contentful", "/.digitalocean", "/.do/", "/.oci/", "/.okta", "/.mailgun", "/.sendgrid",
+	"/.stripe", "/.twilio", "/.shopify", "/.minio", "/.mc/", "/.dbeaver", "/.elasticbeanstalk", "/.platform.app",
+	"/.circleci", "/.buildkite", "/.travis.yml", "/.drone.yml", "/.woodpecker.yml", "/.gitlab-ci.yml",
+	"/wp-config", "/id_rsa", "/id_dsa", "/id_ecdsa", "/id_ed25519", "/authorized_keys", "/run/secrets",
+	"/var/run/secrets", "/var/log/", "/var/task/", "/terraform.tf", "/docker-compose", "/secrets", "/credentials",
+	"/client_secret", "/service-account", "/serviceaccount", "/gcp-credentials", "/google-credentials",
+	"/application_default_credentials", "/aws-", "/aws_", "/aws.", "/awsconfig", "/storage/logs/",
+	"/wp-content/debug.log", "/app/etc/local.xml", "/app/config/parameters.yml", "/sftp-config.json", "/sftp.json",
+	"/ftpsync.settings", "/filezilla.xml", "/recentservers.xml", "/web.config", "/appsettings", "/vault-token",
+	"/jenkinsfile", "/procfile", "/robomongo.json",
+	// files that don't exist here: dumps, backups, keys, logs, settings and other servers' scripts
+	"*.php", "*.sql", "*.sql.gz", "*.sqlite", "*.db", "*.rdb", "*.aof", "*.bak", "*.old", "*.orig", "*.save",
+	"*.swp", "*~", "*.env", "*.key", "*.pem", "*.tfstate", "*.tfvars", "*.zip", "*.7z", "*.rar", "*.tar.gz",
+	"*.tgz", "*.log", "*.ini", "*.properties", "*.yml", "*.yaml", "*.toml", "*.asp", "*.aspx", "*.jsp", "*.cgi",
+}
 
-var DefaultIgnore = []string{"/api/v1/", "/auth/", "/_next/", "/favicon.ico", "/robots.txt", "/apple-touch-icon"}
+// DefaultIgnore: paths never counted as probes or refused requests. Nextcloud's
+// file paths can hold any file name.
+var DefaultIgnore = []string{"/api/v1/", "/auth/", "/_next/", "/favicon.ico", "/robots.txt", "/apple-touch-icon",
+	"/remote.php/dav/", "/public.php/dav/"}
 
 // 401 is left out: apps with an expired login retry it non-stop
 var DefaultCodes = []int{400, 403, 404}
@@ -118,7 +148,14 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 		ev.Kind, ev.Detail = event.Agent, cut(strings.ToValidUTF8(in.UserAgent, "�"), maxDetail)
 		return ev, true
 	}
-	if isProbe(path, in.DownstreamStatus, r.ProbePaths) {
+	ignored := false
+	for _, ig := range r.Ignore {
+		if ig = strings.TrimSpace(ig); ig != "" && strings.HasPrefix(strings.ToLower(path), strings.ToLower(ig)) {
+			ignored = true
+			break
+		}
+	}
+	if !ignored && isProbe(path, in.DownstreamStatus, r.ProbePaths) {
 		ev.Kind, ev.Detail = event.Probe, cut(path, maxDetail)
 		return ev, true
 	}
@@ -129,10 +166,8 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	if !slices.Contains(codes, in.DownstreamStatus) {
 		return event.Event{}, false
 	}
-	for _, ig := range r.Ignore {
-		if ig = strings.TrimSpace(ig); ig != "" && strings.HasPrefix(strings.ToLower(path), strings.ToLower(ig)) {
-			return event.Event{}, false
-		}
+	if ignored {
+		return event.Event{}, false
 	}
 	ev.Kind, ev.Detail = event.Web, cut(fmt.Sprintf("%d %s", in.DownstreamStatus, path), maxDetail)
 	return ev, true

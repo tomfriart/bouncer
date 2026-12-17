@@ -220,3 +220,52 @@ func TestProbeSuffixNeeds404(t *testing.T) {
 		t.Errorf("prefix pattern needs any answer: %+v %v", ev, ok)
 	}
 }
+
+// Nextcloud's file paths can hold any name: a sync that asks for a deleted
+// old.php or backup.zip gets a 404 and must never count as a probe.
+func TestProbeNotUnderIgnoredPaths(t *testing.T) {
+	for _, p := range []string{"/remote.php/dav/files/me/site/old.php", "/remote.php/dav/files/me/backup.zip",
+		"/public.php/dav/files/abc/notes.log", "/remote.php/dav/files/me/project/.env"} {
+		if ev, ok := ParseTraefik(tline("203.0.113.5", p, 404), webRules); ok {
+			t.Errorf("%s counted: %+v", p, ev)
+		}
+	}
+	withExploits := WebRules{ProbePaths: DefaultProbePaths, Ignore: DefaultIgnore, Exploits: DefaultExploits}
+	if ev, ok := ParseTraefik(tline("203.0.113.5", "/remote.php/dav/../../etc/passwd", 404), withExploits); !ok || ev.Kind != event.Exploit {
+		t.Errorf("exploit under an ignored path not counted: %+v", ev)
+	}
+}
+
+// Paths scanners asked a real server for, all to be caught by the defaults.
+func TestDefaultProbesCatchSecretHunts(t *testing.T) {
+	for _, p := range []string{"/.ssh/id_rsa", "/.aws/credentials", "/.azure/accessTokens.json", "/.kube/config",
+		"/.docker/config.json", "/.config/gcloud/application_default_credentials.json", "/.vscode/sftp.json",
+		"/.idea/workspace.xml", "/.svn/entries", "/.hg/hgrc", "/CVS/Root", "/.DS_Store", "/.htpasswd",
+		"/.claude/.credentials.json", "/.cursor/mcp.json", "/.mcp.json", "/.circleci/config.yml", "/.drone.yml",
+		"/.terraform.d/credentials.tfrc.json", "/.vault-token", "/.netrc", "/wp-config.php.bak", "/wp-config.txt",
+		"/id_rsa", "/authorized_keys", "/_profiler/phpinfo", "/phpinfo", "/elmah.axd", "/run/secrets/db-password",
+		"/var/run/secrets/kubernetes.io/serviceaccount/token", "/terraform.tfstate", "/docker-compose.prod.yml",
+		"/secrets.yml", "/credentials.json", "/aws-exports.js", "/aws_credentials.txt", "/storage/logs/laravel.log",
+		"/app/etc/local.xml", "/sftp-config.json", "/filezilla.xml", "/web.config", "/appsettings.json",
+		"/dump.sql", "/backup.zip", "/site.tar.gz", "/db.sqlite", "/server.key", "/key.pem", "/error.log",
+		"/config.yml", "/settings.ini", "/index.php~", "/config.php.save", "/.env.production"} {
+		if ev := mustWeb(t, tline("203.0.113.5", p, 404)); ev.Kind != event.Probe {
+			t.Errorf("%s: %s", p, ev.Kind)
+		}
+	}
+}
+
+// What real sites ask for stays a plain web error or nothing.
+func TestDefaultProbesLeaveSitesAlone(t *testing.T) {
+	for _, c := range []struct {
+		path   string
+		status int
+	}{{"/", 404}, {"/assets/index-C4yFJBMX.js", 404}, {"/.well-known/caldav", 404}, {"/.well-known/acme-challenge/abc", 404},
+		{"/index.php/apps/files/", 200}, {"/status.php", 200}, {"/ocs/v2.php/apps/notifications/api/v2/notifications", 200},
+		{"/web/index.html", 200}, {"/Items/12/Images/Primary", 404}, {"/manifest.json", 404}, {"/socket.io/", 400},
+		{"/config.json", 404}, {"/settings/user", 200}, {"/apps/files_sharing/publicpreview/x", 404}} {
+		if ev, ok := ParseTraefik(tline("203.0.113.5", c.path, c.status), webRules); ok && ev.Kind == event.Probe {
+			t.Errorf("%s (%d) counted as a probe", c.path, c.status)
+		}
+	}
+}

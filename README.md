@@ -64,8 +64,10 @@ and servers can make mistakes:
 - **Unknown names under your domains** (Settings, Web, *Your domains*) count at
   a higher bar than the bare IP: mail servers fetch `mta-sts.<domain>`, phones
   try `autodiscover.<domain>`, people mistype a subdomain.
-- **Probe patterns that match a file ending** (`*.php`) count only when the
-  file doesn't exist (404), so PHP apps such as Nextcloud never trip them.
+- **Probe patterns that match a file ending** (`*.php`, `*.zip`) count only when the
+  file doesn't exist (404), so PHP apps such as Nextcloud never trip them. Paths
+  on the *never web errors* list (Nextcloud's `/remote.php/dav/` by default) never
+  count as probes at all: a file there can have any name.
 - **401 answers don't count** as web errors: apps with an expired login retry
   them without end.
 - **Mail providers** (Allowlist tab): while the server receives mail (25/tcp is
@@ -302,7 +304,7 @@ log paths that turns that reader off.
 | `DATA_DIR` | `/data` | Where the database (`bouncer.db`) and the country data are kept. Mount a volume here, or bans and settings are lost when the container is recreated. |
 | `TZ` | `UTC` | Time zone for the morning summary (sent at 8) and the times in the container log, such as `Europe/Brussels`. The page shows times in your browser's time zone. |
 
-A log path that doesn't exist yet is retried every 10 seconds and shown with a
+A log path that doesn't exist yet is retried every second and shown with a
 red dot at the top of the page; after 5 minutes an alert goes out.
 
 ### Volumes and container settings
@@ -352,8 +354,8 @@ reached in. These defaults apply until you change them.
 | Error answers | 40 within 10 minutes | answers with one of the error codes |
 | Error codes | `400, 403, 404` | comma separated, 100–599 |
 | Pangolin logins | 10 within 15 minutes | failed logins on Pangolin |
-| Probe paths list | `/.env`, `/.git`, `/wp-login.php`, `*.php` and more | `/path` matches the start, `*.ext` the end (only when the answer is 404), anything else matches anywhere |
-| Never web errors | `/favicon.ico`, `/robots.txt`, `/_next/` and more | paths whose errors are never counted |
+| Probe paths list | about 150: secret files (`/.env`, `/.git`, `/.ssh`, `/.aws`, `/id_rsa`, `/wp-config`), tool settings, backups and dumps (`*.sql`, `*.zip`), `*.php` and more | `/path` matches the start, `*.ext` the end (only when the answer is 404), anything else matches anywhere |
+| Never web errors | `/favicon.ico`, `/robots.txt`, `/_next/`, `/remote.php/dav/` and more | paths whose errors are never counted, and that never count as probes |
 | Exploit string list | `${jndi:`, `../`, `/etc/passwd`, `union select` and more | spaces count |
 | Scanner tool list | `zgrab`, `masscan`, `nuclei`, `sqlmap` and more | |
 | Catch-all routers | none | Traefik router names that answer requests for unknown sites |
@@ -462,8 +464,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.5.0` | exactly that release |
-| `0.5` | patch releases of 0.5 (recommended while bouncer is 0.x) |
+| `0.6.0` | exactly that release |
+| `0.6` | patch releases of 0.6 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor
