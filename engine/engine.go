@@ -110,6 +110,8 @@ type Engine struct {
 	lastNew   int
 	lastHash  [32]byte
 	lastApply int64
+	lastPrune int64 // when old events were last pruned
+	addFailed bool  // a quick ban add failed: write the whole table next step
 	listCount int
 
 	hmu    sync.Mutex
@@ -151,8 +153,15 @@ func (e *Engine) clear(ctx context.Context, key, text string) {
 
 // Collect reads every source into the store, each with its cursor.
 func (e *Engine) Collect(ctx context.Context) error {
+	_, err := e.collect(ctx)
+	return err
+}
+
+// collect is Collect, also returning how many events were stored.
+func (e *Engine) collect(ctx context.Context) (int, error) {
 	now := e.now()
 	var firstErr error
+	var total int
 	for _, src := range e.Sources {
 		name := src.Name()
 		e.hmu.Lock()
@@ -168,7 +177,7 @@ func (e *Engine) Collect(ctx context.Context) error {
 
 		cur, err := e.St.Cursor(name)
 		if err != nil {
-			return err
+			return total, err
 		}
 		evs, next, perr := src.Poll(ctx, cur)
 		if len(evs) > 0 || next != cur {
@@ -176,6 +185,7 @@ func (e *Engine) Collect(ctx context.Context) error {
 				firstErr = err
 				continue
 			}
+			total += len(evs)
 		}
 		e.hmu.Lock()
 		if len(evs) > 0 || (next != cur && cur != "") {
@@ -206,7 +216,7 @@ func (e *Engine) Collect(ctx context.Context) error {
 			e.clear(ctx, key, name+" is read again.")
 		}
 	}
-	return firstErr
+	return total, firstErr
 }
 
 // Health returns every reader's state.
@@ -490,38 +500,12 @@ func (e *Engine) Summary(since int64) alerts.Summary {
 	return s
 }
 
-// Run collects every 10 s, evaluates and reconciles every 30 s, sends the daily
-// summary and prunes old events, until ctx ends.
+// Run calls step every second until ctx ends.
 func (e *Engine) Run(ctx context.Context) {
-	tick := time.NewTicker(10 * time.Second)
+	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	var lastPrune int64
 	for i := 0; ; i++ {
-		if i%30 == 0 { // every 5 minutes
-			e.Detect(ctx)
-		}
-		if err := e.Collect(ctx); err != nil {
-			e.Log.Warn("collect", "err", err)
-		}
-		if i%3 == 0 {
-			if _, err := e.Evaluate(ctx); err != nil {
-				e.Log.Warn("evaluate", "err", err)
-			}
-			if err := e.Reconcile(ctx); err != nil {
-				e.Log.Warn("reconcile", "err", err)
-			}
-			if e.Alerts != nil {
-				e.Alerts.MaybeDaily(ctx, e.Summary)
-			}
-			if now := e.now(); now-lastPrune >= 86400 {
-				if n, err := e.St.PruneEvents(now - 90*86400); err != nil {
-					e.Log.Warn("prune", "err", err)
-				} else if n > 0 {
-					e.Log.Info("pruned old events", "events", n)
-				}
-				lastPrune = now
-			}
-		}
+		e.step(ctx, i)
 		select {
 		case <-ctx.Done():
 			return
@@ -682,4 +666,70 @@ func (e *Engine) banAlert(ctx context.Context, b *store.Ban) {
 	}
 	text += "."
 	e.Alerts.Notify(ctx, "bouncer banned "+alerts.ShowNet(b.Network)+" (could be a mistake)", text)
+}
+
+// step is one second of Run. It reads the logs; when they brought new events it
+// evaluates them and puts new bans into the live table at once (a quick add,
+// not a rewrite: a ban lands within about a second of its log line). Every 30
+// steps it evaluates anyway and writes the whole table when it changed; every
+// 300 it looks for services again.
+func (e *Engine) step(ctx context.Context, i int) {
+	retry := e.addFailed // last step's quick add failed
+	e.addFailed = false
+	if i%300 == 0 {
+		e.Detect(ctx)
+	}
+	n, err := e.collect(ctx)
+	if err != nil {
+		e.Log.Warn("collect", "err", err)
+	}
+	full := i%30 == 0
+	if n > 0 || full {
+		ds, err := e.Evaluate(ctx)
+		if err != nil {
+			e.Log.Warn("evaluate", "err", err)
+		}
+		if !full {
+			e.addBans(ds)
+		}
+	}
+	if full || retry {
+		if err := e.Reconcile(ctx); err != nil {
+			e.Log.Warn("reconcile", "err", err)
+		}
+	}
+	if full {
+		if e.Alerts != nil {
+			e.Alerts.MaybeDaily(ctx, e.Summary)
+		}
+		if now := e.now(); now-e.lastPrune >= 86400 {
+			if n, err := e.St.PruneEvents(now - 90*86400); err != nil {
+				e.Log.Warn("prune", "err", err)
+			} else if n > 0 {
+				e.Log.Info("pruned old events", "events", n)
+			}
+			e.lastPrune = now
+		}
+	}
+}
+
+// addBans puts the bans just decided into the live table. When that fails the
+// next step writes the whole table instead.
+func (e *Engine) addBans(ds []store.Decision) {
+	var ps []netip.Prefix
+	for _, d := range ds {
+		if !d.Applied {
+			continue
+		}
+		if p, err := detect.ParsePrefix(d.Network); err == nil {
+			ps = append(ps, p)
+		}
+	}
+	if len(ps) == 0 || e.Table.Removed() {
+		return
+	}
+	if err := e.Table.AddBans(ps); err != nil {
+		e.Log.Warn("quick ban add failed, writing the whole table", "err", err)
+		e.addFailed = true
+	}
 }

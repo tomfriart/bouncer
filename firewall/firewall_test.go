@@ -329,3 +329,69 @@ func TestApplyAtomicRealNft(t *testing.T) {
 		t.Fatalf("old ban set gone:\n%s", out)
 	}
 }
+
+// A new ban goes into the live ban set at once, without writing the whole table.
+func TestAddBans(t *testing.T) {
+	f := &fakeRunner{}
+	tb := &Table{R: f}
+	if err := tb.AddBans(pfx("203.0.113.9/32")); err == nil || len(f.applied) != 0 {
+		t.Fatal("added to a table that was never written")
+	}
+	if err := tb.Apply(full); err != nil {
+		t.Fatal(err)
+	}
+	if err := tb.AddBans(pfx("203.0.113.9/32", "198.51.100.7/32", "2001:db8:9::/64")); err != nil {
+		t.Fatal(err)
+	}
+	got := f.applied[len(f.applied)-1]
+	want := "add element inet bouncer ban4 { 198.51.100.7/32, 203.0.113.9/32 }\nadd element inet bouncer ban6 { 2001:db8:9::/64 }\n"
+	if got != want {
+		t.Fatalf("got\n%s", got)
+	}
+	n := len(f.applied)
+	if err := tb.AddBans(nil); err != nil || len(f.applied) != n {
+		t.Fatal("nothing to add, but nft ran")
+	}
+	tb.Remove()
+	if err := tb.AddBans(pfx("203.0.113.10/32")); err == nil {
+		t.Fatal("added to a removed table")
+	}
+}
+
+// Adding needs no counters carried over: the rules stay as they are.
+func TestAddBansKeepsCounters(t *testing.T) {
+	f := &fakeRunner{json: `{"nftables":[{"rule":{"comment":"ban","expr":[{"counter":{"packets":5}}]}}]}`}
+	var reset int
+	tb := &Table{R: f, OnReset: func(Counters) { reset++ }}
+	tb.Apply(full)
+	reset = 0
+	tb.AddBans(pfx("203.0.113.9/32"))
+	if reset != 0 {
+		t.Fatal("counters reset by an add")
+	}
+}
+
+func TestAddBansRealNft(t *testing.T) {
+	if os.Getenv("REAL_NFT") == "" {
+		t.Skip("set REAL_NFT=1, in a container of its own")
+	}
+	tb := &Table{R: NFT{}}
+	if err := tb.Apply(full); err != nil {
+		t.Fatal(err)
+	}
+	// inside a banned range, next to one, and twice: all must be accepted
+	if err := tb.AddBans(pfx("203.0.113.9/32", "203.0.113.6/32", "2001:db8:2::/64", "2001:db8:7::/64")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tb.AddBans(pfx("203.0.113.9/32")); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := NFT{}.run("", "list", "set", "inet", "bouncer", "ban4")
+	if !strings.Contains(string(out), "203.0.113.9") {
+		t.Fatalf("not in the set:\n%s", out)
+	}
+	out, _ = NFT{}.run("", "list", "set", "inet", "bouncer", "ban6")
+	if !strings.Contains(string(out), "2001:db8:7::/64") {
+		t.Fatalf("not in the set:\n%s", out)
+	}
+}

@@ -397,3 +397,26 @@ func (t *Table) Counters() (Counters, error) {
 	}
 	return ParseCounters(js)
 }
+
+// AddBans puts new bans into the live ban sets at once, without writing the
+// whole table (which takes seconds with large blocklists or country sets). The
+// next full write still carries them; it stays the source of truth.
+func (t *Table) AddBans(ps []netip.Prefix) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.applied == 0 {
+		return fmt.Errorf("no table written yet")
+	}
+	v4, v6 := split(ps)
+	var b strings.Builder
+	if len(v4) > 0 {
+		fmt.Fprintf(&b, "add element inet bouncer ban4%s\n", strings.TrimPrefix(elements(v4), " elements ="))
+	}
+	if len(v6) > 0 {
+		fmt.Fprintf(&b, "add element inet bouncer ban6%s\n", strings.TrimPrefix(elements(v6), " elements ="))
+	}
+	if b.Len() == 0 {
+		return nil
+	}
+	return t.R.Apply(b.String())
+}
