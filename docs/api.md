@@ -193,6 +193,11 @@ All rule settings. Each rule is `{"count": n, "minutes": m}`; count 0 turns it o
 `exploits`, `agents`, `sshUsers`, `webCodes`, `protect`, `countries`. `countryMode`: `block` (drop the countries) or `allow` (drop every other country). Others: `dryRun`,
 `rangeIPs`, `rangeDays`, `escalate`, `firstDays`, `secondDays`, `scanRate`, `scanBurst`.
 
+### `GET /api/v1/settings/defaults`
+
+The settings a new install starts with. The page compares them with the saved settings to offer
+what a newer version changed (an update never changes saved settings).
+
 ### `PUT /api/v1/settings`
 
 Send the fields to change; the others keep their value. Checked: `ssh`, `web`, `login` and

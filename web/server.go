@@ -66,6 +66,7 @@ func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, g *geo.
 	mux.HandleFunc("POST /api/v1/allow", s.addAllow)
 	mux.HandleFunc("DELETE /api/v1/allow", s.delAllow)
 	mux.HandleFunc("GET /api/v1/settings", s.getSettings)
+	mux.HandleFunc("GET /api/v1/settings/defaults", s.settingsDefaults)
 	mux.HandleFunc("PUT /api/v1/settings", s.putSettings)
 	mux.HandleFunc("GET /api/v1/activity", s.activity)
 	mux.HandleFunc("GET /api/v1/pending", s.pending)

@@ -635,37 +635,78 @@ const THRESHOLDS = ["scanPorts", "scanEvents", "ssh", "probe", "web", "login", "
 const NUMBERS = ["rangeIPs", "rangeDays", "firstDays", "secondDays", "scanRate", "scanBurst"];
 // textareas, one entry per line; exploit strings keep their spaces (";cat ")
 const LISTS = ["probePaths", "webIgnore", "trapPorts", "sshUsers", "agents", "catchAll", "ownDomains", "protect", "exploits"];
-// ---- 0.5's safer defaults, offered while the saved settings hold the old ones
-const NEW_DEFAULTS = [
-  { old: (s) => s.login.count === 5 && s.login.minutes === 15, set: { login: { count: 10, minutes: 15 } },
-    text: "Pangolin logins: 5 → 10 failures within 15 minutes" },
-  { old: (s) => (s.webCodes || []).join() === "400,401,403,404", set: { webCodes: [400, 403, 404] },
-    text: "Web errors: 401 no longer counts (apps with an expired login retry it)" },
-  { old: (s) => s.rangeIPs === 3, set: { rangeIPs: 5 }, text: "Bad range: 3 → 5 banned addresses in one /24" },
-  { old: (s) => s.firstDays === 90, set: { firstDays: 30 }, text: "First ban: 90 → 30 days, then a year, then for good. Bans in their first step now are shortened too: those older than 30 days end." },
+// ---- newer defaults, offered while the saved settings hold the old values.
+// Each item has an id; "Keep mine" dismisses the ids shown, so a later
+// version's changes are still offered.
+const OLD_DEFAULTS = [ // 0.5 (dismissed all at once before 0.8.3: "bouncer.keepDefaults")
+  { id: "login10", old: (s) => s.login.count === 5 && s.login.minutes === 15, set: () => ({ login: { count: 10, minutes: 15 } }),
+    text: () => "Pangolin logins: 5 → 10 failures within 15 minutes" },
+  { id: "no401", old: (s) => (s.webCodes || []).join() === "400,401,403,404", set: () => ({ webCodes: [400, 403, 404] }),
+    text: () => "Web errors: 401 no longer counts (apps with an expired login retry it)" },
+  { id: "range5", old: (s) => s.rangeIPs === 3, set: () => ({ rangeIPs: 5 }), text: () => "Bad range: 3 → 5 banned addresses in one /24" },
+  { id: "first30", old: (s) => s.firstDays === 90, set: () => ({ firstDays: 30 }), text: () => "First ban: 90 → 30 days, then a year, then for good. Bans in their first step now are shortened too: those older than 30 days end." },
 ];
-function offerDefaults(s) {
-  const due = localStorage.getItem("bouncer.keepDefaults") ? [] : NEW_DEFAULTS.filter((d) => d.old(s));
+// list entries a newer version added that the saved list lacks; they are
+// added to the owner's own entries, never in place of them
+const LIST_DEFAULTS = [
+  ["probePaths", "Probe patterns"], ["webIgnore", "Never web errors (also never probes)"],
+  ["exploits", "Exploit strings"], ["agents", "Scanner tools"],
+];
+function missingFrom(s, d, k) {
+  const have = new Set((s[k] || []).map((x) => x.toLowerCase()));
+  return (d[k] || []).filter((x) => !have.has(x.toLowerCase()));
+}
+function dueDefaults(s, d) {
+  const items = localStorage.getItem("bouncer.keepDefaults") ? [] : OLD_DEFAULTS.filter((x) => x.old(s));
+  if (d) {
+    if (d.probe && s.probe.count > d.probe.count) {
+      items.push({ id: "probe" + d.probe.count, set: () => ({ probe: { count: d.probe.count, minutes: s.probe.minutes } }),
+        text: () => `Probes: ${s.probe.count} → ${d.probe.count} within ${s.probe.minutes} minutes. Nobody asks for these paths by accident.` });
+    }
+    for (const [k, name] of LIST_DEFAULTS) {
+      const miss = missingFrom(s, d, k);
+      if (!miss.length) continue;
+      const some = miss.slice(0, 4).join(", ") + (miss.length > 4 ? ", …" : "");
+      items.push({ id: k + ":" + miss.join("\n"), set: () => ({ [k]: (s[k] || []).concat(miss) }),
+        text: () => `${name}: add ${fmtN(miss.length)} new ${miss.length === 1 ? "entry" : "entries"} (${some}). Yours stay.` });
+    }
+  }
+  const dismissed = new Set(JSON.parse(localStorage.getItem("bouncer.dismissedDefaults") || "[]"));
+  return items.filter((x) => !dismissed.has(x.id));
+}
+function offerDefaults(s, d) {
+  const due = dueDefaults(s, d);
   $("#newDefaults").hidden = !due.length;
-  $("#newDefaultsList").innerHTML = due.map((d) => `<li>${esc(d.text)}</li>`).join("");
+  $("#newDefaultsList").innerHTML = due.map((x) => `<li>${esc(x.text())}</li>`).join("");
+  $('.tabs button[data-tab="settings"]').classList.toggle("due", due.length > 0);
+  $('.tabs button[data-tab="settings"]').title = due.length ? "Newer defaults to look at" : "";
   state.dueDefaults = due;
+}
+// on page load too, so the Settings tab shows it has something to offer
+async function checkDefaults() {
+  try {
+    const [s, d] = await Promise.all([api("GET", "/api/v1/settings"), api("GET", "/api/v1/settings/defaults").catch(() => null)]);
+    offerDefaults(s, d);
+  } catch { /* the Settings tab shows errors */ }
 }
 $("#useDefaults").addEventListener("click", async () => {
   try {
-    await api("PUT", "/api/v1/settings", Object.assign({}, ...state.dueDefaults.map((d) => d.set)));
+    await api("PUT", "/api/v1/settings", Object.assign({}, ...state.dueDefaults.map((x) => x.set())));
     toast("Saved the new values.");
     loadSettings();
   } catch (e) { toast(e.message, true); }
 });
 $("#keepDefaults").addEventListener("click", () => {
-  localStorage.setItem("bouncer.keepDefaults", "1");
+  const dismissed = JSON.parse(localStorage.getItem("bouncer.dismissedDefaults") || "[]");
+  localStorage.setItem("bouncer.dismissedDefaults", JSON.stringify([...new Set([...dismissed, ...state.dueDefaults.map((x) => x.id)])]));
   $("#newDefaults").hidden = true;
+  $('.tabs button[data-tab="settings"]').classList.remove("due");
 });
 
 async function loadSettings() {
   try {
-    const s = await api("GET", "/api/v1/settings");
-    offerDefaults(s);
+    const [s, d] = await Promise.all([api("GET", "/api/v1/settings"), api("GET", "/api/v1/settings/defaults").catch(() => null)]);
+    offerDefaults(s, d);
     const f = $("#settings");
     for (const k of THRESHOLDS) { f[k + ".count"].value = s[k].count; f[k + ".minutes"].value = s[k].minutes; }
     for (const k of NUMBERS) f[k].value = s[k];
@@ -1146,6 +1187,7 @@ $("#rotateRule").textContent = `/path/to/pangolin/config/traefik/logs/access.log
 (async () => {
   await loadSummary();
   showTab(location.hash.slice(1));
+  checkDefaults();
   setInterval(() => {
     if (document.hidden) return;
     loadSummary();

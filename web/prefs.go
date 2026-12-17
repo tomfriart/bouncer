@@ -3,6 +3,8 @@ package web
 import (
 	"net/http"
 	"slices"
+
+	"bouncer/detect"
 )
 
 // The page's own choices, kept by bouncer so every browser opens on them.
@@ -66,4 +68,10 @@ func (s *Server) putPrefs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.getPrefs(w, r)
+}
+
+// settingsDefaults: the settings a new install starts with, so the page can
+// offer what an older install's saved settings lack.
+func (s *Server) settingsDefaults(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, detect.DefaultSettings)
 }

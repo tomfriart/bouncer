@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"bouncer/detect"
 	"bouncer/engine"
 	"bouncer/store"
 )
@@ -52,5 +53,21 @@ func TestPrefsActivityAndLog(t *testing.T) {
 	}
 	if w := v.do("PUT", "/api/v1/prefs", `{"activityKind":""}`, lan, nil); w.Code != 200 {
 		t.Fatalf("everything refused: %d", w.Code)
+	}
+}
+
+// The page can read the current defaults, to offer what an older install lacks.
+func TestSettingsDefaults(t *testing.T) {
+	v := setup(t)
+	var d struct {
+		Probe struct {
+			Count int `json:"count"`
+		} `json:"probe"`
+		ProbePaths []string `json:"probePaths"`
+		WebIgnore  []string `json:"webIgnore"`
+	}
+	v.get(t, "/api/v1/settings/defaults", &d)
+	if d.Probe.Count != detect.DefaultSettings.Probe.Count || len(d.ProbePaths) != len(detect.DefaultSettings.ProbePaths) || len(d.WebIgnore) == 0 {
+		t.Fatalf("%+v", d)
 	}
 }
