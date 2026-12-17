@@ -105,6 +105,24 @@ func listening() ([]services.Port, error) {
 	return services.ParseProcNet(files[0], files[1], files[2], files[3]), nil
 }
 
+// learnSites reads the site names in the end of Traefik's log, so a new
+// install knows the owner's sites before a Pangolin restart can make their
+// visitors look like name guessers.
+func learnSites(st *store.Store, path string, sites *engine.Sites) {
+	s, err := st.Settings()
+	if err != nil {
+		return
+	}
+	lines, _, err := readers.LastLines(path, 100000, 8<<20)
+	if err != nil {
+		return
+	}
+	r := readers.WebRules{CatchAll: s.CatchAll, Routed: sites.Saw}
+	for _, l := range lines {
+		readers.ParseTraefik(l, r)
+	}
+}
+
 // globSource follows the newest file matching a pattern.
 type globSource struct {
 	pattern string
@@ -211,15 +229,21 @@ func run(log *slog.Logger) error {
 		}))
 	}
 	var traefikLines, traefikAgents atomic.Int64
+	// the owner's site names: Traefik's routed requests (see engine.Sites)
+	sites := &engine.Sites{Now: now}
+	if err := sites.Load(st); err != nil {
+		log.Warn("read site names", "err", err)
+	}
 	if p := env("TRAEFIK_LOG", "/host/traefik/access.log"); p != "" {
 		logs = append(logs, web.LogFile{Name: "traefik", Path: p})
+		learnSites(st, p, sites)
 		var rules readers.WebRules
 		var loaded time.Time
 		sources = append(sources, engine.FileSource("traefik", &readers.Tail{Path: p}, func(l string) (event.Event, bool) {
 			if time.Since(loaded) > 30*time.Second { // the paths come from the settings
 				if s, err := st.Settings(); err == nil {
 					rules, loaded = readers.WebRules{ProbePaths: s.ProbePaths, Ignore: s.WebIgnore, Exploits: s.Exploits,
-						Agents: s.Agents, CatchAll: s.CatchAll, Codes: s.WebCodes}, time.Now()
+						Agents: s.Agents, CatchAll: s.CatchAll, Codes: s.WebCodes, Routed: sites.Saw}, time.Now()
 				}
 			}
 			if traefikLines.Add(1); strings.Contains(l, `"request_User-Agent"`) {
@@ -247,7 +271,7 @@ func run(log *slog.Logger) error {
 	bl := &blocklist.Manager{St: st, Client: client, UA: ua, Now: now, Log: log}
 	eng = &engine.Engine{St: st, Sources: sources, Home: res, Alerts: al, Lists: bl.Lists,
 		LogGroup: uint16(group), Log: log, Now: now, Listening: listening, Countries: g.Networks, Country: g.Country,
-		EnvProtectHosts: hosts, PageURL: pageURL(listen)}
+		EnvProtectHosts: hosts, PageURL: pageURL(listen), Sites: sites}
 	nft := firewall.NFT{Bin: env("NFT_BIN", "nft")}
 	eng.Table = &firewall.Table{R: nft, Log: log, OnReset: eng.SaveDropped}
 	if eng.Checks, err = buildChecks(os.Getenv, listening, nft); err != nil {

@@ -49,7 +49,8 @@ counts), `nflogDropped`, `traefikNoAgent` (Traefik logs lines but never a User-A
 
 ### `GET /api/v1/health`
 
-`now`, `loopAt` and `sources` as in the summary. Cheap: the page asks for it every 2 seconds.
+`now`, `loopAt` and `sources` as in the summary. `routingDown`: when a site that answered in the day before last found no
+route for 2 or more addresses in the last 15 minutes (Pangolin restarting; the unknown-name rules wait), 0 when none did. Cheap: the page asks for it every 2 seconds.
 
 ### `GET /api/v1/stats?days=90` or `?hours=24`
 

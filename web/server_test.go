@@ -688,3 +688,13 @@ func TestBanListNumbers(t *testing.T) {
 		t.Fatalf("decisions %+v", d.Decisions)
 	}
 }
+
+// The health answer says whether routing is down (0: it isn't).
+func TestHealthRoutingDown(t *testing.T) {
+	v := setup(t)
+	var h map[string]any
+	v.get(t, "/api/v1/health", &h)
+	if d, ok := h["routingDown"]; !ok || d.(float64) != 0 {
+		t.Fatalf("%v", h)
+	}
+}

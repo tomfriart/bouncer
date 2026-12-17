@@ -89,6 +89,7 @@ CREATE INDEX IF NOT EXISTS decisions_time ON decisions(time);
 CREATE TABLE IF NOT EXISTS allow(network TEXT PRIMARY KEY, note TEXT, on_ INTEGER);
 CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), json TEXT);
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS sites(host TEXT PRIMARY KEY, last INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS services(id INTEGER PRIMARY KEY, name TEXT NOT NULL, ports TEXT NOT NULL, country INTEGER NOT NULL, lists INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS blocklists(id INTEGER PRIMARY KEY, name TEXT, url TEXT UNIQUE, on_ INTEGER, builtin INTEGER,
   entries INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0, tried INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
@@ -752,4 +753,44 @@ func (s *Store) BanStats(bans []Ban) (map[string][]KindStat, error) {
 // DecisionsFor returns a network's decisions, newest first.
 func (s *Store) DecisionsFor(network string) ([]Decision, error) {
 	return s.decisions(`WHERE network=? ORDER BY time DESC, id DESC`, network)
+}
+
+// SaveSites records site names Traefik served, with when it last did.
+func (s *Store) SaveSites(seen map[string]int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for h, t := range seen {
+		if _, err := tx.Exec(`INSERT INTO sites(host, last) VALUES(?, ?) ON CONFLICT(host) DO UPDATE SET last=max(last, excluded.last)`, h, t); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// Sites are the site names served since a time, with when they last were.
+func (s *Store) Sites(since int64) (map[string]int64, error) {
+	rows, err := s.db.Query(`SELECT host, last FROM sites WHERE last>=?`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var h string
+		var t int64
+		if err := rows.Scan(&h, &t); err != nil {
+			return nil, err
+		}
+		out[h] = t
+	}
+	return out, rows.Err()
+}
+
+// PruneSites forgets names not served since a time.
+func (s *Store) PruneSites(before int64) error {
+	_, err := s.db.Exec(`DELETE FROM sites WHERE last<?`, before)
+	return err
 }

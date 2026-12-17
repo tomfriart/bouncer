@@ -64,6 +64,13 @@ and servers can make mistakes:
 - **Unknown names under your domains** (Settings, Web, *Your domains*) count at
   a higher bar than the bare IP: mail servers fetch `mta-sts.<domain>`, phones
   try `autodiscover.<domain>`, people mistype a subdomain.
+- **Your own sites are never unknown names.** bouncer remembers every name a
+  site of yours answered for in the last 30 days (a route of its own, not
+  Traefik's built-in ones; it also reads them from the end of the log at
+  start). When Pangolin restarts, Traefik briefly has no routes and its visitors
+  look like someone guessing names. Once 2 or more addresses ask for a site that
+  answered in the day before and find no route, every unknown-name rule waits
+  until 15 minutes after the last such request, and the top of the page says so.
 - **Probe patterns that match a file ending** (`*.php`, `*.zip`) count only when the
   file doesn't exist (404), so PHP apps such as Nextcloud never trip them. Paths
   on the *never web errors* list (Nextcloud's `/remote.php/dav/` by default) never
@@ -509,7 +516,7 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.8.0` | exactly that release |
+| `0.8.1` | exactly that release |
 | `0.8` | patch releases of 0.8 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 

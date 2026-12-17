@@ -104,7 +104,7 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 // health is the readers' state and the loop's heartbeat, cheap enough to ask
 // for every few seconds: it never waits on a table write.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"now": now(), "loopAt": s.eng.LoopAt(), "sources": s.eng.Health()})
+	writeJSON(w, 200, map[string]any{"now": now(), "loopAt": s.eng.LoopAt(), "sources": s.eng.Health(), "routingDown": s.eng.RoutingDown()})
 }
 
 // dropped is the packets the ban rules dropped and the scans logged: the totals

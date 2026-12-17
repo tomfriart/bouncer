@@ -275,7 +275,10 @@ func Build(now int64, fwd []Forward, listening []Port, manual []Service, seen ma
 		}
 		return det[i].ID < det[j].ID
 	})
-	for _, s := range r.Services {
+	for i, s := range r.Services {
+		if s.Ports == nil {
+			r.Services[i].Ports = []Port{} // the page joins it: never null
+		}
 		r.Open = append(r.Open, s.Ports...)
 		r.Open = append(r.Open, s.Gone...)
 	}

@@ -296,3 +296,22 @@ func TestPruneManyEvents(t *testing.T) {
 		t.Fatalf("left %d", len(left))
 	}
 }
+
+// Site names are kept with when they were last served, and old ones dropped.
+func TestSites(t *testing.T) {
+	s := open(t)
+	if err := s.SaveSites(map[string]int64{"a.example.com": 100, "b.example.com": 200}); err != nil {
+		t.Fatal(err)
+	}
+	s.SaveSites(map[string]int64{"a.example.com": 300})
+	got, err := s.Sites(150)
+	if err != nil || len(got) != 2 || got["a.example.com"] != 300 || got["b.example.com"] != 200 {
+		t.Fatalf("%v %v", got, err)
+	}
+	if err := s.PruneSites(250); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Sites(0); len(got) != 1 {
+		t.Fatalf("not pruned: %v", got)
+	}
+}

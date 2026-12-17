@@ -210,3 +210,106 @@ func TestNoHostOwnDomains(t *testing.T) {
 		t.Fatalf("bare IP twice not banned: %+v", ds)
 	}
 }
+
+func noHosts(ip string, names ...string) []Stored {
+	var evs []Stored
+	for i, n := range names {
+		evs = append(evs, Stored{ID: int64(i + 1), Event: event.Event{Time: now - int64(len(names)-i)*20, Kind: event.NoHost, IP: ip, Detail: n}})
+	}
+	return evs
+}
+
+// A name Traefik served with a route of its own is a site of yours: asking
+// for it is never an unknown name, also not when the route is gone for a while.
+func TestKnownSiteNotUnknown(t *testing.T) {
+	st := DefaultSettings
+	st.OwnDomains = []string{"example.com"}
+	evs := noHosts("203.0.113.5", "cloud.example.com", "cloud.example.com", "cloud.example.com", "cloud.example.com",
+		"cloud.example.com", "cloud.example.com", "cloud.example.com", "cloud.example.com", "cloud.example.com", "cloud.example.com")
+	seen := func(h string) int64 {
+		if h == "cloud.example.com" {
+			return now - 3600
+		}
+		return 0
+	}
+	if ds := Evaluate(Input{Now: now, Events: evs, Settings: st, Seen: seen}); len(ds) != 0 {
+		t.Fatalf("a visitor of a known site was banned: %+v", ds)
+	}
+	// with a port and in capitals it is the same name
+	if Seen(seen, "Cloud.Example.com:443") == 0 {
+		t.Fatal("name with port and capitals not matched")
+	}
+}
+
+// While a known site finds no route, routing is down (Pangolin restarting):
+// every unknown-name rule waits, also for names bouncer hasn't learned yet.
+func TestRoutingDownPausesNoHost(t *testing.T) {
+	st := DefaultSettings
+	st.OwnDomains = []string{"example.com"}
+	seen := func(h string) int64 {
+		if h == "cloud.example.com" {
+			return now - 3600
+		}
+		return 0
+	}
+	visitor := append(noHosts("203.0.113.5", "cloud.example.com"), noHosts("203.0.113.6", "cloud.example.com")...)
+	visitor[1].ID = 50
+	visitor[0].Time, visitor[1].Time = now-14*60, now-14*60
+	stranger := noHosts("198.51.100.9", "rarely.example.com", "rarely.example.com", "rarely.example.com", "rarely.example.com",
+		"rarely.example.com", "rarely.example.com", "rarely.example.com", "rarely.example.com", "rarely.example.com", "rarely.example.com",
+		"other.test", "other.test")
+	for i := range stranger {
+		stranger[i].ID += 100
+	}
+	evs := append(visitor, stranger...)
+	if at := RoutingDown(evs, seen, now); at != visitor[0].Time {
+		t.Fatalf("routing down at %d", at)
+	}
+	if ds := Evaluate(Input{Now: now, Events: evs, Settings: st, Seen: seen}); len(ds) != 0 {
+		t.Fatalf("banned while routing was down: %+v", ds)
+	}
+	// 15 minutes after the last such request, the rules count again
+	visitor[0].Time, visitor[1].Time = now-16*60, now-16*60
+	evs = append(visitor, stranger...)
+	if RoutingDown(evs, seen, now) != 0 {
+		t.Fatal("still down after 15 minutes")
+	}
+	if ds := Evaluate(Input{Now: now, Events: evs, Settings: st, Seen: seen}); len(ds) == 0 {
+		t.Fatalf("rules did not come back: %+v", ds)
+	}
+}
+
+func seenAt(t0 int64) func(string) int64 {
+	return func(h string) int64 {
+		if h == "cloud.example.com" {
+			return t0
+		}
+		return 0
+	}
+}
+
+// What can't pause the rules: one address alone, a name not served for a day
+// (a deleted site), a name served again after the miss (routing is back), and
+// a name with extra dots that only looks like a site.
+func TestRoutingDownNotFaked(t *testing.T) {
+	miss := func(ip, host string, at int64) Stored {
+		return Stored{ID: at, Event: event.Event{Time: at, Kind: event.NoHost, IP: ip, Detail: host}}
+	}
+	two := []Stored{miss("203.0.113.5", "cloud.example.com", now-60), miss("203.0.113.6", "cloud.example.com", now-50)}
+	if RoutingDown(two, seenAt(now-3600), now) == 0 {
+		t.Fatal("two addresses missing a site served an hour ago: not down")
+	}
+	if RoutingDown(two[:1], seenAt(now-3600), now) != 0 {
+		t.Fatal("one address paused the rules")
+	}
+	if RoutingDown(two, seenAt(now-25*3600), now) != 0 {
+		t.Fatal("a site not served for a day paused the rules")
+	}
+	if RoutingDown(two, seenAt(now-10), now) != 0 {
+		t.Fatal("served again after the misses, still down")
+	}
+	dots := []Stored{miss("203.0.113.5", "cloud.example.com..", now-60), miss("203.0.113.6", "cloud.example.com..", now-50)}
+	if RoutingDown(dots, seenAt(now-3600), now) != 0 {
+		t.Fatal("extra dots paused the rules")
+	}
+}

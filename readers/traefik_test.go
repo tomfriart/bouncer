@@ -270,3 +270,43 @@ func TestDefaultProbesLeaveSitesAlone(t *testing.T) {
 		}
 	}
 }
+
+// A request Traefik routed to a site of its own reports the site's name; one
+// with no route or a catch-all route does not.
+func TestTraefikRoutedSite(t *testing.T) {
+	var got []string
+	r := WebRules{ProbePaths: DefaultProbePaths, Exploits: DefaultExploits, CatchAll: []string{"catchall@file"}, Routed: func(h string, _ int64) { got = append(got, h) }}
+	ParseTraefik(`{"ClientHost":"203.0.113.5","RequestHost":"Cloud.Example.com:443","RouterName":"cloud@http","DownstreamStatus":200,"RequestPath":"/"}`, r)
+	ParseTraefik(`{"ClientHost":"203.0.113.5","RequestHost":"x.example.com","RouterName":"","DownstreamStatus":404,"RequestPath":"/"}`, r)
+	ParseTraefik(`{"ClientHost":"203.0.113.5","RequestHost":"y.example.com","RouterName":"catchall@file","DownstreamStatus":404,"RequestPath":"/"}`, r)
+	ParseTraefik(`{"ClientHost":"203.0.113.5","RequestHost":"cloud.example.com","RouterName":"cloud@http","DownstreamStatus":403,"RequestPath":"/.env"}`, r)
+	if strings.Join(got, ",") != "cloud.example.com,cloud.example.com" {
+		t.Fatalf("%q", got)
+	}
+}
+
+// Traefik's own routes (the http to https redirect, ACME) match any name, and a
+// 404 or a server error doesn't show a site answered: none of them teach a site.
+func TestTraefikRoutedNotInternal(t *testing.T) {
+	var got []string
+	r := WebRules{Routed: func(h string, _ int64) { got = append(got, h) }}
+	ParseTraefik(`{"ClientHost":"203.0.113.5","RequestHost":"made-up.example.com","RouterName":"web-to-websecure@internal","DownstreamStatus":308,"RequestPath":"/"}`, r)
+	ParseTraefik(`{"ClientHost":"203.0.113.5","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":404,"RequestPath":"/x"}`, r)
+	ParseTraefik(`{"ClientHost":"203.0.113.5","RequestHost":"b.example.com","RouterName":"b@http","DownstreamStatus":502,"RequestPath":"/"}`, r)
+	ParseTraefik(`{"ClientHost":"203.0.113.5","RequestHost":"c.example.com","RouterName":"c@http","DownstreamStatus":302,"RequestPath":"/"}`, r)
+	if strings.Join(got, ",") != "c.example.com" {
+		t.Fatalf("%q", got)
+	}
+}
+
+// Normalising a name twice changes nothing.
+func TestSiteNameIdempotent(t *testing.T) {
+	for _, h := range []string{"Cloud.Example.com..", "cloud.example.com:443", "[2001:db8::1]:443", "cloud.example.com."} {
+		if a := SiteName(h); SiteName(a) != a {
+			t.Fatalf("%q → %q → %q", h, a, SiteName(a))
+		}
+	}
+	if SiteName("cloud.example.com..") == "cloud.example.com" {
+		t.Fatal("two dots made a known name")
+	}
+}

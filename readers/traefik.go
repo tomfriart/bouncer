@@ -3,6 +3,7 @@ package readers
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -20,6 +21,23 @@ type WebRules struct {
 	Agents     []string // substrings of the User-Agent, case-insensitive
 	CatchAll   []string // router names that mean "no site matched" (besides an empty RouterName)
 	Codes      []int    // statuses that count as refused requests; nil: DefaultCodes
+	// Routed, when set, hears the name of each request Traefik routed to a site
+	// (a router of its own, not a catch-all): the owner's sites
+	Routed func(host string, at int64)
+}
+
+// SiteName is a request's host name as sites are compared: lower case, no port.
+func SiteName(host string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	// one final dot is the same name; more make a name no site has, kept as
+	// it is so normalising twice changes nothing
+	if t := strings.TrimSuffix(host, "."); !strings.HasSuffix(t, ".") {
+		host = t
+	}
+	return host
 }
 
 // DefaultProbePaths: requests nobody makes by accident. "/x" matches the start
@@ -132,6 +150,14 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	if t, err := time.Parse(time.RFC3339Nano, in.StartUTC); err == nil {
 		ev.Time = t.Unix()
 	}
+	// a routed request names a site of the owner's, whatever else it is
+	noSite := in.RouterName == "" || slices.Contains(r.CatchAll, in.RouterName)
+	// Traefik's own routes (http to https, ACME) match any name, and a 404 or a
+	// server error doesn't show that a site answered
+	answered := in.DownstreamStatus != 404 && in.DownstreamStatus < 500 && !strings.HasSuffix(in.RouterName, "@internal")
+	if !noSite && answered && r.Routed != nil && in.RequestHost != "" {
+		r.Routed(SiteName(strings.ToValidUTF8(in.RequestHost, "")), ev.Time)
+	}
 	decoded := full
 	if d, err := url.PathUnescape(full); err == nil {
 		decoded = strings.ToValidUTF8(d, "�")
@@ -159,7 +185,7 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 		ev.Kind, ev.Detail = event.Probe, cut(path, maxDetail)
 		return ev, true
 	}
-	if in.RouterName == "" || slices.Contains(r.CatchAll, in.RouterName) {
+	if noSite {
 		ev.Kind, ev.Detail = event.NoHost, cut(strings.ToValidUTF8(in.RequestHost, "�"), maxDetail)
 		return ev, true
 	}

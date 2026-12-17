@@ -264,3 +264,15 @@ func TestCountNATRules(t *testing.T) {
 		t.Fatalf("bad json: %d", n)
 	}
 }
+
+// A service whose ports have all gone is sent with an empty list, never null:
+// the page joins it.
+func TestGoneServicePortsNotNull(t *testing.T) {
+	fwd := []Forward{{Dest: "10.9.0.2", Ports: []Port{{"tcp", 25, 25}}}}
+	r := Build(now-3600, fwd, nil, nil, nil, nil)
+	r = Build(now, nil, nil, nil, r.Seen, nil)
+	b, _ := json.Marshal(svc(r, "fwd:10.9.0.2"))
+	if !strings.Contains(string(b), `"ports":[]`) {
+		t.Fatalf("%s", b)
+	}
+}

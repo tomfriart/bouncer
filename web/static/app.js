@@ -158,7 +158,10 @@ function renderSources(h, live = false) {
     ? `<span class="bad">bouncer stopped reading logs at ${esc(fmtTime(h.loopAt))}</span>` : "";
   const lost = state.nflogDropped
     ? `<span class="muted small" title="The firewall log came faster than bouncer could read it">${fmtN(state.nflogDropped)} log messages lost</span>` : "";
-  box.querySelector(".srcnote").innerHTML = stalled + lost;
+  if ("routingDown" in h) state.routingDown = h.routingDown; // only the health answer carries it
+  const routing = state.routingDown
+    ? `<span class="bad" title="Traefik found no route for a site of yours: Pangolin is probably restarting. Its visitors would look like someone guessing names.">Your sites had no route at ${esc(fmtTime(state.routingDown))}. Bans for unknown names wait until 15 minutes after.</span>` : "";
+  box.querySelector(".srcnote").innerHTML = stalled + routing + lost;
 }
 async function loadHealth() {
   try {
@@ -660,8 +663,8 @@ async function loadServices() {
     $("#svcTable tbody").innerHTML = r.services.map((s) => {
       const manual = s.source === "manual";
       const ports = manual
-        ? `<input data-act="ports" value="${esc(s.ports.join(", "))}" aria-label="Ports of ${esc(s.name)}">`
-        : esc(s.ports.join(", "));
+        ? `<input data-act="ports" value="${esc((s.ports || []).join(", "))}" aria-label="Ports of ${esc(s.name)}">`
+        : esc((s.ports || []).join(", "));
       const gone = s.gone?.length ? `<div class="muted small">not found now, kept open for a day: ${esc(s.gone.join(", "))}</div>` : "";
       const over = (s.overridden || []).map((o) => `<div class="muted small">${esc(o.port)}: the switches of ${esc(o.by)} apply</div>`).join("");
       return `<tr data-id="${esc(s.id)}">

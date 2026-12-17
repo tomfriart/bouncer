@@ -91,21 +91,24 @@ type Engine struct {
 	Mail     interface{ Networks() []netip.Prefix }
 	mailPort atomic.Bool // 25/tcp was a service at the last build
 	LogGroup uint16
-	Log      *slog.Logger
-	Now      func() int64
+	// Sites: the owner's site names, from Traefik's routed requests; nil: none known
+	Sites *Sites
+	Log   *slog.Logger
+	Now   func() int64
 
-	mu        sync.Mutex // serialises Evaluate/Reconcile with actions from the web page
-	pending   []store.Decision
-	protected []store.Decision // protected hits of the latest run
-	lastCheck int64
-	lastNew   int
-	lastRest  [32]byte       // the last full write, without its bans
-	liveBans  []netip.Prefix // the bans in the live sets
-	lastApply int64
-	lastPrune int64 // when old events were last pruned
-	addFailed bool  // a quick ban add failed: write the whole table next step
-	listCount int
-	lastLists []firewall.List // used when the lists can't be read
+	mu          sync.Mutex // serialises Evaluate/Reconcile with actions from the web page
+	pending     []store.Decision
+	protected   []store.Decision // protected hits of the latest run
+	lastCheck   int64
+	lastNew     int
+	lastRest    [32]byte       // the last full write, without its bans
+	liveBans    []netip.Prefix // the bans in the live sets
+	lastApply   int64
+	lastPrune   int64        // when old events were last pruned
+	routingDown atomic.Int64 // when a known site last found no route (detect.RoutingDown)
+	addFailed   bool         // a quick ban add failed: write the whole table next step
+	listCount   int
+	lastLists   []firewall.List // used when the lists can't be read
 
 	hmu    sync.Mutex
 	health map[string]*SourceHealth
@@ -194,7 +197,12 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	if err != nil {
 		return nil, err
 	}
-	ds := detect.Evaluate(detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc)})
+	var seen func(string) int64
+	if e.Sites != nil {
+		seen = e.Sites.Seen
+	}
+	e.routingDown.Store(detect.RoutingDown(evs, seen, now))
+	ds := detect.Evaluate(detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen})
 	// turned off (or unsure): list what would be banned, as in dry run
 	off, oerr := e.offState()
 	listOnly := st.DryRun || off || oerr != nil
@@ -663,6 +671,11 @@ func (e *Engine) step(ctx context.Context, i int) {
 		if e.Alerts != nil {
 			e.Alerts.MaybeDaily(ctx, e.Summary)
 		}
+		if e.Sites != nil {
+			if err := e.Sites.Flush(e.St); err != nil {
+				e.Log.Warn("save site names", "err", err)
+			}
+		}
 		if now := e.now(); now-e.lastPrune >= 86400 {
 			if n, err := e.St.PruneEvents(now - 90*86400); err != nil {
 				e.Log.Warn("prune", "err", err)
@@ -674,6 +687,10 @@ func (e *Engine) step(ctx context.Context, i int) {
 	}
 	e.loopAt.Store(e.now())
 }
+
+// RoutingDown is when a known site last found no route within
+// detect.RoutingPause (Pangolin restarting): the unknown-name rules wait. 0: not.
+func (e *Engine) RoutingDown() int64 { return e.routingDown.Load() }
 
 // addBans puts the bans just decided into the live table. When that fails the
 // next step writes the whole table instead.

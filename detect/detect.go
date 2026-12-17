@@ -102,6 +102,45 @@ type Input struct {
 	// IsOpen says whether a port is a service port now (connections to it are
 	// never trap hits); nil: none is
 	IsOpen func(proto string, port uint16) bool
+	// Seen is when Traefik last served a name with a route of its own (one of
+	// the owner's sites), 0 for a name it didn't lately; nil: none
+	Seen func(host string) int64
+}
+
+// RoutingPause: how long the unknown-name rules wait after a known site last
+// found no route
+const RoutingPause = 15 * 60
+
+// Seen is when a requested name was last served as a site, 0 for never.
+func Seen(seen func(string) int64, host string) int64 {
+	if seen == nil {
+		return 0
+	}
+	return seen(readers.SiteName(host))
+}
+
+// RoutingDown is when a site last found no route within RoutingPause, 0 when
+// routing is fine. Then Traefik is without its routes (Pangolin restarting) and
+// every visitor looks like someone guessing names. It takes misses from at
+// least 2 addresses, for a site served in the day before the miss and not
+// since: one address, a deleted site or a site that answers again can't pause
+// the rules.
+func RoutingDown(evs []Stored, seen func(string) int64, now int64) int64 {
+	var last int64
+	ips := map[string]bool{}
+	for _, ev := range evs {
+		if ev.Kind != event.NoHost || ev.Time < now-RoutingPause {
+			continue
+		}
+		if t := Seen(seen, ev.Detail); t > 0 && t < ev.Time && t >= ev.Time-86400 {
+			ips[ev.IP] = true
+			last = max(last, ev.Time)
+		}
+	}
+	if len(ips) < 2 {
+		return 0
+	}
+	return last
 }
 
 type Decision struct {
@@ -273,8 +312,11 @@ func Evaluate(in Input) []Decision {
 		return ok && unused[strings.ToLower(u)]
 	}
 	multiKinds := []event.Kind{event.Scan, event.SSH, event.Probe, event.Exploit, event.Agent, event.NoHost}
-	isOwn := func(s Stored) bool { return ownDomain(s.Detail, st.OwnDomains) }
-	notOwn := func(s Stored) bool { return !isOwn(s) }
+	// a known site is never an unknown name; while routing is down no name is
+	down := RoutingDown(in.Events, in.Seen, in.Now) != 0
+	unknown := func(s Stored) bool { return !down && Seen(in.Seen, s.Detail) == 0 }
+	isOwn := func(s Stored) bool { return unknown(s) && ownDomain(s.Detail, st.OwnDomains) }
+	notOwn := func(s Stored) bool { return unknown(s) && !ownDomain(s.Detail, st.OwnDomains) }
 	multi := func(k netip.Prefix) []Stored {
 		var out []Stored
 		for _, kind := range multiKinds {
