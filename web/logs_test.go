@@ -1,0 +1,96 @@
+package web
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"bouncer/engine"
+	"bouncer/store"
+)
+
+func TestLogsSizesAndLines(t *testing.T) {
+	dir := t.TempDir()
+	cur := filepath.Join(dir, "access.log")
+	os.WriteFile(cur, []byte("a\nb\nc\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "access.log.1"), make([]byte, 1000), 0o644)
+	os.WriteFile(filepath.Join(dir, "access.log.2.gz"), make([]byte, 500), 0o644)
+	os.WriteFile(filepath.Join(dir, "other.log"), make([]byte, 9999), 0o644) // not this log's
+	v := setupX(t, func(*store.Store, *engine.Engine) Extras {
+		return Extras{Logs: []LogFile{{Name: "traefik", Path: cur}, {Name: "sshd", Path: filepath.Join(dir, "missing.log")}}}
+	})
+	var list []struct {
+		Name    string `json:"name"`
+		Size    int64  `json:"size"`
+		Rotated []struct {
+			File string `json:"file"`
+			Size int64  `json:"size"`
+		} `json:"rotated"`
+		Total int64  `json:"total"`
+		Error string `json:"error"`
+	}
+	v.get(t, "/api/v1/logs", &list)
+	if len(list) != 2 || list[0].Name != "traefik" || list[0].Size != 6 || len(list[0].Rotated) != 2 || list[0].Total != 1506 {
+		t.Fatalf("got %+v", list)
+	}
+	if list[1].Error == "" {
+		t.Fatalf("no error for a missing log: %+v", list[1])
+	}
+	var l struct {
+		Lines  []string `json:"lines"`
+		Cursor string   `json:"cursor"`
+	}
+	v.get(t, "/api/v1/logs/lines?name=traefik&lines=2", &l)
+	if strings.Join(l.Lines, "|") != "b|c" || l.Cursor == "" {
+		t.Fatalf("got %+v", l)
+	}
+	f, _ := os.OpenFile(cur, os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString("d\n")
+	f.Close()
+	var more struct {
+		Lines  []string `json:"lines"`
+		Cursor string   `json:"cursor"`
+	}
+	v.get(t, "/api/v1/logs/lines?name=traefik&after="+l.Cursor, &more)
+	if strings.Join(more.Lines, "|") != "d" || more.Cursor == l.Cursor {
+		t.Fatalf("got %+v", more)
+	}
+	if w := v.do("GET", "/api/v1/logs/lines?name=nosuch", "", lan, nil); w.Code != 404 {
+		t.Fatalf("unknown log: %d", w.Code)
+	}
+}
+
+// A glob follows the newest file; the older matches are its rotated copies.
+func TestLogsGlob(t *testing.T) {
+	dir := t.TempDir()
+	old := filepath.Join(dir, "pangolin-2026-12-16.log")
+	newer := filepath.Join(dir, "pangolin-2026-12-17.log")
+	os.WriteFile(old, []byte("x\n"), 0o644)
+	os.WriteFile(newer, []byte("y\n"), 0o644)
+	past := mustTime(t, "2026-12-16T00:00:00Z")
+	os.Chtimes(old, past, past)
+	v := setupX(t, func(*store.Store, *engine.Engine) Extras {
+		return Extras{Logs: []LogFile{{Name: "pangolin", Path: filepath.Join(dir, "*.log")}}}
+	})
+	var list []struct {
+		File    string `json:"file"`
+		Rotated []struct {
+			File string `json:"file"`
+		} `json:"rotated"`
+	}
+	v.get(t, "/api/v1/logs", &list)
+	if len(list) != 1 || list[0].File != "pangolin-2026-12-17.log" || len(list[0].Rotated) != 1 {
+		t.Fatalf("got %+v", list)
+	}
+}
+
+func mustTime(t *testing.T, s string) time.Time {
+	t.Helper()
+	tm, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tm
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bouncer/firewall"
+	"bouncer/readers"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -18,10 +19,10 @@ func TestNewestMatch(t *testing.T) {
 	os.WriteFile(old, []byte("a\n"), 0o644)
 	os.WriteFile(cur, []byte("b\n"), 0o644)
 	os.Chtimes(old, time.Now().Add(-time.Hour), time.Now().Add(-time.Hour))
-	if got := newestMatch(filepath.Join(dir, "pangolin-*.log")); got != cur {
+	if got := readers.NewestMatch(filepath.Join(dir, "pangolin-*.log")); got != cur {
 		t.Fatalf("got %q", got)
 	}
-	if got := newestMatch(filepath.Join(dir, "plain.log")); got != filepath.Join(dir, "plain.log") {
+	if got := readers.NewestMatch(filepath.Join(dir, "plain.log")); got != filepath.Join(dir, "plain.log") {
 		t.Fatalf("a path without a match is kept as it is: %q", got)
 	}
 }

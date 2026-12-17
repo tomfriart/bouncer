@@ -22,6 +22,7 @@ type Extras struct {
 	Client         *http.Client   // for test alerts
 	MailProviders  *spf.Providers // mail providers whose networks may be allowed
 	Sync           bool           // run background work before answering (tests)
+	Logs           []LogFile      // the logs bouncer reads, for the Logs tab
 }
 
 // background runs work that may take a while (fetching lists) after the answer.

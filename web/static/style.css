@@ -232,3 +232,16 @@ input.codes { width: 12em; }
 .clist label.check { margin: .15rem 0; break-inside: avoid; }
 .radios { display: flex; flex-wrap: wrap; gap: .4rem 1.4rem; margin: .2rem 0 .6rem; }
 #remove pre { background: var(--panel); border: 1px solid var(--line); padding: .6rem .8rem; overflow-x: auto; }
+
+/* Logs tab */
+.logpick { display: flex; flex-wrap: wrap; gap: .3rem; }
+.logpick button { display: inline-flex; align-items: center; gap: .35rem; }
+.logpick button[aria-pressed="true"] { background: var(--blue); border-color: var(--blue); color: #fff; }
+#logPause[aria-pressed="true"] { background: var(--amber-soft); }
+.logview { margin: 0; background: var(--panel); border: 1px solid var(--line); padding: .6rem .8rem; height: 60vh; overflow: auto;
+  font-family: var(--mono); font-size: .8rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.logview mark { background: var(--amber-soft); color: inherit; }
+.rotate { margin-top: 1rem; }
+.rotate pre { background: var(--panel); border: 1px solid var(--line); padding: .6rem .8rem; overflow-x: auto; }
+button.src { border: 0; background: none; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+button.src:hover { text-decoration: underline; }

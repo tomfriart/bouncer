@@ -623,7 +623,7 @@ func (e *Engine) banAlert(ctx context.Context, b *store.Ban) {
 	}
 	text += "\nIf you know this " + what + ", unban it on the Ban list"
 	if e.PageURL != "" {
-		text += ": " + e.PageURL
+		text += ": " + e.PageURL + "#bans"
 	}
 	text += "."
 	e.Alerts.Notify(ctx, "bouncer banned "+alerts.ShowNet(b.Network)+" (could be a mistake)", text)

@@ -81,9 +81,10 @@
 </section>
 
 <nav class="tabs" role="tablist">
-  <button role="tab" data-tab="bans" aria-selected="true">Ban list</button>
+  <button role="tab" data-tab="activity" aria-selected="true">Activity</button>
   <button role="tab" data-tab="stats" aria-selected="false">Statistics</button>
-  <button role="tab" data-tab="activity" aria-selected="false">Activity</button>
+  <button role="tab" data-tab="bans" aria-selected="false">Ban list</button>
+  <button role="tab" data-tab="logs" aria-selected="false">Logs</button>
   <button role="tab" data-tab="services" aria-selected="false">Services</button>
   <button role="tab" data-tab="allow" aria-selected="false">Allowlist</button>
   <button role="tab" data-tab="blocklists" aria-selected="false">Blocklists</button>
@@ -92,7 +93,7 @@
 
 <main>
 <!-- Ban list -->
-<section id="tab-bans" class="tab">
+<section id="tab-bans" class="tab" hidden>
   <form id="addBan" class="bar">
     <label>Address or range <input name="network" placeholder="203.0.113.7 or 203.0.113.0/24" required autocomplete="off"></label>
     <label>Until <input name="until" type="date" title="Leave empty to ban forever"></label>
@@ -129,18 +130,18 @@
 <!-- Statistics -->
 <section id="tab-stats" class="tab" hidden>
   <div class="bar">
-    <label>Period <select id="days"><option value="7">7 days</option><option value="30">30 days</option><option value="90" selected>90 days</option><option value="365">1 year</option><option value="3650">everything</option></select></label>
+    <label>Period <select id="days"><option value="24h">24 hours</option><option value="7">7 days</option><option value="30">30 days</option><option value="90" selected>90 days</option><option value="365">1 year</option><option value="3650">everything</option></select></label>
     <span id="statsNote" class="muted"></span>
   </div>
   <figure class="chart">
-    <figcaption><h2>Attempts per day, by kind</h2>
+    <figcaption><h2 id="attHead">Attempts per day, by kind</h2>
       <button class="link" data-table="attTable">Show as table</button></figcaption>
     <div id="legend" class="legend"></div>
     <div id="attChart" class="plot"></div>
     <div id="attTable" class="scroll" hidden></div>
   </figure>
   <figure class="chart">
-    <figcaption><h2>New bans per day</h2>
+    <figcaption><h2 id="banHead">New bans per day</h2>
       <button class="link" data-table="banDayTable">Show as table</button></figcaption>
     <div id="banChart" class="plot"></div>
     <div id="banDayTable" class="scroll" hidden></div>
@@ -148,7 +149,7 @@
   <div class="tops">
     <figure><h2>Most active addresses</h2><ol id="topIPs" class="hbars"></ol></figure>
     <figure><h2>Most active ranges</h2><ol id="topNets" class="hbars"></ol></figure>
-    <figure><h2>Closed ports tried (7 days)</h2><ol id="topPorts" class="hbars"></ol>
+    <figure><h2 id="portsHead">Closed ports tried (7 days)</h2><ol id="topPorts" class="hbars"></ol>
       <div id="suggestBox" hidden><p class="muted small">Many addresses tried these in the last day. If one is a service of yours, add it so its connections stop counting as scans.</p>
       <ul id="suggest" class="plain"></ul></div></figure>
     <figure><h2>Probe paths</h2><ol id="topPaths" class="hbars"></ol></figure>
@@ -159,13 +160,31 @@
 </section>
 
 <!-- Activity -->
-<section id="tab-activity" class="tab" hidden>
+<section id="tab-activity" class="tab">
   <div class="bar">
     <label>Show <select id="aKind"><option value="">everything</option><option value="decision">rule decisions</option>
       <option value="scan">port scans</option><option value="ssh">SSH</option><option value="probe">probes</option><option value="exploit">exploit strings</option><option value="agent">scanner tools</option><option value="nohost">no matching site</option><option value="web">web errors</option><option value="login">Pangolin logins</option></select></label>
     <span class="muted">Refreshes every 10 seconds</span>
   </div>
   <ol id="feed" class="feed"></ol>
+</section>
+
+<!-- Logs -->
+<section id="tab-logs" class="tab" hidden>
+  <div class="bar">
+    <div id="logPick" class="logpick" role="group" aria-label="Log"></div>
+    <label class="grow">Filter <input id="logFilter" type="search" placeholder="an address, a path or a word" autocomplete="off"></label>
+    <button id="logPause" aria-pressed="false">Pause</button>
+  </div>
+  <p id="logSize" class="muted"></p>
+  <div id="logBig" class="notice" hidden><p id="logBigText"></p></div>
+  <pre id="logLines" class="logview" tabindex="0" aria-label="Log lines"></pre>
+  <details id="rotate" class="rotate">
+    <summary>Rotate Traefik's log</summary>
+    <p>Traefik writes its access log without end. Let the server's logrotate keep it small: save this as <code>/etc/logrotate.d/traefik</code> on the server, with the path to your Traefik log folder. It rotates daily, or sooner once the log passes 100 MB when logrotate runs, and keeps 7 compressed copies. <code>copytruncate</code> empties the file in place, so Traefik needs no restart, and bouncer carries on reading from the start.</p>
+    <pre id="rotateRule"></pre>
+    <p class="muted small">Check it with <code>logrotate -d /etc/logrotate.d/traefik</code>. sshd's and UFW's logs are rotated by the system already, and Pangolin rotates its own.</p>
+  </details>
 </section>
 
 <!-- Allowlist -->

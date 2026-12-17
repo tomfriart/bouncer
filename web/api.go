@@ -154,6 +154,18 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	}
 	since := now() - int64(days)*86400
 	week := now() - 7*86400
+	// hours=24: the last day, one bar per hour
+	unit, bucket, step := "day", "date(%s,'unixepoch','localtime')", time.Duration(0)
+	if r.URL.Query().Get("hours") == "24" {
+		days, since, week = 1, now()-86400, now()-86400
+		unit, bucket, step = "hour", "strftime('%%Y-%%m-%%d %%H:00',%s,'unixepoch','localtime')", time.Hour
+	}
+	label := func(t time.Time) string {
+		if step == time.Hour {
+			return t.Format("2006-01-02 15:00")
+		}
+		return t.Format("2006-01-02")
+	}
 	db := s.st.DB()
 	type dayRow struct {
 		Day    string         `json:"day"`
@@ -167,7 +179,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		}
 		return byDay[d]
 	}
-	if rows, err := db.Query(`SELECT date(time,'unixepoch','localtime') d, kind, count(*) FROM events WHERE time>=? GROUP BY d, kind`, since); err == nil {
+	if rows, err := db.Query(`SELECT `+fmt.Sprintf(bucket, "time")+` d, kind, count(*) FROM events WHERE time>=? GROUP BY d, kind`, since); err == nil {
 		for rows.Next() {
 			var d, kind string
 			var n int
@@ -176,7 +188,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		}
 		rows.Close()
 	}
-	if rows, err := db.Query(`SELECT date(created,'unixepoch','localtime') d, count(*) FROM bans WHERE created>=? GROUP BY d`, since); err == nil {
+	if rows, err := db.Query(`SELECT `+fmt.Sprintf(bucket, "created")+` d, count(*) FROM bans WHERE created>=? GROUP BY d`, since); err == nil {
 		for rows.Next() {
 			var d string
 			var n int
@@ -186,10 +198,16 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		rows.Close()
 	}
 	perDay := make([]*dayRow, 0, days+1)
-	for t := time.Unix(since, 0); !t.After(time.Now()); t = t.AddDate(0, 0, 1) {
-		perDay = append(perDay, get(t.Format("2006-01-02")))
+	if step > 0 {
+		for _, l := range hourLabels(time.Unix(since, 0), time.Now()) {
+			perDay = append(perDay, get(l))
+		}
+	} else {
+		for t := time.Unix(since, 0); !t.After(time.Now()); t = t.AddDate(0, 0, 1) {
+			perDay = append(perDay, get(label(t)))
+		}
 	}
-	if d := time.Now().Format("2006-01-02"); perDay[len(perDay)-1].Day != d {
+	if d := label(time.Now()); perDay[len(perDay)-1].Day != d {
 		perDay = append(perDay, get(d))
 	}
 
@@ -216,10 +234,22 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, map[string]any{
-		"days": days, "perDay": perDay, "topIPs": topIPs, "kinds": kinds, "ports": ports, "paths": paths, "users": users,
+		"days": days, "unit": unit, "perDay": perDay, "topIPs": topIPs, "kinds": kinds, "ports": ports, "paths": paths, "users": users,
 		"topNets": topMap(nets, 15, s), "topCountries": topMap(countries, 15, nil), "uniqueIPs": len(perIP),
 		"suggest": s.suggest(),
 	})
+}
+
+// hourLabels are the hours from..to as SQLite's localtime writes them, each
+// once: when clocks go back, the repeated hour is one bar, as in the database.
+func hourLabels(from, to time.Time) []string {
+	var out []string
+	for t := from; !t.After(to); t = t.Add(time.Hour) {
+		if l := t.Format("2006-01-02 15:00"); len(out) == 0 || out[len(out)-1] != l {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 type suggestion struct {

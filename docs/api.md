@@ -51,11 +51,22 @@ counts), `nflogDropped`, `traefikNoAgent` (Traefik logs lines but never a User-A
 
 `now`, `loopAt` and `sources` as in the summary. Cheap: the page asks for it every 2 seconds.
 
-### `GET /api/v1/stats?days=90`
+### `GET /api/v1/stats?days=90` or `?hours=24`
 
-`perDay` (`day`, `byKind`, `bans`), `topIPs`, `kinds`, `ports` (last 7 days), `paths`, `users`,
+`unit` (`day`, or `hour` for `hours=24`), `perDay` (`day`: `2026-12-17`, or `2026-12-17 13:00` per hour; `byKind`, `bans`), `topIPs`, `kinds`, `ports` (last 7 days), `paths`, `users`,
 `topNets`, `topCountries`, `uniqueIPs` and `suggest`: closed ports that 20 or more addresses
 tried in the last day, `[{"port": "8443/tcp", "addresses": 37}]`.
+
+### `GET /api/v1/logs`
+
+Each log bouncer reads: `name`, `file` (the one read now), `size`, `rotated` (older copies next
+to it: `file`, `size`), `total` and `error`.
+
+### `GET /api/v1/logs/lines?name=traefik&lines=200&after=<cursor>`
+
+`{"lines": [...], "cursor": "..."}`: the last `lines` lines (at most 1000), or with `after` the
+lines written since that cursor. Pass the answer's `cursor` as the next `after`. Lines over
+4000 characters are cut.
 
 ### `GET /api/v1/activity?limit=200&kind=ssh&after=<id>`
 

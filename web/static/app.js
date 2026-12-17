@@ -22,7 +22,7 @@ const RULE_NAMES = { scan: "port scan", ssh: "SSH", probe: "probe", web: "web er
   trap: "trap port", nohost: "no matching site", exploit: "exploit string", agent: "scanner tool", sshuser: "unused user name", multi: "several kinds", owndomain: "unknown name under your domains" };
 const ruleName = (r) => RULE_NAMES[r] || r;
 
-const state = { bans: [], summary: null, tab: "bans" };
+const state = { bans: [], summary: null, tab: "activity" };
 
 async function api(method, path, body) {
   const opt = { method, headers: {} };
@@ -81,13 +81,13 @@ const stamp = (c) => `<span class="stamp${!c || c === "??" ? " unknown" : ""}" t
 
 // ---- tabs
 // the open tab is in the page address (#services), so a refresh or the back button keeps it
-const TABS = ["bans", "stats", "activity", "services", "allow", "blocklists", "settings"];
+const TABS = ["activity", "stats", "bans", "logs", "services", "allow", "blocklists", "settings"];
 // push: a click on a tab adds a history entry; opening the page or Back only
 // corrects the address, so Back always leaves the page in the end
 function showTab(name, push = false) {
-  if (!TABS.includes(name)) name = "bans";
+  if (!TABS.includes(name)) name = "activity";
   state.tab = name;
-  const want = name === "bans" ? "" : name; // the first tab has no #
+  const want = name === "activity" ? "" : name; // the first tab has no #
   if (location.hash.slice(1) !== want) {
     const url = location.pathname + location.search + (want ? "#" + want : "");
     if (push) history.pushState(null, "", url); else history.replaceState(null, "", url);
@@ -101,6 +101,7 @@ function showTab(name, push = false) {
   if (name === "settings") { loadSettings(); loadEnvProtect(); loadNotify(); }
   if (name === "blocklists") { loadBlocklists(); loadCountries(); }
   if (name === "bans") loadBans();
+  if (name === "logs") loadLogs();
 }
 $$(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab, true)));
 window.addEventListener("popstate", () => showTab(location.hash.slice(1)));
@@ -124,18 +125,40 @@ function sourceDot(x) {
 function renderSources(h, live = false) {
   const now = h.now || Date.now() / 1000;
   state.reads = state.reads || {};
-  const dots = (h.sources || []).map((x) => {
+  const box = $("#sources");
+  const list = h.sources || [];
+  // the dots are built once and then changed in place: rebuilding them every
+  // 2 s would take the keyboard focus away and drop clicks
+  const names = list.map((x) => x.name).join(",");
+  if (box.dataset.names !== names) {
+    box.dataset.names = names;
+    box.innerHTML = list.map((x) => {
+      // a dot opens its log on the Logs tab (the firewall's NFLOG has no file)
+      const tag = x.name === "nflog" ? "span" : "button";
+      const attrs = x.name === "nflog" ? "" : ` type="button" data-log="${esc(x.name)}"`;
+      return `<${tag} class="src"${attrs}><i class="dot grey" aria-hidden="true"></i>${esc(x.name)}<span class="sr"></span></${tag}>`;
+    }).join("") + `<span class="srcnote"></span>`;
+  }
+  const els = box.querySelectorAll(".src");
+  list.forEach((x, i) => {
     const [st, why] = sourceDot(x);
     // only the health poll counts new lines: a late summary or a restart never flashes
     const fresh = live && state.reads[x.name] !== undefined && x.reads > state.reads[x.name];
     if (live) state.reads[x.name] = x.reads;
-    return `<span class="src" title="${esc(why)}"><i class="dot ${st}${fresh ? " blink" : ""}" aria-hidden="true"></i>${esc(x.name)}<span class="sr">: ${esc(why)}</span></span>`;
-  }).join("");
+    const el = els[i], dot = el.querySelector(".dot");
+    el.title = why;
+    el.querySelector(".sr").textContent = ": " + why;
+    dot.className = "dot " + st;
+    if (fresh) {
+      void dot.offsetWidth; // restart the flash
+      dot.classList.add("blink");
+    }
+  });
   const stalled = h.loopAt && now - h.loopAt > 120
     ? `<span class="bad">bouncer stopped reading logs at ${esc(fmtTime(h.loopAt))}</span>` : "";
   const lost = state.nflogDropped
     ? `<span class="muted small" title="The firewall log came faster than bouncer could read it">${fmtN(state.nflogDropped)} log messages lost</span>` : "";
-  $("#sources").innerHTML = dots + stalled + lost;
+  box.querySelector(".srcnote").innerHTML = stalled + lost;
 }
 async function loadHealth() {
   try {
@@ -420,7 +443,7 @@ function barChart(el, days, series, { stacked = true } = {}) {
   const every = Math.ceil(n / 8);
   days.forEach((d, i) => {
     const x0 = L + i * bw;
-    if (i % every === 0) svg += `<text x="${x0 + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(d.slice(8) + " " + MONTHS[Number(d.slice(5, 7)) - 1])}</text>`;
+    if (i % every === 0) svg += `<text x="${x0 + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(d.length > 10 ? d.slice(11) : d.slice(8) + " " + MONTHS[Number(d.slice(5, 7)) - 1])}</text>`;
     if (stacked) {
       let acc = 0;
       const segs = series.filter((s) => s.values[i] > 0);
@@ -450,9 +473,13 @@ function barChart(el, days, series, { stacked = true } = {}) {
   };
   el.onmouseleave = hideTip;
 }
-function fmtDay(d) { return `${Number(d.slice(8))} ${MONTHS[Number(d.slice(5, 7)) - 1]} ${d.slice(0, 4)}`; }
+// "2026-12-17" → "17 Dec 2026"; an hour "2026-12-17 13:00" → "13:00, 17 Dec"
+function fmtDay(d) {
+  if (d.length > 10) return `${d.slice(11)}, ${Number(d.slice(8, 10))} ${MONTHS[Number(d.slice(5, 7)) - 1]}`;
+  return `${Number(d.slice(8))} ${MONTHS[Number(d.slice(5, 7)) - 1]} ${d.slice(0, 4)}`;
+}
 function table(days, series) {
-  return `<table><thead><tr><th>Day</th>${series.map((s) => `<th class="num">${esc(s.key)}</th>`).join("")}</tr></thead><tbody>` +
+  return `<table><thead><tr><th>${days[0]?.length > 10 ? "Hour" : "Day"}</th>${series.map((s) => `<th class="num">${esc(s.key)}</th>`).join("")}</tr></thead><tbody>` +
     days.map((d, i) => series.some((s) => s.values[i]) ? `<tr><td>${esc(fmtDay(d))}</td>${series.map((s) => `<td class="num">${fmtN(s.values[i])}</td>`).join("")}</tr>` : "").reverse().join("") + `</tbody></table>`;
 }
 function hbars(el, items, label, cls = () => "s1") {
@@ -463,7 +490,12 @@ function hbars(el, items, label, cls = () => "s1") {
 
 async function loadStats() {
   try {
-    const s = await api("GET", "/api/v1/stats?days=" + $("#days").value);
+    const p = $("#days").value;
+    const s = await api("GET", "/api/v1/stats?" + (p === "24h" ? "hours=24" : "days=" + p));
+    const per = s.unit === "hour" ? "hour" : "day";
+    $("#attHead").textContent = `Attempts per ${per}, by kind`;
+    $("#banHead").textContent = `New bans per ${per}`;
+    $("#portsHead").textContent = s.unit === "hour" ? "Closed ports tried" : "Closed ports tried (7 days)";
     const days = s.perDay.map((d) => d.day);
     const present = KIND_ORDER.filter((k) => s.perDay.some((d) => d.byKind[k]));
     const series = present.map((k) => ({ key: kindName(k), cls: slot(k), values: s.perDay.map((d) => d.byKind[k] || 0) }));
@@ -926,6 +958,136 @@ $("#notify").addEventListener("click", async (ev) => {
   } catch (e) { toast(e.message, true); }
 });
 
+// ---- logs: each log's raw lines, live, and its size on disk
+const LOG_KEEP = 2000; // lines kept in the view
+const BIG = 1 << 30; // a log with its copies above this gets a warning
+state.log = { name: "", cursor: "", lines: [], paused: false, files: [], gen: 0, opening: false, polling: false };
+function fmtBytes(n) {
+  if (n < 1024) return `${n} bytes`;
+  const u = ["KB", "MB", "GB", "TB"];
+  let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+  return `${n < 10 ? n.toFixed(1) : Math.round(n)} ${u[i]}`;
+}
+function renderLogPick() {
+  const dots = Object.fromEntries((state.summary?.sources || []).map((x) => [x.name, sourceDot(x)[0]]));
+  $("#logPick").innerHTML = state.log.files.map((f) =>
+    `<button type="button" data-log="${esc(f.name)}" aria-pressed="${f.name === state.log.name}"><i class="dot ${dots[f.name] || "grey"}" aria-hidden="true"></i>${esc(f.name)}</button>`).join("");
+}
+function renderLogSize() {
+  const f = state.log.files.find((x) => x.name === state.log.name);
+  if (!f) { $("#logSize").textContent = "bouncer reads no logs."; return; }
+  if (f.error) { $("#logSize").innerHTML = `<span class="bad">Can't read ${esc(f.file)}: ${esc(f.error)}</span>`; }
+  else {
+    const old = f.rotated.length
+      ? ` With ${f.rotated.length} older ${f.rotated.length === 1 ? "copy" : "copies"} (${f.rotated.map((r) => esc(r.file)).join(", ")}): ${fmtBytes(f.total)} in all.`
+      : " No older copies next to it.";
+    $("#logSize").innerHTML = `<code>${esc(f.file)}</code> is ${fmtBytes(f.size)}.${old}`;
+  }
+  $("#logBig").hidden = f.total < BIG;
+  $("#logBigText").textContent = `This log takes ${fmtBytes(f.total)} on disk.` +
+    (f.name === "traefik" ? " Set up rotation below to keep it small." : " Check how the server rotates it.");
+  if (f.name === "traefik" && f.total >= BIG) $("#rotate").open = true;
+}
+function renderLogLines() {
+  const el = $("#logLines");
+  const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  const q = $("#logFilter").value.trim();
+  // matched on the line itself, so a highlight never shifts
+  const re = q ? new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu") : null;
+  const shown = re ? state.log.lines.filter((l) => { re.lastIndex = 0; return re.test(l); }) : state.log.lines;
+  const mark = (l) => {
+    if (!re) return esc(l);
+    let out = "", i = 0;
+    for (const m of l.matchAll(re)) {
+      out += esc(l.slice(i, m.index)) + "<mark>" + esc(m[0]) + "</mark>";
+      i = m.index + m[0].length;
+    }
+    return out + esc(l.slice(i));
+  };
+  el.innerHTML = shown.length ? shown.map(mark).join("\n")
+    : `<span class="muted">${q ? "No line matches." : "No lines yet."}</span>`;
+  if (atEnd) el.scrollTop = el.scrollHeight;
+}
+async function loadLogs() {
+  try {
+    state.log.files = await api("GET", "/api/v1/logs");
+    if (!state.log.files.some((f) => f.name === state.log.name)) await openLog(state.log.files[0]?.name || "");
+    else if (!state.log.cursor && !state.log.opening) await openLog(state.log.name); // its last open failed: try again
+    renderLogPick();
+    renderLogSize();
+  } catch (e) { toast(e.message, true); }
+}
+// gen changes with every open: an answer for an earlier open is dropped, even
+// for the same log picked again
+async function openLog(name) {
+  const gen = ++state.log.gen;
+  state.log.name = name;
+  state.log.lines = [];
+  state.log.cursor = "";
+  state.log.opening = true;
+  renderLogPick();
+  renderLogSize();
+  if (!name) { state.log.opening = false; renderLogLines(); return; }
+  try {
+    const r = await api("GET", "/api/v1/logs/lines?name=" + encodeURIComponent(name));
+    if (state.log.gen !== gen) return; // another open came after
+    state.log.lines = r.lines;
+    state.log.cursor = r.cursor;
+    renderLogLines();
+    $("#logLines").scrollTop = $("#logLines").scrollHeight;
+  } catch (e) {
+    if (state.log.gen === gen) $("#logLines").innerHTML = `<span class="bad">${esc(e.message)}</span>`;
+  } finally {
+    if (state.log.gen === gen) state.log.opening = false;
+  }
+}
+// one poll at a time: a slow answer never makes the next one read the same lines
+async function pollLog() {
+  const { name, cursor, gen } = state.log;
+  if (!name || !cursor || state.log.polling) return;
+  state.log.polling = true;
+  try {
+    const r = await api("GET", "/api/v1/logs/lines?name=" + encodeURIComponent(name) + "&after=" + encodeURIComponent(cursor));
+    if (state.log.gen !== gen || state.log.cursor !== cursor) return;
+    state.log.cursor = r.cursor;
+    if (r.lines.length) {
+      state.log.lines = state.log.lines.concat(r.lines).slice(-LOG_KEEP);
+      if (!state.log.paused) renderLogLines();
+    }
+  } catch { /* the dots show when bouncer doesn't answer */ }
+  finally { state.log.polling = false; }
+}
+$("#logPick").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-log]");
+  // the same log again: open it anew (also after a failed open)
+  if (b) openLog(b.dataset.log);
+});
+$("#logFilter").addEventListener("input", renderLogLines);
+$("#logPause").addEventListener("click", () => {
+  state.log.paused = !state.log.paused;
+  $("#logPause").setAttribute("aria-pressed", state.log.paused);
+  $("#logPause").textContent = state.log.paused ? "Resume" : "Pause";
+  if (!state.log.paused) pollLog();
+});
+// a dot at the top opens its log
+$("#sources").addEventListener("click", (ev) => {
+  const s = ev.target.closest(".src[data-log]");
+  if (!s) return;
+  showTab("logs", true);
+  if (s.dataset.log !== state.log.name) openLog(s.dataset.log);
+});
+$("#rotateRule").textContent = `/path/to/pangolin/config/traefik/logs/access.log {
+    daily
+    maxsize 100M
+    rotate 7
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}`;
+
 // ---- start
 (async () => {
   await loadSummary();
@@ -936,6 +1098,8 @@ $("#notify").addEventListener("click", async (ev) => {
     if (state.tab === "activity") loadActivity();
   }, 10000);
   setInterval(() => { if (!document.hidden) loadHealth(); }, 2000);
+  setInterval(() => { if (!document.hidden && state.tab === "logs" && !state.log.paused) pollLog(); }, 2000);
+  setInterval(() => { if (!document.hidden && state.tab === "logs") loadLogs(); }, 30000); // sizes
   setInterval(() => { if (!document.hidden && state.tab === "bans" && $("#drawer").hidden) loadBans(); }, 60000);
 })();
 

@@ -138,7 +138,7 @@ A service can be exempted from the blocklists.
 
 Optionally bouncer sends a message to an [ntfy](https://ntfy.sh) topic or a
 Discord webhook (Settings, with test buttons), once per problem: a log that
-can't be read or has gone quiet, a firewall table that can't be written, a
+can't be read, a program behind one that stops (sshd, Traefik, UFW), a firewall table that can't be written, a
 home name that stops resolving, or country blocking that can't be built. A
 message follows when it is fixed. It also tells you when someone logs in over
 SSH from an address that hasn't in 90 days (your home connection excepted).
@@ -149,6 +149,37 @@ failed Pangolin logins, web errors, unknown names under your domains and bad
 ranges. Bans for clear attacks (probes, exploit strings, scanner tools, trap
 ports, port scans, SSH) only appear in the summary: every morning at 8 it
 sends the bans of the last 24 hours.
+
+### Logs and their rotation
+
+The Logs tab shows each log bouncer reads as it is written: the last 200 lines,
+then new ones every 2 seconds, with a filter and a pause button. A dot at the
+top of the page opens its log. Above the lines: the size of the file and of its
+older copies next to it (`access.log.1`, `auth.log.2.gz`), with a warning past
+1 GB. The page shows whole lines of auth.log too, so keep it behind your tunnel.
+
+bouncer only reads logs; rotating them is the server's job. sshd's and UFW's
+logs are rotated by the system, and Pangolin rotates its own. Traefik's access
+log grows without end: save this as `/etc/logrotate.d/traefik` on the server,
+with the path to your Traefik log folder:
+
+```
+/path/to/pangolin/config/traefik/logs/access.log {
+    daily
+    maxsize 100M
+    rotate 7
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}
+```
+
+It rotates daily, or sooner once the log passes 100 MB when logrotate runs, and
+keeps 7 compressed copies. `copytruncate` empties the file in place, so Traefik
+needs no restart and bouncer carries on from the start of the file. Check it
+with `logrotate -d /etc/logrotate.d/traefik`.
 
 ## How it works with UFW and Docker
 
@@ -478,8 +509,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.7.0` | exactly that release |
-| `0.7` | patch releases of 0.7 (recommended while bouncer is 0.x) |
+| `0.8.0` | exactly that release |
+| `0.8` | patch releases of 0.8 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

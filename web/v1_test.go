@@ -580,3 +580,72 @@ func TestChangeAnswersBeforeTableWrite(t *testing.T) {
 		t.Fatal("the answer waited for the table write")
 	}
 }
+
+// 24 hours: one bar per hour, the lists over those hours only.
+func TestStats24Hours(t *testing.T) {
+	v := setup(t)
+	n := now()
+	v.st.AddEvents("x", "1", []event.Event{
+		{Time: n - 30, Kind: event.Probe, IP: "203.0.113.5", Detail: "/.env", Source: "traefik"},
+		{Time: n - 2*3600, Kind: event.Scan, IP: "203.0.113.6", Detail: "tcp/23", Source: "ufw"},
+		{Time: n - 3*86400, Kind: event.Probe, IP: "203.0.113.7", Detail: "/old", Source: "traefik"},
+	})
+	var s struct {
+		Unit   string `json:"unit"`
+		PerDay []struct {
+			Day    string         `json:"day"`
+			ByKind map[string]int `json:"byKind"`
+		} `json:"perDay"`
+		Paths []kv `json:"paths"`
+		Ports []kv `json:"ports"`
+	}
+	v.get(t, "/api/v1/stats?hours=24", &s)
+	if s.Unit != "hour" || len(s.PerDay) < 24 || len(s.PerDay) > 25 {
+		t.Fatalf("unit %q, %d bars", s.Unit, len(s.PerDay))
+	}
+	last := s.PerDay[len(s.PerDay)-1]
+	if last.Day != time.Unix(n, 0).Format("2006-01-02 15:00") || last.ByKind["probe"] != 1 {
+		t.Fatalf("last bar %+v", last)
+	}
+	if len(s.Paths) != 1 || s.Paths[0].Key != "/.env" || len(s.Ports) != 1 {
+		t.Fatalf("paths %+v ports %+v", s.Paths, s.Ports)
+	}
+	var d struct {
+		Unit string `json:"unit"`
+	}
+	v.get(t, "/api/v1/stats?days=7", &d)
+	if d.Unit != "day" {
+		t.Fatalf("unit %q", d.Unit)
+	}
+}
+
+// Activity is the first tab; Logs follows the ban list.
+func TestPageTabsOrder(t *testing.T) {
+	v := setup(t)
+	page := v.do("GET", "/", "", lan, nil).Body.String()
+	a, s, b, l := strings.Index(page, `data-tab="activity"`), strings.Index(page, `data-tab="stats"`), strings.Index(page, `data-tab="bans"`), strings.Index(page, `data-tab="logs"`)
+	if a < 0 || !(a < s && s < b && b < l) || !strings.Contains(page, `id="tab-logs"`) {
+		t.Fatalf("order %d %d %d %d", a, s, b, l)
+	}
+}
+
+// When clocks go back an hour, that hour is one bar, not two.
+func TestHourBarsUnique(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Brussels")
+	if err != nil {
+		t.Skip("no zoneinfo")
+	}
+	// 2026-10-25 02:00 CEST → 02:00 CET: the 02:00 label comes twice
+	start := time.Date(2026, 10, 24, 12, 0, 0, 0, loc)
+	labels := hourLabels(start, start.Add(24*time.Hour))
+	seen := map[string]bool{}
+	for _, l := range labels {
+		if seen[l] {
+			t.Fatalf("%s twice in %v", l, labels)
+		}
+		seen[l] = true
+	}
+	if len(labels) != 24 {
+		t.Fatalf("%d bars", len(labels))
+	}
+}

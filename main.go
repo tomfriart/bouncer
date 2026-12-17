@@ -105,19 +105,6 @@ func listening() ([]services.Port, error) {
 	return services.ParseProcNet(files[0], files[1], files[2], files[3]), nil
 }
 
-// newestMatch returns the most recently changed file matching pattern, or
-// pattern itself when nothing matches.
-func newestMatch(pattern string) string {
-	ms, _ := filepath.Glob(pattern)
-	best, bestT := pattern, time.Time{}
-	for _, m := range ms {
-		if fi, err := os.Stat(m); err == nil && !fi.IsDir() && fi.ModTime().After(bestT) {
-			best, bestT = m, fi.ModTime()
-		}
-	}
-	return best
-}
-
 // globSource follows the newest file matching a pattern.
 type globSource struct {
 	pattern string
@@ -127,7 +114,7 @@ type globSource struct {
 
 func (g *globSource) Name() string { return g.inner.Name() }
 func (g *globSource) Poll(ctx context.Context, cursor string) ([]event.Event, string, error) {
-	g.tail.Path = newestMatch(g.pattern)
+	g.tail.Path = readers.NewestMatch(g.pattern)
 	return g.inner.Poll(ctx, cursor)
 }
 
@@ -205,7 +192,9 @@ func run(log *slog.Logger) error {
 
 	// the readers; an empty path turns one off
 	var sources []engine.Source
+	var logs []web.LogFile // for the Logs tab
 	if p := env("SSH_LOG", "/host/log/auth.log"); p != "" {
+		logs = append(logs, web.LogFile{Name: "sshd", Path: p})
 		sources = append(sources, engine.FileSource("sshd", &readers.Tail{Path: p}, func(l string) (event.Event, bool) {
 			if login, ok := readers.ParseSSHLogin(l, time.Now()); ok {
 				go eng.SeenLogin(bg, login) // may send an alert: not while reading
@@ -216,12 +205,14 @@ func run(log *slog.Logger) error {
 	}
 	// connections UFW blocked: scans
 	if p := env("UFW_LOG", "/host/log/ufw.log"); p != "" {
+		logs = append(logs, web.LogFile{Name: "ufw", Path: p})
 		sources = append(sources, engine.FileSource("ufw", &readers.Tail{Path: p}, func(l string) (event.Event, bool) {
 			return readers.ParseUFW(l, time.Now())
 		}))
 	}
 	var traefikLines, traefikAgents atomic.Int64
 	if p := env("TRAEFIK_LOG", "/host/traefik/access.log"); p != "" {
+		logs = append(logs, web.LogFile{Name: "traefik", Path: p})
 		var rules readers.WebRules
 		var loaded time.Time
 		sources = append(sources, engine.FileSource("traefik", &readers.Tail{Path: p}, func(l string) (event.Event, bool) {
@@ -238,6 +229,7 @@ func run(log *slog.Logger) error {
 		}))
 	}
 	if p := env("PANGOLIN_LOG", "/host/pangolin/pangolin.log"); p != "" {
+		logs = append(logs, web.LogFile{Name: "pangolin", Path: p})
 		t := &readers.Tail{Path: p}
 		sources = append(sources, &globSource{pattern: p, tail: t, inner: engine.FileSource("pangolin", t, func(l string) (event.Event, bool) {
 			return readers.ParsePangolin(l, time.Now())
@@ -307,7 +299,7 @@ func run(log *slog.Logger) error {
 	}
 	srv := &http.Server{
 		Addr: listen,
-		Handler: web.NewServer(web.Info{Version: version}, web.Extras{Blocklists: bl, NFLogDropped: dropped, Client: client, MailProviders: mail,
+		Handler: web.NewServer(web.Info{Version: version}, web.Extras{Blocklists: bl, NFLogDropped: dropped, Client: client, MailProviders: mail, Logs: logs,
 			TraefikNoAgent: func() bool { return traefikLines.Load() >= 100 && traefikAgents.Load() == 0 }},
 			st, eng, g, allowNets, list(os.Getenv("ALLOWED_HOSTS")), token),
 		ReadHeaderTimeout: 10 * time.Second,
