@@ -43,7 +43,7 @@ func (s *Server) refreshLists(force bool) {
 		if err := s.x.Blocklists.Refresh(ctx, force); err != nil && s.x.Blocklists.Log != nil {
 			s.x.Blocklists.Log.Warn("blocklists", "err", err)
 		}
-		s.eng.Reconcile(ctx)
+		s.kick()
 	})
 }
 
@@ -150,7 +150,7 @@ func (s *Server) delBlocklist(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.background(func(ctx context.Context) { s.eng.Reconcile(ctx) })
+	s.kick()
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

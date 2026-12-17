@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -69,16 +70,6 @@ func (s nflogSource) Poll(ctx context.Context, cursor string) ([]event.Event, st
 	return s.n.Drain(), "", nil
 }
 
-// SourceHealth is one reader's state, for the page and the alerts.
-type SourceHealth struct {
-	Name         string `json:"name"`
-	LastActivity int64  `json:"lastActivity"` // new lines or events
-	LastEvent    int64  `json:"lastEvent"`
-	Events       int    `json:"events"` // since start
-	Error        string `json:"error"`
-	ErrorSince   int64  `json:"errorSince"`
-}
-
 type Engine struct {
 	St      *store.Store
 	Sources []Source
@@ -86,7 +77,7 @@ type Engine struct {
 	Home    *home.Resolver
 	Alerts  *alerts.Alerter
 	// Lists returns the blocklists for the table, without protected networks
-	Lists func(allow []string) ([]firewall.List, int)
+	Lists func(protected []netip.Prefix) ([]firewall.List, int, error)
 	// Listening reads the ports listening on the host (/proc/net)
 	Listening func() ([]services.Port, error)
 	// Countries returns the networks of countries (geo.DB.Networks)
@@ -108,17 +99,25 @@ type Engine struct {
 	protected []store.Decision // protected hits of the latest run
 	lastCheck int64
 	lastNew   int
-	lastHash  [32]byte
+	lastRest  [32]byte       // the last full write, without its bans
+	liveBans  []netip.Prefix // the bans in the live sets
 	lastApply int64
 	lastPrune int64 // when old events were last pruned
 	addFailed bool  // a quick ban add failed: write the whole table next step
 	listCount int
+	lastLists []firewall.List // used when the lists can't be read
 
 	hmu    sync.Mutex
 	health map[string]*SourceHealth
 
 	smu sync.Mutex
 	det detected
+
+	// Checks: per source name, how to check that the program writing its log runs
+	Checks   map[string]Check
+	loopAt   atomic.Int64 // when the 1 s loop last finished a step
+	kick     chan struct{}
+	kickOnce sync.Once
 }
 
 // Lock lets callers (the web API) change bans without racing a reconcile.
@@ -133,10 +132,7 @@ func (e *Engine) now() int64 {
 }
 
 const (
-	stallAfter = 30 * 60 // a reader with no lines this long, after having had some…
-	stallSeen  = 86400   // …in the day before, is reported
-	errorAfter = 5 * 60  // a reader failing this long is reported
-	homeAfter  = 3600    // a home name failing to resolve this long is reported
+	homeAfter = 3600 // a home name failing to resolve this long is reported
 )
 
 func (e *Engine) problem(ctx context.Context, key, title, text string) {
@@ -149,89 +145,6 @@ func (e *Engine) clear(ctx context.Context, key, text string) {
 	if e.Alerts != nil {
 		e.Alerts.Clear(ctx, key, text)
 	}
-}
-
-// Collect reads every source into the store, each with its cursor.
-func (e *Engine) Collect(ctx context.Context) error {
-	_, err := e.collect(ctx)
-	return err
-}
-
-// collect is Collect, also returning how many events were stored.
-func (e *Engine) collect(ctx context.Context) (int, error) {
-	now := e.now()
-	var firstErr error
-	var total int
-	for _, src := range e.Sources {
-		name := src.Name()
-		e.hmu.Lock()
-		if e.health == nil {
-			e.health = map[string]*SourceHealth{}
-		}
-		h := e.health[name]
-		if h == nil {
-			h = &SourceHealth{Name: name}
-			e.health[name] = h
-		}
-		e.hmu.Unlock()
-
-		cur, err := e.St.Cursor(name)
-		if err != nil {
-			return total, err
-		}
-		evs, next, perr := src.Poll(ctx, cur)
-		if len(evs) > 0 || next != cur {
-			if _, err := e.St.AddEvents(name, next, evs); err != nil {
-				firstErr = err
-				continue
-			}
-			total += len(evs)
-		}
-		e.hmu.Lock()
-		if len(evs) > 0 || (next != cur && cur != "") {
-			h.LastActivity = now
-		}
-		if len(evs) > 0 {
-			h.LastEvent, h.Events = evs[len(evs)-1].Time, h.Events+len(evs)
-		}
-		if perr != nil {
-			if h.ErrorSince == 0 {
-				h.ErrorSince = now
-			}
-			h.Error = perr.Error()
-		} else {
-			h.Error, h.ErrorSince = "", 0
-		}
-		snap := *h
-		e.hmu.Unlock()
-
-		key := "reader:" + name
-		switch {
-		case snap.Error != "" && now-snap.ErrorSince >= errorAfter:
-			e.problem(ctx, key, "bouncer can't read "+name, snap.Error)
-		case snap.Error == "" && snap.LastActivity > 0 && now-snap.LastActivity >= stallAfter && now-snap.LastActivity < stallSeen:
-			e.problem(ctx, key, "bouncer: "+name+" log is silent",
-				fmt.Sprintf("No new lines from %s for %d minutes. Is the log still written where bouncer reads it?", name, (now-snap.LastActivity)/60))
-		case snap.Error == "" && now-snap.LastActivity < stallAfter:
-			e.clear(ctx, key, name+" is read again.")
-		}
-	}
-	return total, firstErr
-}
-
-// Health returns every reader's state.
-func (e *Engine) Health() []SourceHealth {
-	e.hmu.Lock()
-	defer e.hmu.Unlock()
-	out := []SourceHealth{}
-	for _, src := range e.Sources {
-		if h := e.health[src.Name()]; h != nil {
-			out = append(out, *h)
-		} else {
-			out = append(out, SourceHealth{Name: src.Name()})
-		}
-	}
-	return out
 }
 
 func maxWindow(st store.Settings) int64 {
@@ -259,11 +172,12 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 		return nil, err
 	}
 	now := e.now()
-	evs, err := e.St.Events(store.EventQuery{Since: now - maxWindow(st)})
+	evs, err := e.St.Events(store.EventQuery{Since: now - maxWindow(st), NoRaw: true})
 	if err != nil {
 		return nil, err
 	}
-	all, err := e.St.AllBans()
+	// a lift matters to events in the rule windows and to the range rule's days
+	all, err := e.St.BansForRules(now - max(maxWindow(st), int64(st.RangeDays)*86400))
 	if err != nil {
 		return nil, err
 	}
@@ -421,7 +335,14 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 		ListsExempt: ranges(svc.ListsExempt), CountryExempt: ranges(svc.CountryExempt), ScanRate: st.ScanRate, ScanBurst: st.ScanBurst}
 	e.country(ctx, st, &spec)
 	if e.Lists != nil {
-		spec.Lists, e.listCount = e.Lists(allow)
+		ls, n, err := e.Lists(allowP)
+		if err != nil {
+			e.Log.Warn("blocklists can't be read; the table keeps the last ones", "err", err)
+			ls = e.lastLists
+		} else {
+			e.lastLists, e.listCount = ls, n
+		}
+		spec.Lists = ls
 	}
 
 	if e.Home != nil {
@@ -436,16 +357,32 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 		}
 	}
 
-	hash := sha256.Sum256([]byte(firewall.Script(spec)))
-	if hash == e.lastHash && now-e.lastApply < 600 {
-		return nil
+	// rest: everything but the bans. When only bans changed since the last full
+	// write, they are changed in place (milliseconds) instead of writing the
+	// whole table (seconds with big lists); the whole table still goes out
+	// every 10 minutes.
+	noBans := spec
+	noBans.Bans = nil
+	rest := sha256.Sum256([]byte(firewall.Script(noBans)))
+	fresh := now-e.lastApply < 600
+	if fresh && rest == e.lastRest && e.Table.Applied() > 0 && !e.Table.Removed() {
+		add, del := firewall.BanChanges(e.liveBans, spec.Bans)
+		if len(add)+len(del) == 0 {
+			return nil
+		}
+		if err := e.Table.ChangeBans(add, del); err == nil {
+			e.liveBans = spec.Bans
+			return nil
+		} else {
+			e.Log.Warn("changing bans in place failed, writing the whole table", "err", err)
+		}
 	}
 	if err := e.Table.Apply(spec); err != nil {
-		e.lastHash = [32]byte{}
+		e.forceFull()
 		e.problem(ctx, "nft", "bouncer can't write the firewall table", err.Error()+"\nThe previous table stays in place.")
 		return err
 	}
-	e.lastHash, e.lastApply = hash, now
+	e.lastRest, e.liveBans, e.lastApply = rest, spec.Bans, now
 	e.clear(ctx, "nft", "The firewall table was written again.")
 	return nil
 }
@@ -504,14 +441,35 @@ func (e *Engine) Summary(since int64) alerts.Summary {
 func (e *Engine) Run(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	for i := 0; ; i++ {
-		e.step(ctx, i)
+	kick := e.kicks()
+	e.step(ctx, 0)
+	for i := 1; ; {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+			e.step(ctx, i)
+			i++
+		case <-kick:
+			if err := e.Reconcile(ctx); err != nil {
+				e.Log.Warn("firewall table after a change", "err", err)
+			}
 		}
 	}
+}
+
+// Kick asks the loop to write the table soon, after a change on the page. It
+// never waits; kicks that come while one is waiting make one write.
+func (e *Engine) Kick() {
+	select {
+	case e.kicks() <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Engine) kicks() chan struct{} {
+	e.kickOnce.Do(func() { e.kick = make(chan struct{}, 1) })
+	return e.kick
 }
 
 // Pending returns what the latest evaluation would ban in dry run.
@@ -535,10 +493,13 @@ func (e *Engine) LastCheck() (int64, int) {
 	return e.lastCheck, e.lastNew
 }
 
+// forceFull makes the next Reconcile write the whole table. Hold e.mu.
+func (e *Engine) forceFull() { e.lastRest, e.liveBans = [32]byte{}, nil }
+
 // Rewrite forces the table to be written at the next Reconcile.
 func (e *Engine) Rewrite() {
 	e.mu.Lock()
-	e.lastHash = [32]byte{}
+	e.forceFull()
 	e.mu.Unlock()
 }
 
@@ -625,7 +586,7 @@ func (e *Engine) SetOff(ctx context.Context, off bool) error {
 		return err
 	}
 	e.mu.Lock()
-	e.lastHash = [32]byte{}
+	e.forceFull()
 	e.mu.Unlock()
 	if off {
 		e.Log.Info("turned off: firewall table removed")
@@ -711,6 +672,7 @@ func (e *Engine) step(ctx context.Context, i int) {
 			e.lastPrune = now
 		}
 	}
+	e.loopAt.Store(e.now())
 }
 
 // addBans puts the bans just decided into the live table. When that fails the
@@ -733,9 +695,9 @@ func (e *Engine) addBans(ds []store.Decision) {
 		e.addFailed = true
 		return
 	}
-	// the live table now differs from the last full write: the next one must
-	// not be skipped as unchanged (it also undoes an add an unban raced)
+	// the live sets hold them now; the next Reconcile compares with them (and
+	// takes out again an add an unban raced)
 	e.mu.Lock()
-	e.lastHash = [32]byte{}
+	e.liveBans = append(slices.Clone(e.liveBans), ps...)
 	e.mu.Unlock()
 }

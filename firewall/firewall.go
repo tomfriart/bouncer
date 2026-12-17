@@ -4,11 +4,13 @@
 package firewall
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/netip"
 	"os/exec"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -54,6 +56,9 @@ type Spec struct {
 func Compact(ps []netip.Prefix) []netip.Prefix {
 	s := make([]netip.Prefix, 0, len(ps))
 	for _, p := range ps {
+		if !p.IsValid() {
+			continue
+		}
 		s = append(s, netip.PrefixFrom(p.Addr().Unmap(), p.Bits()).Masked())
 	}
 	sort.Slice(s, func(i, j int) bool {
@@ -260,8 +265,18 @@ type Runner interface {
 	Delete() error
 }
 
-// NFT runs the nft command (needs CAP_NET_ADMIN).
-type NFT struct{ Bin string }
+// NFT runs the nft command (needs CAP_NET_ADMIN). Each run has a time limit, so
+// a hanging nft can't stop bouncer: a killed write changes nothing (nft -f is
+// one transaction).
+type NFT struct {
+	Bin   string
+	Limit time.Duration // overrides the limits below (tests)
+}
+
+const (
+	writeLimit = 2 * time.Minute  // nft -f with the big sets
+	readLimit  = 20 * time.Second // lists, deletes
+)
 
 func (n NFT) bin() string {
 	if n.Bin != "" {
@@ -271,11 +286,23 @@ func (n NFT) bin() string {
 }
 
 func (n NFT) run(stdin string, args ...string) ([]byte, error) {
-	cmd := exec.Command(n.bin(), args...)
+	limit := readLimit
+	if slices.Contains(args, "-f") {
+		limit = writeLimit
+	}
+	if n.Limit > 0 {
+		limit = n.Limit
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, n.bin(), args...)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("nft took longer than %v and was stopped", limit)
+	}
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if len(msg) > 300 {
@@ -290,6 +317,11 @@ func (n NFT) Check(s string) error { _, err := n.run(s, "-c", "-f", "-"); return
 func (n NFT) Apply(s string) error { _, err := n.run(s, "-f", "-"); return err }
 func (n NFT) ListJSON() ([]byte, error) {
 	return n.run("", "-j", "list", "chain", "inet", "bouncer", "pre") // not the sets: thousands of entries
+}
+
+// ListTable lists one table (read only), such as UFW's ip filter.
+func (n NFT) ListTable(family, name string) ([]byte, error) {
+	return n.run("", "list", "table", family, name)
 }
 
 func (n NFT) Delete() error {
@@ -399,24 +431,58 @@ func (t *Table) Counters() (Counters, error) {
 }
 
 // AddBans puts new bans into the live ban sets at once, without writing the
-// whole table (which takes seconds with large blocklists or country sets). The
-// next full write still carries them; it stays the source of truth.
-func (t *Table) AddBans(ps []netip.Prefix) error {
+// whole table (which takes seconds with large blocklists or country sets).
+func (t *Table) AddBans(ps []netip.Prefix) error { return t.ChangeBans(ps, nil) }
+
+// ChangeBans adds and removes bans in the live sets in one transaction,
+// removals first, so a range that replaces addresses inside it keeps them
+// dropped. It fails when an element to remove isn't there: write the whole
+// table then.
+func (t *Table) ChangeBans(add, del []netip.Prefix) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.applied == 0 {
+	if t.applied == 0 || t.removed {
 		return fmt.Errorf("no table written yet")
 	}
-	v4, v6 := split(ps)
 	var b strings.Builder
-	if len(v4) > 0 {
-		fmt.Fprintf(&b, "add element inet bouncer ban4%s\n", strings.TrimPrefix(elements(v4), " elements ="))
+	line := func(verb, set string, ps []netip.Prefix) {
+		if len(ps) > 0 {
+			fmt.Fprintf(&b, "%s element inet bouncer %s%s\n", verb, set, strings.TrimPrefix(elements(ps), " elements ="))
+		}
 	}
-	if len(v6) > 0 {
-		fmt.Fprintf(&b, "add element inet bouncer ban6%s\n", strings.TrimPrefix(elements(v6), " elements ="))
-	}
+	d4, d6 := split(del)
+	a4, a6 := split(add)
+	line("delete", "ban4", d4)
+	line("delete", "ban6", d6)
+	line("add", "ban4", a4)
+	line("add", "ban6", a6)
 	if b.Len() == 0 {
 		return nil
 	}
 	return t.R.Apply(b.String())
+}
+
+// BanChanges returns what turns the bans old into new, both compacted as the
+// table holds them.
+func BanChanges(old, new []netip.Prefix) (add, del []netip.Prefix) {
+	o, n := Compact(old), Compact(new)
+	in := func(ps []netip.Prefix) map[netip.Prefix]bool {
+		m := make(map[netip.Prefix]bool, len(ps))
+		for _, p := range ps {
+			m[p] = true
+		}
+		return m
+	}
+	om, nm := in(o), in(n)
+	for _, p := range n {
+		if !om[p] {
+			add = append(add, p)
+		}
+	}
+	for _, p := range o {
+		if !nm[p] {
+			del = append(del, p)
+		}
+	}
+	return add, del
 }

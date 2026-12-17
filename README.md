@@ -289,7 +289,7 @@ log paths that turns that reader off.
 | Variable | Default | What it does |
 |---|---|---|
 | `LISTEN` | `:47233` | Address and port of the page and the API. Set it to the server's tunnel address, such as `10.0.0.1:47233`: bouncer runs on the host network, so `:47233` listens on every interface, the public one included. |
-| `ALLOW_NET` | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7` | Comma-separated networks whose clients may open the page and use the API. Anyone else gets 403. Narrow it to your tunnel, such as `10.0.0.0/24`. |
+| `ALLOW_NET` | `10.0.0.0/8,192.168.0.0/16,fc00::/7` | Comma-separated networks whose clients may open the page and use the API. Anyone else gets 403. Set it to your tunnel, such as `10.0.0.0/24`. The default leaves out `172.16.0.0/12`, where Docker puts its containers, so a container can't reach the page; until 0.6 it was in. |
 | `ALLOWED_HOSTS` | none | Comma-separated host names the page may be opened with, if you reach it by name rather than by IP address. Requests for any other name are refused (protection against DNS rebinding). IP addresses always work. |
 | `PROTECT` | none | Comma-separated addresses, networks or host names that are never banned or blocked, such as `198.51.100.7, 203.0.113.0/24, home.example.net`. A host name, typically the dynamic DNS name of your home connection, is looked up every 5 minutes; its previous address stays protected for 24 hours after it moves, and the last known address stays protected while the lookup fails. More can be added on the page; these can't be removed there. A value that isn't an address, network or host name stops the start with an error. |
 | `API_TOKEN` | none | Token for scripts that change things through the API (`Authorization: Bearer <token>`). Without it scripts can still read. The page itself never needs it. Use a long random string, such as the output of `openssl rand -hex 32`. |
@@ -299,13 +299,27 @@ log paths that turns that reader off.
 | `TRAEFIK_LOG` | `/host/traefik/access.log` | Traefik's JSON access log inside the container. Empty turns the web rules off. |
 | `PANGOLIN_LOG` | `/host/pangolin/pangolin.log` | Pangolin's log inside the container. A glob such as `/host/pangolin/*.log` follows the newest matching file. Empty turns the Pangolin login rule off. |
 | `UFW_LOG` | `/host/log/ufw.log` | UFW's log: blocked connections are scans. Empty turns this reader off. |
+| `SSH_PORT` | `22` | The port sshd listens on. bouncer checks that something listens there, to show the sshd dot green. |
+| `TRAEFIK_PORT` | `443` | The port Traefik answers HTTPS on. bouncer opens a secure connection there once a minute, without sending a request, to show the Traefik dot green. |
 | `NFLOG_GROUP` | `0` (off) | Only for servers without UFW logging: an NFLOG group (such as `7`) makes bouncer's own table log new connections to closed ports and read them back as scans. With UFW's log also on, scans count twice. |
 | `NFT_BIN` | `nft` | The nft program. The image includes it; there's no reason to change this. |
 | `DATA_DIR` | `/data` | Where the database (`bouncer.db`) and the country data are kept. Mount a volume here, or bans and settings are lost when the container is recreated. |
 | `TZ` | `UTC` | Time zone for the morning summary (sent at 8) and the times in the container log, such as `Europe/Brussels`. The page shows times in your browser's time zone. |
 
-A log path that doesn't exist yet is retried every second and shown with a
-red dot at the top of the page; after 5 minutes an alert goes out.
+Each log has a dot at the top of the page:
+
+- **Green**: the program behind the log runs. Once a minute bouncer checks that
+  sshd listens on `SSH_PORT`, that Traefik answers on `TRAEFIK_PORT`, and that
+  UFW is on and logs what it blocks. None of these checks writes a line into the
+  logs bouncer reads. bouncer can't see Pangolin itself: its dot is green while
+  its log can be read.
+- **Blue flash**: new lines came in.
+- **Red**: the log can't be read, or the check failed. After 5 minutes an alert
+  goes out, and another when it works again.
+- **Grey**: not checked yet.
+
+A quiet log is no problem: some logs go hours without a line. A log path that
+doesn't exist yet is retried every second.
 
 ### Volumes and container settings
 
@@ -464,8 +478,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.6.0` | exactly that release |
-| `0.6` | patch releases of 0.6 (recommended while bouncer is 0.x) |
+| `0.7.0` | exactly that release |
+| `0.7` | patch releases of 0.7 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

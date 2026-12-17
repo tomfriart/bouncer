@@ -45,6 +45,7 @@ func (f *fakeSource) Poll(ctx context.Context, cursor string) ([]event.Event, st
 
 type fakeRunner struct {
 	applyErr error
+	elemErr  error // only for element changes
 	deleted  int
 	applied  []string
 	checkErr error
@@ -54,6 +55,9 @@ type fakeRunner struct {
 
 func (f *fakeRunner) Check(s string) error { return f.checkErr }
 func (f *fakeRunner) Apply(s string) error {
+	if f.elemErr != nil && strings.Contains(s, " element inet bouncer ") {
+		return f.elemErr
+	}
 	if f.applyErr != nil {
 		return f.applyErr
 	}
@@ -113,7 +117,7 @@ func setup(t *testing.T, dryRun bool) *env {
 		}}}
 	}}
 	v.e = &Engine{St: st, Sources: []Source{v.src}, Table: &firewall.Table{R: v.fw}, Home: res, Alerts: al,
-		Lists: func([]string) ([]firewall.List, int) { return nil, 0 }, LogGroup: 7, EnvProtectHosts: []string{"home.example.net"},
+		Lists: func([]netip.Prefix) ([]firewall.List, int, error) { return nil, 0, nil }, LogGroup: 7, EnvProtectHosts: []string{"home.example.net"},
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: clock}
 	return v
 }
@@ -237,8 +241,8 @@ func TestExpiry(t *testing.T) {
 	if b, _ := v.st.BanByNetwork("203.0.113.9/32"); b.Active {
 		t.Fatal("not expired")
 	}
-	if strings.Contains(v.fw.last(), "203.0.113.9") {
-		t.Fatal("expired ban still in the table")
+	if got := v.fw.last(); got != "delete element inet bouncer ban4 { 203.0.113.9/32 }\n" {
+		t.Fatalf("expired ban not taken out: %q", got)
 	}
 }
 
@@ -276,24 +280,58 @@ func TestNftFailureRaisesAlert(t *testing.T) {
 	}
 }
 
-func TestReaderStallAlert(t *testing.T) {
+func TestQuietLogNoAlert(t *testing.T) {
 	v := setup(t, true)
 	v.ssh("203.0.113.5", 1)
 	v.e.Collect(v.ctx)
-	v.now += 29 * 60
+	v.now += 5 * 3600 // hours without a line is normal for some logs
 	v.e.Collect(v.ctx)
 	if len(*v.sent) != 0 {
-		t.Fatalf("alert after 29 min: %+v", *v.sent)
+		t.Fatalf("alert for a quiet log: %+v", *v.sent)
+	}
+	h := v.e.Health()
+	if len(h) != 1 || h[0].Reads != 1 || !h[0].Polled {
+		t.Fatalf("health %+v", h)
+	}
+}
+
+func TestCheckDownAlert(t *testing.T) {
+	v := setup(t, true)
+	down := errors.New("nothing listens on 2022/tcp")
+	var err error
+	v.e.Checks = map[string]Check{"sshd": {What: "sshd listens on 2022/tcp", Run: func(context.Context) error { return err }}}
+	v.e.RunChecks(v.ctx)
+	if h := v.e.Health(); h[0].Check != "ok" || h[0].CheckText != "sshd listens on 2022/tcp" {
+		t.Fatalf("health %+v", h)
+	}
+	err = down
+	v.e.RunChecks(v.ctx)
+	if h := v.e.Health(); h[0].Check != "down" || h[0].CheckText != down.Error() {
+		t.Fatalf("health %+v", h)
+	}
+	v.now += 4 * 60
+	v.e.RunChecks(v.ctx)
+	if len(*v.sent) != 0 {
+		t.Fatalf("alert before 5 min: %+v", *v.sent)
 	}
 	v.now += 2 * 60
-	v.e.Collect(v.ctx)
+	v.e.RunChecks(v.ctx)
 	if len(*v.sent) != 1 || !strings.Contains((*v.sent)[0].title, "sshd") {
 		t.Fatalf("sent %+v", *v.sent)
 	}
-	v.ssh("203.0.113.5", 1)
-	v.e.Collect(v.ctx)
+	err = nil
+	v.e.RunChecks(v.ctx)
 	if len(*v.sent) != 2 || !strings.HasPrefix((*v.sent)[1].title, "Resolved") {
 		t.Fatalf("sent %+v", *v.sent)
+	}
+}
+
+func TestCheckWithoutRun(t *testing.T) {
+	v := setup(t, true)
+	v.e.Checks = map[string]Check{"sshd": {What: "only the log is read"}}
+	v.e.RunChecks(v.ctx)
+	if h := v.e.Health(); h[0].Check != "none" || h[0].CheckText != "only the log is read" {
+		t.Fatalf("health %+v", h)
 	}
 }
 
@@ -382,5 +420,26 @@ func TestDailySummary(t *testing.T) {
 	sum := v.e.Summary(v.now - days)
 	if len(sum.Bans) != 1 || sum.Bans[0].Network != "203.0.113.5/32" {
 		t.Fatalf("summary %+v", sum)
+	}
+}
+
+// When the lists can't be read the table keeps the ones it has.
+func TestListsErrorKeepsPrevious(t *testing.T) {
+	v := setup(t, false)
+	list := []firewall.List{{ID: 4, V4: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}}}
+	var err error
+	v.e.Lists = func([]netip.Prefix) ([]firewall.List, int, error) { return list, 1, err }
+	if e := v.e.Reconcile(v.ctx); e != nil {
+		t.Fatal(e)
+	}
+	if !strings.Contains(v.fw.last(), "192.0.2.0/24") {
+		t.Fatalf("no list in %s", v.fw.last())
+	}
+	list, err = nil, errors.New("database is locked")
+	if e := v.e.Reconcile(v.ctx); e != nil {
+		t.Fatal(e)
+	}
+	if !strings.Contains(v.fw.last(), "192.0.2.0/24") {
+		t.Fatalf("list dropped: %s", v.fw.last())
 	}
 }

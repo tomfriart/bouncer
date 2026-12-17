@@ -40,11 +40,16 @@ yet. It is tried again within 30 seconds.
 ### `GET /api/v1/summary`
 
 The header of the page: `version`, `now`, `dryRun`, `off` (turned off: no firewall table), `banned`, `newBans24h`,
-`events24h` (count per kind), `pending`, `lastCheck`, `lastNewBans`, `sources` (each reader:
-`name`, `lastActivity`, `lastEvent`, `events`, `error`, `errorSince`), `home` (each protected
+`events24h` (count per kind), `pending`, `lastCheck`, `lastNewBans`, `loopAt` (when the 1 s loop last finished; old means bouncer is stuck), `sources` (each reader:
+`name`, `polled`, `lastActivity`, `reads` (reads that brought lines), `lastEvent`, `events`, `error`, `errorSince` (reading the log),
+`check` (`ok`, `down`, `none`: nothing to check, or empty: not checked yet), `checkText`, `checkSince`), `home` (each protected
 host name: `name`, `addrs`, `lastOK`, `error`, `failingSince`), `firewall`
 (`error`, `errorAt`, `applied`, `listEntries`), `dropped` (`ban`, `scan`, `country` packet
 counts), `nflogDropped`, `traefikNoAgent` (Traefik logs lines but never a User-Agent).
+
+### `GET /api/v1/health`
+
+`now`, `loopAt` and `sources` as in the summary. Cheap: the page asks for it every 2 seconds.
 
 ### `GET /api/v1/stats?days=90`
 

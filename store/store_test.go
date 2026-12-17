@@ -220,3 +220,79 @@ func TestKV(t *testing.T) {
 		t.Fatalf("got %q", v)
 	}
 }
+
+// The rules need active bans and those lifted recently, not every ban ever.
+func TestBansForRules(t *testing.T) {
+	s := open(t)
+	old, recent := int64(100), int64(5000)
+	s.PutBan(&Ban{Network: "203.0.113.1/32", Source: "rule", Created: 1, Active: true})
+	s.PutBan(&Ban{Network: "203.0.113.2/32", Source: "rule", Created: 1, Active: true})
+	s.Unban("203.0.113.2/32", old)
+	s.PutBan(&Ban{Network: "203.0.113.3/32", Source: "rule", Created: 1, Active: true})
+	s.Unban("203.0.113.3/32", recent)
+	bs, err := s.BansForRules(1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, b := range bs {
+		got[b.Network] = true
+	}
+	if len(bs) != 2 || !got["203.0.113.1/32"] || !got["203.0.113.3/32"] {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// The rules don't read raw lines: they are left out.
+func TestEventsWithoutRaw(t *testing.T) {
+	s := open(t)
+	e := ev(10, "203.0.113.1")
+	e.Raw = "a long log line"
+	s.AddEvents("x", "", []event.Event{e})
+	evs, _ := s.Events(EventQuery{NoRaw: true})
+	if len(evs) != 1 || evs[0].Raw != "" || evs[0].IP != "203.0.113.1" {
+		t.Fatalf("got %+v", evs)
+	}
+	if evs, _ := s.Events(EventQuery{}); evs[0].Raw != "a long log line" {
+		t.Fatalf("raw lost: %+v", evs)
+	}
+}
+
+// Old decisions go, except those of active bans; their evidence then may go too.
+func TestPruneDecisions(t *testing.T) {
+	s := open(t)
+	s.AddEvents("x", "", []event.Event{ev(1, "203.0.113.1"), ev(2, "203.0.113.2")})
+	all, _ := s.Events(EventQuery{})
+	idOf := map[string]int64{}
+	for _, e := range all {
+		idOf[e.IP] = e.ID
+	}
+	s.PutBan(&Ban{Network: "203.0.113.2/32", Source: "rule", Created: 2, Active: true})
+	s.AddDecision(Decision{Decision: detect.Decision{Time: 1, Network: "203.0.113.1/32", Reason: "r", EvidenceIDs: []int64{idOf["203.0.113.1"]}}})
+	s.AddDecision(Decision{Decision: detect.Decision{Time: 2, Network: "203.0.113.2/32", Reason: "r", EvidenceIDs: []int64{idOf["203.0.113.2"]}}})
+	if _, err := s.PruneEvents(50); err != nil {
+		t.Fatal(err)
+	}
+	if ds, _ := s.Decisions(10); len(ds) != 1 || ds[0].Network != "203.0.113.2/32" {
+		t.Fatalf("decisions %+v", ds)
+	}
+	if left, _ := s.Events(EventQuery{}); len(left) != 1 || left[0].IP != "203.0.113.2" {
+		t.Fatalf("events %+v", left)
+	}
+}
+
+// Many old events go in a few statements.
+func TestPruneManyEvents(t *testing.T) {
+	s := open(t)
+	var evs []event.Event
+	for i := 0; i < 2500; i++ {
+		evs = append(evs, ev(int64(i+1), "203.0.113.1"))
+	}
+	s.AddEvents("x", "", evs)
+	if n, err := s.PruneEvents(2001); err != nil || n != 2000 {
+		t.Fatalf("pruned %d %v", n, err)
+	}
+	if left, _ := s.Events(EventQuery{}); len(left) != 500 {
+		t.Fatalf("left %d", len(left))
+	}
+}

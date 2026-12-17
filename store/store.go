@@ -57,6 +57,7 @@ type EventQuery struct {
 	Kind    event.Kind
 	Limit   int   // 0 = no limit
 	AfterID int64 // > 0: events with a larger id, oldest first
+	NoRaw   bool  // leave the raw log line out (the rules never read it)
 }
 
 type Decision struct {
@@ -82,6 +83,9 @@ CREATE TABLE IF NOT EXISTS bans(id INTEGER PRIMARY KEY, network TEXT UNIQUE, sou
   strikes INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL DEFAULT 0, handset INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY, time INTEGER, network TEXT, rule TEXT, reason TEXT, evidence TEXT,
   applied INTEGER, protected TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS bans_unbanned ON bans(unbanned);
+CREATE INDEX IF NOT EXISTS decisions_network ON decisions(network, reason);
+CREATE INDEX IF NOT EXISTS decisions_time ON decisions(time);
 CREATE TABLE IF NOT EXISTS allow(network TEXT PRIMARY KEY, note TEXT, on_ INTEGER);
 CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), json TEXT);
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
@@ -226,7 +230,11 @@ func (s *Store) Events(q EventQuery) ([]detect.Stored, error) {
 		args = append(args, q.AfterID)
 		order = ` ORDER BY id`
 	}
-	sqlq := `SELECT ` + eventCols + ` FROM events WHERE ` + strings.Join(where, " AND ") + order
+	cols := eventCols
+	if q.NoRaw {
+		cols = strings.Replace(cols, ",raw,", ",'' AS raw,", 1)
+	}
+	sqlq := `SELECT ` + cols + ` FROM events WHERE ` + strings.Join(where, " AND ") + order
 	if q.Limit > 0 && keep == nil {
 		sqlq += " LIMIT ?"
 		args = append(args, q.Limit)
@@ -258,6 +266,10 @@ func (s *Store) EventsByID(ids []int64) ([]detect.Stored, error) {
 // PruneEvents deletes events older than before, except those a ban or decision
 // points at (its evidence stays readable).
 func (s *Store) PruneEvents(before int64) (int, error) {
+	// old decisions go, but not those of active bans (the ban's history)
+	if _, err := s.db.Exec(`DELETE FROM decisions WHERE time < ? AND network NOT IN (SELECT network FROM bans WHERE active=1)`, before); err != nil {
+		return 0, err
+	}
 	keep := map[int64]bool{}
 	for _, q := range []string{`SELECT evidence FROM bans`, `SELECT evidence FROM decisions`} {
 		rows, err := s.db.Query(q)
@@ -288,17 +300,22 @@ func (s *Store) PruneEvents(before int64) (int, error) {
 		}
 	}
 	rows.Close()
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	for _, id := range del {
-		if _, err := tx.Exec(`DELETE FROM events WHERE id=?`, id); err != nil {
-			return 0, err
+	// in chunks, each its own statement: the one connection is never held long
+	done := 0
+	for len(del) > 0 {
+		n := min(len(del), 500)
+		args := make([]any, n)
+		for i, id := range del[:n] {
+			args[i] = id
 		}
+		ph := strings.TrimSuffix(strings.Repeat("?,", n), ",")
+		if _, err := s.db.Exec(`DELETE FROM events WHERE id IN (`+ph+`)`, args...); err != nil {
+			return done, err
+		}
+		done += n
+		del = del[n:]
 	}
-	return len(del), tx.Commit()
+	return done, nil
 }
 
 func v4Range(p netip.Prefix) (int64, int64) {
@@ -349,6 +366,12 @@ func (s *Store) bans(where string, args ...any) ([]Ban, error) {
 
 func (s *Store) ActiveBans() ([]Ban, error) { return s.bans(`WHERE active=1`) }
 func (s *Store) AllBans() ([]Ban, error)    { return s.bans(``) }
+
+// BansForRules returns the active bans and those lifted at or after since: the
+// rules look no further back.
+func (s *Store) BansForRules(since int64) ([]Ban, error) {
+	return s.bans(`WHERE active=1 OR unbanned >= ?`, since)
+}
 
 func (s *Store) BanByNetwork(n string) (*Ban, error) {
 	b, err := scanBan(s.db.QueryRow(`SELECT `+banCols+` FROM bans WHERE network=?`, n))
@@ -630,4 +653,103 @@ func (s *Store) AddDropped(n map[int64]uint64) error {
 		}
 	}
 	return nil
+}
+
+// KindStat is one kind of event from a banned network: how many, first, last.
+type KindStat struct {
+	Kind        string
+	First, Last int64
+	N           int
+}
+
+// BanStats returns the events of each ban by kind, reading only the events
+// inside the bans (by index), never the whole table.
+func (s *Store) BanStats(bans []Ban) (map[string][]KindStat, error) {
+	out := map[string][]KindStat{}
+	scan := func(rows *sql.Rows, key func(addr string) []string) error {
+		defer rows.Close()
+		for rows.Next() {
+			var addr string
+			var k KindStat
+			if err := rows.Scan(&addr, &k.Kind, &k.First, &k.Last, &k.N); err != nil {
+				return err
+			}
+			for _, n := range key(addr) {
+				out[n] = append(out[n], k)
+			}
+		}
+		return rows.Err()
+	}
+	var singles []any
+	var v6 []netip.Prefix
+	v6net := map[netip.Prefix]string{}
+	for _, b := range bans {
+		p, err := detect.ParsePrefix(b.Network)
+		if err != nil {
+			continue
+		}
+		switch {
+		case p.IsSingleIP():
+			singles = append(singles, p.Addr().String())
+		case p.Addr().Is4():
+			lo, hi := v4Range(p)
+			rows, err := s.db.Query(`SELECT '', kind, min(time), max(time), count(*) FROM events WHERE ipnum BETWEEN ? AND ? GROUP BY kind`, lo, hi)
+			if err != nil {
+				return nil, err
+			}
+			if err := scan(rows, func(string) []string { return []string{b.Network} }); err != nil {
+				return nil, err
+			}
+		default:
+			v6 = append(v6, p)
+			v6net[p] = b.Network
+		}
+	}
+	for len(singles) > 0 {
+		n := min(len(singles), 500)
+		ph := strings.TrimSuffix(strings.Repeat("?,", n), ",")
+		rows, err := s.db.Query(`SELECT addr, kind, min(time), max(time), count(*) FROM events WHERE addr IN (`+ph+`) GROUP BY addr, kind`, singles[:n]...)
+		if err != nil {
+			return nil, err
+		}
+		err = scan(rows, func(addr string) []string {
+			a, err := netip.ParseAddr(addr)
+			if err != nil {
+				return nil
+			}
+			return []string{netip.PrefixFrom(a, a.BitLen()).String()}
+		})
+		if err != nil {
+			return nil, err
+		}
+		singles = singles[n:]
+	}
+	if len(v6) > 0 { // IPv6 ranges: no number to search by, so their addresses
+		rows, err := s.db.Query(`SELECT addr, kind, min(time), max(time), count(*) FROM events WHERE ipnum IS NULL AND addr LIKE '%:%' GROUP BY addr, kind`)
+		if err != nil {
+			return nil, err
+		}
+		err = scan(rows, func(addr string) []string {
+			a, err := netip.ParseAddr(addr)
+			if err != nil {
+				return nil
+			}
+			var nets []string
+			for _, p := range v6 {
+				if p.Contains(a) {
+					nets = append(nets, v6net[p])
+				}
+			}
+			return nets
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// DecisionsFor returns a network's decisions, newest first.
+func (s *Store) DecisionsFor(network string) ([]Decision, error) {
+	return s.decisions(`WHERE network=? ORDER BY time DESC, id DESC`, network)
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -29,6 +30,12 @@ type Alerter struct {
 	Loc      *time.Location
 	Hour     int // the daily summary goes out at or after this hour
 	Log      interface{ Warn(string, ...any) }
+	Limit    time.Duration // one send's time limit; default 15 s
+
+	qmu     sync.Mutex
+	queue   chan job
+	busy    map[string]bool
+	retryAt map[string]int64
 }
 
 func (a *Alerter) channels() []Channel {
@@ -52,11 +59,18 @@ func (a *Alerter) Problem(ctx context.Context, key, title, text string) {
 		if v, _ := a.KV.Get(flag); v != "" {
 			continue
 		}
-		if err := ch.Send(ctx, title, text, true); err != nil {
-			a.warn("alert", "channel", ch.Name, "err", err)
-			continue
-		}
-		a.KV.Put(flag, "1")
+		ch := ch
+		a.do(ctx, flag, func(ctx context.Context) bool {
+			if v, _ := a.KV.Get(flag); v != "" {
+				return true
+			}
+			if err := a.send(ctx, ch, title, text, true); err != nil {
+				a.warn("alert", "channel", ch.Name, "err", err)
+				return false
+			}
+			a.KV.Put(flag, "1")
+			return true
+		})
 	}
 }
 
@@ -67,11 +81,18 @@ func (a *Alerter) Clear(ctx context.Context, key, text string) {
 		if v, _ := a.KV.Get(flag); v == "" {
 			continue
 		}
-		if err := ch.Send(ctx, "Resolved: "+key, text, false); err != nil {
-			a.warn("alert", "channel", ch.Name, "err", err)
-			continue
-		}
-		a.KV.Put(flag, "")
+		ch := ch
+		a.do(ctx, flag, func(ctx context.Context) bool {
+			if v, _ := a.KV.Get(flag); v == "" {
+				return true
+			}
+			if err := a.send(ctx, ch, "Resolved: "+key, text, false); err != nil {
+				a.warn("alert", "channel", ch.Name, "err", err)
+				return false
+			}
+			a.KV.Put(flag, "")
+			return true
+		})
 	}
 }
 
@@ -107,16 +128,21 @@ func (a *Alerter) MaybeDaily(ctx context.Context, build func(since int64) Summar
 	if len(todo) == 0 {
 		return
 	}
-	title, text := FormatSummary(build(now.Unix() - 86400))
-	for _, ch := range todo {
-		if title != "" {
-			if err := ch.Send(ctx, title, text, false); err != nil {
-				a.warn("daily summary", "channel", ch.Name, "err", err)
-				continue
+	a.do(ctx, "daily", func(ctx context.Context) bool {
+		title, text := FormatSummary(build(now.Unix() - 86400))
+		ok := true
+		for _, ch := range todo {
+			if title != "" {
+				if err := a.send(ctx, ch, title, text, false); err != nil {
+					a.warn("daily summary", "channel", ch.Name, "err", err)
+					ok = false
+					continue
+				}
 			}
+			a.KV.Put("alert:"+ch.Name+":daily", day)
 		}
-		a.KV.Put("alert:"+ch.Name+":daily", day)
-	}
+		return ok
+	})
 }
 
 // FormatSummary writes the daily message; an empty title means nothing to say.
@@ -167,9 +193,14 @@ func FormatSummary(s Summary) (title, text string) {
 // problem that stays until cleared).
 func (a *Alerter) Notify(ctx context.Context, title, text string) {
 	for _, ch := range a.channels() {
-		if err := ch.Send(ctx, title, text, true); err != nil {
-			a.warn("alert", "channel", ch.Name, "err", err)
-		}
+		ch := ch
+		a.do(ctx, "", func(ctx context.Context) bool {
+			if err := a.send(ctx, ch, title, text, true); err != nil {
+				a.warn("alert", "channel", ch.Name, "err", err)
+				return false
+			}
+			return true
+		})
 	}
 }
 

@@ -25,9 +25,9 @@ func TestStepBansAtOnce(t *testing.T) {
 	if len(v.fw.applied) != n+1 {
 		t.Fatalf("applied %q", v.fw.applied[n+1:])
 	}
-	v.e.step(v.ctx, 30) // the full write still comes, and holds the ban
-	if last := v.fw.applied[len(v.fw.applied)-1]; !strings.Contains(banSet(last), "203.0.113.10") {
-		t.Fatal("full write lost the ban")
+	v.e.step(v.ctx, 30) // the ban is live already: no full write for it
+	if len(v.fw.applied) != n+1 {
+		t.Fatalf("applied %q", v.fw.applied[n+1:])
 	}
 }
 
@@ -56,7 +56,7 @@ func TestStepOffAddsNothing(t *testing.T) {
 	}
 }
 
-// A failed quick add is not lost: the next step writes the whole table.
+// A failed quick add is not lost: the next step writes the bans again.
 func TestStepAddFailsFullWriteNext(t *testing.T) {
 	v := setup(t, false)
 	v.e.Reconcile(v.ctx)
@@ -66,8 +66,8 @@ func TestStepAddFailsFullWriteNext(t *testing.T) {
 	v.fw.applyErr = nil
 	n := len(v.fw.applied)
 	v.e.step(v.ctx, 2)
-	if len(v.fw.applied) != n+1 || !strings.Contains(banSet(v.fw.applied[n]), "203.0.113.13") {
-		t.Fatalf("no full write after a failed add: %q", v.fw.applied[n:])
+	if len(v.fw.applied) != n+1 || !strings.Contains(v.fw.applied[n], "203.0.113.13") {
+		t.Fatalf("not written after a failed add: %q", v.fw.applied[n:])
 	}
 }
 
@@ -91,5 +91,17 @@ func TestQuickAddForcesNextFullWrite(t *testing.T) {
 	v.e.Reconcile(v.ctx)
 	if len(v.fw.applied) != n+1 || strings.Contains(banSet(v.fw.applied[n]), "203.0.113.14") {
 		t.Fatalf("stale add not overwritten: %q", v.fw.applied[n:])
+	}
+}
+
+// The page shows a stopped loop from this heartbeat.
+func TestStepHeartbeat(t *testing.T) {
+	v := setup(t, false)
+	if v.e.LoopAt() != 0 {
+		t.Fatal("heartbeat before a step")
+	}
+	v.e.step(v.ctx, 1)
+	if v.e.LoopAt() != v.now {
+		t.Fatalf("loopAt %d, now %d", v.e.LoopAt(), v.now)
 	}
 }

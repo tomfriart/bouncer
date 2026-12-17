@@ -55,7 +55,8 @@ func parse(tok string) (netip.Prefix, bool) {
 		if err != nil {
 			return p, false
 		}
-		return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()).Masked(), true
+		q := netip.PrefixFrom(p.Addr().Unmap(), p.Bits()).Masked()
+		return q, q.IsValid() // not an IPv4-mapped IPv6 network
 	}
 	if !strings.ContainsAny(tok, ".:") {
 		return netip.Prefix{}, false
@@ -101,6 +102,9 @@ type Manager struct {
 
 	fetchMu  sync.Mutex   // one round of fetching at a time
 	fetching atomic.Int32 // fetches under way (tests)
+
+	cacheMu sync.Mutex
+	cache   map[int64]cachedList // parsed lists, by id
 }
 
 func (m *Manager) fetch(ctx context.Context, url string) ([]netip.Prefix, error) {
@@ -178,13 +182,31 @@ func (m *Manager) Refresh(ctx context.Context, force bool) error {
 	return nil
 }
 
+// cachedList is one parsed list: parsed again only for a new copy or another allowlist.
+type cachedList struct {
+	updated int64
+	entries int
+	allow   string
+	list    firewall.List
+}
+
 // Lists returns the switched-on lists from their stored copies, without any
 // network that overlaps a protected one (private ranges, PROTECT, the home
-// connection, allow), and the number of networks in them.
-func (m *Manager) Lists(allow []string) ([]firewall.List, int) {
+// connection, allow, mail providers: protected), and the number of networks in
+// them.
+func (m *Manager) Lists(protected []netip.Prefix) ([]firewall.List, int, error) {
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	if m.cache == nil {
+		m.cache = map[int64]cachedList{}
+	}
+	// entries may never touch the never-blocked ranges, PROTECT, the page's
+	// entries, or what the caller adds (home, allowlist, mail providers)
+	prot := detect.NewPrefixSet(append(append(detect.NeverRanges(), detect.Protect()...), protected...))
+	allowKey := prot.Key()
 	ls, err := m.St.Blocklists()
 	if err != nil {
-		return nil, 0
+		return nil, 0, err
 	}
 	var out []firewall.List
 	total := 0
@@ -192,14 +214,23 @@ func (m *Manager) Lists(allow []string) ([]firewall.List, int) {
 		if !l.On {
 			continue
 		}
+		key := cachedList{updated: l.Updated, entries: l.Entries, allow: allowKey}
+		if c, ok := m.cache[l.ID]; ok && c.updated == key.updated && c.entries == key.entries && c.allow == key.allow {
+			total += len(c.list.V4) + len(c.list.V6)
+			out = append(out, c.list)
+			continue
+		}
 		data, err := m.St.BlocklistData(l.ID)
-		if err != nil || data == "" {
+		if err != nil {
+			return nil, 0, err
+		}
+		if data == "" { // not fetched yet
 			continue
 		}
 		ps, _ := Parse(strings.NewReader(data), MaxEntries)
 		var keep []netip.Prefix
 		for _, p := range ps {
-			if _, prot := detect.Protected(p.String(), allow); !prot {
+			if !prot.Overlaps(p) {
 				keep = append(keep, p)
 			}
 		}
@@ -211,10 +242,12 @@ func (m *Manager) Lists(allow []string) ([]firewall.List, int) {
 				fl.V6 = append(fl.V6, p)
 			}
 		}
+		key.list = fl
+		m.cache[l.ID] = key
 		total += len(fl.V4) + len(fl.V6)
 		out = append(out, fl)
 	}
-	return out, total
+	return out, total, nil
 }
 
 // capped reads at most left bytes and fails past that, so a cut-off list is

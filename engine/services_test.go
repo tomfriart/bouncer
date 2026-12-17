@@ -238,7 +238,7 @@ func TestOffStaysOff(t *testing.T) {
 	v.e.SetOff(v.ctx, true)
 	fresh := &fakeRunner{}
 	v.e.Table = &firewall.Table{R: fresh} // a restart
-	v.e.lastHash = [32]byte{}
+	v.e.forceFull()
 	v.round(t)
 	if len(fresh.applied) != 0 || fresh.deleted == 0 {
 		t.Fatalf("applied %d deleted %d", len(fresh.applied), fresh.deleted)

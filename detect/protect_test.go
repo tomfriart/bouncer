@@ -77,3 +77,22 @@ func TestProtectedReasonShowsAddress(t *testing.T) {
 		t.Errorf("got %q", why)
 	}
 }
+
+// IPv4-mapped IPv6 networks can't become IPv4 ones: refused, never a zero prefix.
+func TestParsePrefixMapped(t *testing.T) {
+	for _, s := range []string{"::ffff:0:0/96", "::ffff:1.2.3.0/120"} {
+		if p, err := ParsePrefix(s); err == nil {
+			t.Fatalf("%s accepted as %v", s, p)
+		}
+	}
+	if p, err := ParsePrefix("::ffff:1.2.3.4"); err != nil || p.String() != "1.2.3.4/32" {
+		t.Fatalf("%v %v", p, err)
+	}
+}
+
+func TestPrefixSetInvalid(t *testing.T) {
+	s := NewPrefixSet([]netip.Prefix{{}, netip.MustParsePrefix("192.0.2.0/24")})
+	if s.Overlaps(netip.Prefix{}) || !s.Overlaps(netip.MustParsePrefix("192.0.2.1/32")) {
+		t.Fatal("wrong answer")
+	}
+}

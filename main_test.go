@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bouncer/firewall"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -77,5 +79,45 @@ func TestPageURL(t *testing.T) {
 		if got := pageURL(listen); got != want {
 			t.Errorf("%q: got %q want %q", listen, got, want)
 		}
+	}
+}
+
+func TestBuildChecksPorts(t *testing.T) {
+	env := map[string]string{"SSH_PORT": "2022"}
+	cs, err := buildChecks(func(k string) string { return env[k] }, nil, firewall.NFT{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs["sshd"].What != "sshd listens on 2022/tcp" || cs["traefik"].What != "Traefik answers on 443/tcp" {
+		t.Fatalf("%q %q", cs["sshd"].What, cs["traefik"].What)
+	}
+	if cs["pangolin"].Run != nil {
+		t.Fatal("pangolin can't be checked from here")
+	}
+	for _, bad := range []string{"0", "70000", "ssh"} {
+		env["TRAEFIK_PORT"] = bad
+		if _, err := buildChecks(func(k string) string { return env[k] }, nil, firewall.NFT{}); err == nil {
+			t.Fatalf("TRAEFIK_PORT=%s accepted", bad)
+		}
+	}
+}
+
+// Docker's networks are not in the default: a container must not reach the page.
+func TestAllowNetDefault(t *testing.T) {
+	nets, def, err := allowNets(func(string) string { return "" })
+	if err != nil || !def {
+		t.Fatal(err, def)
+	}
+	for _, p := range nets {
+		if p.Overlaps(netip.MustParsePrefix("172.17.0.0/16")) {
+			t.Fatalf("default holds %s, Docker's range", p)
+		}
+	}
+	nets, def, err = allowNets(func(string) string { return "10.0.0.0/24" })
+	if err != nil || def || len(nets) != 1 {
+		t.Fatal(nets, def, err)
+	}
+	if _, _, err := allowNets(func(string) string { return "nonsense" }); err == nil {
+		t.Fatal("bad value accepted")
 	}
 }

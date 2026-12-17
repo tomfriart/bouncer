@@ -12,7 +12,9 @@ import (
 	"net/netip"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"bouncer/detect"
 	"bouncer/engine"
@@ -259,7 +261,7 @@ func TestWiden(t *testing.T) {
 	if len(act) != 1 || act[0].Network != "203.0.113.0/24" {
 		t.Fatalf("active %+v", act)
 	}
-	if !strings.Contains(v.fw.last(), "203.0.113.0/24") || strings.Contains(v.fw.last(), "203.0.113.7") {
+	if want := "delete element inet bouncer ban4 { 203.0.113.7/32 }\nadd element inet bouncer ban4 { 203.0.113.0/24 }\n"; v.fw.last() != want {
 		t.Fatalf("table not updated:\n%s", v.fw.last())
 	}
 }
@@ -289,8 +291,8 @@ func TestUnban(t *testing.T) {
 	if w := v.do("DELETE", "/api/v1/bans?network=203.0.113.7/32", "", lan, nil); w.Code != 200 {
 		t.Fatalf("got %d", w.Code)
 	}
-	if strings.Contains(v.fw.last(), "203.0.113.7") {
-		t.Fatal("still in the table")
+	if v.fw.last() != "delete element inet bouncer ban4 { 203.0.113.7/32 }\n" {
+		t.Fatalf("still in the table: %q", v.fw.last())
 	}
 	if w := v.do("DELETE", "/api/v1/bans?network=203.0.113.9/32", "", lan, nil); w.Code != 404 {
 		t.Fatalf("missing got %d", w.Code)
@@ -581,5 +583,108 @@ func TestEmptyEndpoints(t *testing.T) {
 		if w := v.do("GET", p, "", lan, nil); w.Code != 200 {
 			t.Errorf("%s got %d %s", p, w.Code, w.Body)
 		}
+	}
+}
+
+// The page asks for this every 2 s: it must answer during a long table write.
+func TestHealthAnswersWhileEngineBusy(t *testing.T) {
+	v := setup(t)
+	v.eng.Collect(context.Background())
+	v.eng.Lock()
+	defer v.eng.Unlock()
+	done := make(chan struct{})
+	var h struct {
+		Now     int64                 `json:"now"`
+		LoopAt  int64                 `json:"loopAt"`
+		Sources []engine.SourceHealth `json:"sources"`
+	}
+	go func() { v.get(t, "/api/v1/health", &h); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("health waited on the engine")
+	}
+	if h.Now == 0 || len(h.Sources) == 0 || !h.Sources[0].Polled {
+		t.Fatalf("got %+v", h)
+	}
+}
+
+// Two tabs saving different settings at once keep both changes.
+func TestSettingsParallelSavesKeepBoth(t *testing.T) {
+	v := setup(t)
+	fields := []string{"ssh", "web", "login", "trap", "probe", "nohost", "exploit", "agent"}
+	var wg sync.WaitGroup
+	for i, f := range fields {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			body := fmt.Sprintf(`{%q:{"count":%d,"minutes":7}}`, f, 11+i)
+			if w := v.do("PUT", "/api/v1/settings", body, lan, nil); w.Code != 200 {
+				t.Errorf("%s: %d %s", f, w.Code, w.Body)
+			}
+		}()
+	}
+	wg.Wait()
+	var s map[string]json.RawMessage
+	v.get(t, "/api/v1/settings", &s)
+	for i, f := range fields {
+		if want := fmt.Sprintf(`{"count":%d,"minutes":7}`, 11+i); string(s[f]) != want {
+			t.Errorf("%s = %s, want %s", f, s[f], want)
+		}
+	}
+}
+
+// The ban list's numbers per ban: single addresses, IPv4 and IPv6 ranges, what
+// covers what, and what is protected.
+func TestBanListNumbers(t *testing.T) {
+	v := setup(t)
+	n := now()
+	evs := []event.Event{
+		{Time: n - 50, Kind: event.SSH, IP: "203.0.113.5", Source: "sshd"},
+		{Time: n - 40, Kind: event.Scan, IP: "203.0.113.5", Source: "ufw"},
+		{Time: n - 30, Kind: event.Scan, IP: "203.0.113.77", Source: "ufw"},
+		{Time: n - 20, Kind: event.Probe, IP: "2001:db8:5::9", Source: "traefik"},
+		{Time: n - 10, Kind: event.SSH, IP: "198.51.100.1", Source: "sshd"}, // banned nowhere
+		{Time: n - 5, Kind: event.SSH, IP: "192.0.2.200", Source: "sshd"},
+	}
+	v.st.AddEvents("x", "1", evs)
+	for _, b := range []string{"203.0.113.5/32", "203.0.113.0/24", "2001:db8:5::/48", "192.0.2.200/32"} {
+		v.st.PutBan(&store.Ban{Network: b, Source: "manual", Created: n, Active: true})
+	}
+	v.st.SetAllow("192.0.2.0/24", "", true)
+	var rows []struct {
+		Network   string         `json:"network"`
+		Events    int            `json:"events"`
+		FirstSeen int64          `json:"firstSeen"`
+		LastSeen  int64          `json:"lastSeen"`
+		Kinds     map[string]int `json:"kinds"`
+		CoveredBy string         `json:"coveredBy"`
+		Protected string         `json:"protected"`
+	}
+	v.get(t, "/api/v1/bans", &rows)
+	got := map[string]string{}
+	for _, r := range rows {
+		got[r.Network] = fmt.Sprintf("%d %d %d %v %s|%s", r.Events, n-r.FirstSeen, n-r.LastSeen, r.Kinds, r.CoveredBy, r.Protected)
+	}
+	want := map[string]string{
+		"203.0.113.5/32":  "2 50 40 map[scan:1 ssh:1] 203.0.113.0/24|",
+		"203.0.113.0/24":  "3 50 30 map[scan:2 ssh:1] |",
+		"2001:db8:5::/48": "1 20 20 map[probe:1] |",
+		"192.0.2.200/32":  "1 5 5 map[ssh:1] |on the allowlist (192.0.2.0/24)",
+	}
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("%s: got %q, want %q", k, got[k], w)
+		}
+	}
+	// the detail's decisions are this network's only
+	v.st.AddDecision(store.Decision{Decision: detect.Decision{Time: n, Network: "203.0.113.5/32", Reason: "a"}})
+	v.st.AddDecision(store.Decision{Decision: detect.Decision{Time: n, Network: "203.0.113.0/24", Reason: "b"}})
+	var d struct {
+		Decisions []store.Decision `json:"decisions"`
+	}
+	v.get(t, "/api/v1/bans/detail?network=203.0.113.5/32", &d)
+	if len(d.Decisions) != 1 || d.Decisions[0].Reason != "a" {
+		t.Fatalf("decisions %+v", d.Decisions)
 	}
 }

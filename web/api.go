@@ -33,12 +33,20 @@ func (s *Server) ctx(r *http.Request) (context.Context, context.CancelFunc) {
 // server with big country and blocklist sets that takes seconds. A failure shows
 // in the summary's firewall error (the page's red banner); bouncer retries.
 func (s *Server) reconcile(r *http.Request) string {
-	s.background(func(ctx context.Context) {
-		if err := s.eng.Reconcile(ctx); err != nil {
+	s.kick()
+	return ""
+}
+
+// kick has the engine's loop write the table: one write for many changes, and
+// never a goroutine per change. Tests (Sync) write it before the answer.
+func (s *Server) kick() {
+	if s.x.Sync {
+		if err := s.eng.Reconcile(context.Background()); err != nil {
 			s.eng.Log.Warn("firewall table after a change", "err", err)
 		}
-	})
-	return ""
+		return
+	}
+	s.eng.Kick()
 }
 
 func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
@@ -71,7 +79,7 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 		"version": s.info.Version, "now": now(), "dryRun": st.DryRun, "off": s.eng.Off(),
 		"banned": len(act), "newBans24h": newBans, "events24h": events,
 		"pending": len(s.eng.Pending()), "lastCheck": lastCheck, "lastNewBans": lastNew,
-		"sources":  s.eng.Health(),
+		"sources": s.eng.Health(), "loopAt": s.eng.LoopAt(),
 		"home":     []any{},
 		"firewall": map[string]any{"error": fwErr, "errorAt": fwErrAt, "applied": s.eng.Table.Applied(), "listEntries": s.eng.ListCount()},
 		"dropped":  s.dropped(),
@@ -91,6 +99,12 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 	}
 	out["traefikNoAgent"] = s.x.TraefikNoAgent != nil && s.x.TraefikNoAgent()
 	writeJSON(w, 200, out)
+}
+
+// health is the readers' state and the loop's heartbeat, cheap enough to ask
+// for every few seconds: it never waits on a table write.
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"now": now(), "loopAt": s.eng.LoopAt(), "sources": s.eng.Health()})
 }
 
 // dropped is the packets the ban rules dropped and the scans logged: the totals
@@ -276,78 +290,52 @@ type banRow struct {
 	Protected string         `json:"protected,omitempty"` // why the table leaves it out
 }
 
-type addrAgg struct {
-	addr        netip.Addr
-	kind        string
-	first, last int64
-	n           int
-}
-
-func (s *Server) aggregates() []addrAgg {
-	rows, err := s.st.DB().Query(`SELECT addr, kind, min(time), max(time), count(*) FROM events WHERE addr<>'' GROUP BY addr, kind`)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	var out []addrAgg
-	for rows.Next() {
-		var a string
-		var x addrAgg
-		rows.Scan(&a, &x.kind, &x.first, &x.last, &x.n)
-		if p, err := netip.ParseAddr(a); err == nil {
-			x.addr = p
-			out = append(out, x)
-		}
-	}
-	return out
-}
-
-func fill(row *banRow, aggs []addrAgg) {
-	p, err := detect.ParsePrefix(row.Network)
-	if err != nil {
-		return
-	}
-	for _, a := range aggs {
-		if !p.Contains(a.addr) {
-			continue
-		}
-		if row.FirstSeen == 0 || a.first < row.FirstSeen {
-			row.FirstSeen = a.first
-		}
-		row.LastSeen = max(row.LastSeen, a.last)
-		row.Events += a.n
-		row.Kinds[a.kind] += a.n
-	}
-}
-
+// listBans returns the active bans with their numbers. It reads only the
+// events inside the bans, and checks protection with a binary search.
 func (s *Server) listBans(w http.ResponseWriter, r *http.Request) {
 	act, err := s.st.ActiveBans()
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	allow, _ := s.eng.AllowStrings()
-	aggs := s.aggregates()
-	var prefixes []netip.Prefix
+	allowP, allow, err := s.eng.Allowed()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	prot := detect.NewPrefixSet(allowP)
+	stats, err := s.st.BanStats(act)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	var ranges []netip.Prefix // only a range can cover another ban
 	for _, b := range act {
-		if p, err := detect.ParsePrefix(b.Network); err == nil {
-			prefixes = append(prefixes, p)
+		if p, err := detect.ParsePrefix(b.Network); err == nil && !p.IsSingleIP() {
+			ranges = append(ranges, p)
 		}
 	}
 	out := []banRow{}
 	for _, b := range act {
 		row := banRow{Ban: b, Country: s.geo.Country(b.Network), Kinds: map[string]int{}}
 		if p, err := detect.ParsePrefix(b.Network); err == nil {
-			for _, o := range prefixes {
+			for _, o := range ranges {
 				if o.Bits() < p.Bits() && o.Contains(p.Addr()) {
 					row.CoveredBy = o.String()
 				}
 			}
+			if prot.Overlaps(p) {
+				row.Protected, _ = detect.Protected(b.Network, allow)
+			}
 		}
-		if why, prot := detect.Protected(b.Network, allow); prot {
-			row.Protected = why
+		for _, k := range stats[b.Network] {
+			if row.FirstSeen == 0 || k.First < row.FirstSeen {
+				row.FirstSeen = k.First
+			}
+			row.LastSeen = max(row.LastSeen, k.Last)
+			row.Events += k.N
+			row.Kinds[k.Kind] += k.N
 		}
-		fill(&row, aggs)
 		out = append(out, row)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -384,12 +372,13 @@ func (s *Server) banDetail(w http.ResponseWriter, r *http.Request) {
 			evidence = ev
 		}
 	}
-	decisions := []store.Decision{}
-	all, _ := s.st.Decisions(100000)
-	for _, d := range all {
-		if d.Network == n {
-			decisions = append(decisions, d)
-		}
+	decisions, err := s.st.DecisionsFor(n)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if decisions == nil {
+		decisions = []store.Decision{}
 	}
 	allow, _ := s.eng.AllowStrings()
 	why, _ := detect.Protected(n, allow)
@@ -655,15 +644,18 @@ func (s *Server) addAllow(w http.ResponseWriter, r *http.Request) {
 	p, _ := detect.ParsePrefix(n)
 	s.eng.Lock()
 	lifted := []string{}
-	act, _ := s.st.ActiveBans()
+	act, err := s.st.ActiveBans()
 	for _, b := range act {
-		if bp, err := detect.ParsePrefix(b.Network); err == nil && bp.Overlaps(p) {
-			s.st.Unban(b.Network, now())
-			s.st.ResetStrikes(b.Network)
+		if bp, perr := detect.ParsePrefix(b.Network); perr == nil && bp.Overlaps(p) {
+			if err = s.lift(b.Network); err != nil {
+				break
+			}
 			lifted = append(lifted, b.Network)
 		}
 	}
-	err = s.st.SetAllow(n, req.Note, true)
+	if err == nil {
+		err = s.st.SetAllow(n, req.Note, true)
+	}
 	s.eng.Unlock()
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -739,23 +731,35 @@ func (s *Server) addAllowName(w http.ResponseWriter, r *http.Request, name, note
 	}
 	lifted := []string{}
 	s.eng.Lock()
-	act, _ := s.st.ActiveBans()
+	act, err := s.st.ActiveBans()
 	for _, b := range act {
-		bp, err := detect.ParsePrefix(b.Network)
-		if err != nil {
+		bp, perr := detect.ParsePrefix(b.Network)
+		if perr != nil || err != nil {
 			continue
 		}
 		for _, p := range nets {
 			if bp.Overlaps(p) {
-				s.st.Unban(b.Network, now())
-				s.st.ResetStrikes(b.Network)
-				lifted = append(lifted, b.Network)
+				if err = s.lift(b.Network); err == nil {
+					lifted = append(lifted, b.Network)
+				}
 				break
 			}
 		}
 	}
 	s.eng.Unlock()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
 	writeJSON(w, 201, map[string]any{"network": name, "unbanned": lifted, "warning": s.reconcile(r)})
+}
+
+// lift ends a ban and its strikes, for an address that is now allowed.
+func (s *Server) lift(network string) error {
+	if err := s.st.Unban(network, now()); err != nil {
+		return err
+	}
+	return s.st.ResetStrikes(network)
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -929,7 +933,13 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
-	old, _ := s.st.Settings()
+	s.setMu.Lock()
+	defer s.setMu.Unlock()
+	old, err := s.st.Settings()
+	if err != nil { // never merge the change into empty settings
+		writeErr(w, 500, err.Error())
+		return
+	}
 	var st store.Settings // fields the page leaves out keep their value
 	b, _ := json.Marshal(old)
 	json.Unmarshal(b, &st)
@@ -949,7 +959,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx0, cancel0 := s.ctx(r)
-	err := s.eng.SettingsChanged(ctx0, st)
+	err = s.eng.SettingsChanged(ctx0, st)
 	cancel0()
 	if err != nil {
 		writeErr(w, 500, err.Error())

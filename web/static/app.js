@@ -110,20 +110,52 @@ $$("[data-goto]").forEach((b) => b.addEventListener("click", () => {
 }));
 
 // ---- summary
-const IDLE = 30 * 60;
+// a dot per log: green while the program behind it runs, red when it doesn't
+// or its log can't be read, grey until checked; it flashes blue on new lines
+function sourceDot(x) {
+  if (x.error) return ["red", "Can't read the log: " + x.error];
+  if (x.check === "down") return ["red", x.checkText + (x.checkSince ? ` (since ${fmtTime(x.checkSince)})` : "")];
+  if (x.check === "ok" || (x.check === "none" && x.polled)) {
+    const last = x.lastActivity ? `Last line ${ago(x.lastActivity)}.` : "No new lines since bouncer started.";
+    return ["green", (x.checkText ? x.checkText.replace(/\.?$/, ". ") : "") + last];
+  }
+  return ["grey", "Not checked yet."];
+}
+function renderSources(h, live = false) {
+  const now = h.now || Date.now() / 1000;
+  state.reads = state.reads || {};
+  const dots = (h.sources || []).map((x) => {
+    const [st, why] = sourceDot(x);
+    // only the health poll counts new lines: a late summary or a restart never flashes
+    const fresh = live && state.reads[x.name] !== undefined && x.reads > state.reads[x.name];
+    if (live) state.reads[x.name] = x.reads;
+    return `<span class="src" title="${esc(why)}"><i class="dot ${st}${fresh ? " blink" : ""}" aria-hidden="true"></i>${esc(x.name)}<span class="sr">: ${esc(why)}</span></span>`;
+  }).join("");
+  const stalled = h.loopAt && now - h.loopAt > 120
+    ? `<span class="bad">bouncer stopped reading logs at ${esc(fmtTime(h.loopAt))}</span>` : "";
+  const lost = state.nflogDropped
+    ? `<span class="muted small" title="The firewall log came faster than bouncer could read it">${fmtN(state.nflogDropped)} log messages lost</span>` : "";
+  $("#sources").innerHTML = dots + stalled + lost;
+}
+async function loadHealth() {
+  try {
+    renderSources(await api("GET", "/api/v1/health"), true);
+  } catch {
+    // bouncer doesn't answer: no dot may stay green
+    $$("#sources .dot").forEach((d) => { d.className = "dot grey"; });
+    $$("#sources .src").forEach((s) => { s.title = "bouncer is not answering."; });
+  }
+}
+
 function renderHealth(s) {
-  const now = s.now || Date.now() / 1000;
   const home = (s.home || []).map((h) => {
     const addr = h.addrs?.length ? h.addrs.join(", ") : "unknown";
     const when = h.error ? `<span class="bad">lookup failing: ${esc(h.error)}</span>` : `updated ${esc(ago(h.lastOK))}`;
     return `Home: <b>${esc(addr)}</b> (${when})`;
   });
   $("#homeLine").innerHTML = home.join(" · ") || "No home name set; only PROTECT and the allowlist are protected.";
-  $("#sources").innerHTML = (s.sources || []).map((x) => {
-    const st = x.error ? "red" : x.lastActivity && now - x.lastActivity < IDLE ? "green" : "grey";
-    const why = x.error ? x.error : x.lastActivity ? "last line " + ago(x.lastActivity) : "no lines yet";
-    return `<span class="src" title="${esc(why)}"><i class="dot ${st}"></i>${esc(x.name)}</span>`;
-  }).join("") + (s.nflogDropped ? `<span class="muted small" title="The firewall log came faster than bouncer could read it">${fmtN(s.nflogDropped)} log messages lost</span>` : "");
+  state.nflogDropped = s.nflogDropped;
+  renderSources(s);
 }
 
 async function loadSummary() {
@@ -903,6 +935,7 @@ $("#notify").addEventListener("click", async (ev) => {
     loadSummary();
     if (state.tab === "activity") loadActivity();
   }, 10000);
+  setInterval(() => { if (!document.hidden) loadHealth(); }, 2000);
   setInterval(() => { if (!document.hidden && state.tab === "bans" && $("#drawer").hidden) loadBans(); }, 60000);
 })();
 

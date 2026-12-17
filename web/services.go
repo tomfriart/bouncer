@@ -256,6 +256,7 @@ func (s *Server) switchMail(w http.ResponseWriter, r *http.Request) {
 	s.background(func(ctx context.Context) {
 		s.x.MailProviders.Refresh(ctx, false)
 		s.eng.Rewrite()
+		s.kick()
 	})
 	writeJSON(w, 200, map[string]any{"ok": true, "warning": s.reconcile(r)})
 }
@@ -268,6 +269,7 @@ func (s *Server) refreshMail(w http.ResponseWriter, r *http.Request) {
 	s.background(func(ctx context.Context) {
 		s.x.MailProviders.Refresh(ctx, true)
 		s.eng.Rewrite()
+		s.kick()
 	})
 	writeJSON(w, 200, map[string]any{"ok": true})
 }

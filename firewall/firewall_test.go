@@ -2,12 +2,14 @@ package firewall
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func pfx(s ...string) []netip.Prefix {
@@ -393,5 +395,90 @@ func TestAddBansRealNft(t *testing.T) {
 	out, _ = NFT{}.run("", "list", "set", "inet", "bouncer", "ban6")
 	if !strings.Contains(string(out), "2001:db8:7::/64") {
 		t.Fatalf("not in the set:\n%s", out)
+	}
+}
+
+// A hanging nft must not hold the table's lock (and the engine's) for ever.
+func TestNftTimeLimit(t *testing.T) {
+	n := NFT{Bin: "sleep", Limit: 100 * time.Millisecond}
+	start := time.Now()
+	_, err := n.run("", "5")
+	if err == nil || !strings.Contains(err.Error(), "took longer than") {
+		t.Fatalf("err %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("waited %v", d)
+	}
+}
+
+// The UFW check reads UFW's table this way: the log prefix must show in the text.
+func TestListTableRealNft(t *testing.T) {
+	if os.Getenv("REAL_NFT") == "" {
+		t.Skip("set REAL_NFT=1, in a container of its own")
+	}
+	n := NFT{}
+	if err := n.Apply("table ip filter {\n chain ufw-logging-deny {\n  limit rate 3/minute burst 10 packets log prefix \"[UFW BLOCK] \"\n }\n}\n"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := n.ListTable("ip", "filter")
+	if err != nil || !strings.Contains(string(out), "[UFW BLOCK]") {
+		t.Fatalf("%v %s", err, out)
+	}
+	if _, err := n.ListTable("ip", "nosuch"); err == nil {
+		t.Fatal("no error for a missing table")
+	}
+}
+
+func TestBanChanges(t *testing.T) {
+	ps := pfx
+	add, del := BanChanges(ps("203.0.113.5/32", "198.51.100.0/24", "2001:db8::1/128"),
+		ps("198.51.100.0/24", "192.0.2.0/24", "192.0.2.9/32", "2001:db8::1/128"))
+	if fmt.Sprint(add) != "[192.0.2.0/24]" || fmt.Sprint(del) != "[203.0.113.5/32]" {
+		t.Fatalf("add %v del %v", add, del)
+	}
+	if add, del := BanChanges(ps("203.0.113.5/32"), ps("203.0.113.5/32")); len(add)+len(del) != 0 {
+		t.Fatalf("add %v del %v", add, del)
+	}
+}
+
+// Deletes come before adds: a new range replacing addresses inside it keeps them dropped.
+func TestChangeBansScript(t *testing.T) {
+	f := &fakeRunner{}
+	tb := &Table{R: f}
+	if err := tb.ChangeBans(nil, nil); err == nil {
+		t.Fatal("changed bans before any table was written")
+	}
+	tb.Apply(Spec{})
+	err := tb.ChangeBans([]netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::/64")},
+		[]netip.Prefix{netip.MustParsePrefix("192.0.2.9/32")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "delete element inet bouncer ban4 { 192.0.2.9/32 }\nadd element inet bouncer ban4 { 192.0.2.0/24 }\nadd element inet bouncer ban6 { 2001:db8::/64 }\n"
+	if got := f.applied[len(f.applied)-1]; got != want {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestChangeBansRealNft(t *testing.T) {
+	if os.Getenv("REAL_NFT") == "" {
+		t.Skip("set REAL_NFT=1, in a container of its own")
+	}
+	tb := &Table{R: NFT{}}
+	p := netip.MustParsePrefix
+	if err := tb.Apply(Spec{Bans: []netip.Prefix{p("192.0.2.4/32"), p("192.0.2.5/32"), p("192.0.2.6/32")}}); err != nil {
+		t.Fatal(err)
+	}
+	// one address out of a merged range
+	if err := tb.ChangeBans(nil, []netip.Prefix{p("192.0.2.5/32")}); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := NFT{}.run("", "list", "set", "inet", "bouncer", "ban4")
+	if s := string(out); strings.Contains(s, "192.0.2.4-192.0.2.6") || !strings.Contains(s, "192.0.2.4") || !strings.Contains(s, "192.0.2.6") {
+		t.Fatalf("set %s", out)
+	}
+	// an element that isn't there fails: the engine then writes the whole table
+	if err := tb.ChangeBans(nil, []netip.Prefix{p("198.51.100.1/32")}); err == nil {
+		t.Fatal("no error deleting a missing element")
 	}
 }

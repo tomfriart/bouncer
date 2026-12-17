@@ -206,6 +206,10 @@ a.button { display: inline-block; text-decoration: none; border-radius: 4px; pad
 .src { display: inline-flex; align-items: center; gap: .3rem; }
 .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: #9aa3ad; }
 .dot.green { background: var(--s6); } .dot.red { background: var(--s8); }
+/* new lines came in: a short blue flash (a steady blue with reduced motion) */
+.dot.blink { animation: newlines 1.2s ease-out; }
+@keyframes newlines { 0%, 45% { background: var(--s1); box-shadow: 0 0 0 3px color-mix(in srgb, var(--s1) 35%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .dot.blink { animation: none; background: var(--s1); } }
 .tag.s1, .tag.s2, .tag.s3, .tag.s4, .tag.s5, .tag.s6, .tag.s7, .tag.s8 { color: #fff; border-color: transparent; }
 .small { font-size: .85rem; }
 .sub-h { margin-top: 2rem; }

@@ -3,7 +3,7 @@
 # separate file: not a service in Pangolin's docker-compose.yml.
 services:
   bouncer:
-    image: ghcr.io/tomfriart/bouncer:0.5
+    image: ghcr.io/tomfriart/bouncer:0.7
     container_name: bouncer
     restart: unless-stopped
     # host network: bouncer sees real client addresses and manages the host's firewall
@@ -26,6 +26,9 @@ services:
       # bouncer finds the ports in use by itself (Settings, Services). OPEN_PORTS
       # from 0.1, when set, becomes one service on the first start.
       # OPEN_PORTS: 22/tcp,80/tcp,443/tcp
+      # the ports sshd and Traefik answer on, to check that they run (22 and 443)
+      # SSH_PORT: "2022"
+      # TRAEFIK_PORT: "443"
       TZ: Europe/Brussels
     volumes:
       - ./bouncer-data:/data

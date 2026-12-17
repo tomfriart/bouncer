@@ -22,6 +22,7 @@ import (
 
 	"bouncer/alerts"
 	"bouncer/blocklist"
+	"bouncer/checks"
 	"bouncer/detect"
 	"bouncer/engine"
 	"bouncer/event"
@@ -140,15 +141,16 @@ func main() {
 
 func run(log *slog.Logger) error {
 	listen := env("LISTEN", ":47233")
-	var allowNets []netip.Prefix
+	allowNets, defNets, err := allowNets(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if defNets {
+		log.Warn("ALLOW_NET is not set: any client on a private network may use the page; set it to your tunnel's network")
+	}
 	var allowStr []string
-	for _, s := range list(env("ALLOW_NET", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7")) {
-		p, err := netip.ParsePrefix(s)
-		if err != nil {
-			return fmt.Errorf("ALLOW_NET: %w", err)
-		}
-		allowNets = append(allowNets, p.Masked())
-		allowStr = append(allowStr, p.Masked().String())
+	for _, p := range allowNets {
+		allowStr = append(allowStr, p.String())
 	}
 	nets, hosts, err := detect.SplitProtect(list(os.Getenv("PROTECT")))
 	if err != nil {
@@ -254,7 +256,11 @@ func run(log *slog.Logger) error {
 	eng = &engine.Engine{St: st, Sources: sources, Home: res, Alerts: al, Lists: bl.Lists,
 		LogGroup: uint16(group), Log: log, Now: now, Listening: listening, Countries: g.Networks, Country: g.Country,
 		EnvProtectHosts: hosts, PageURL: pageURL(listen)}
-	eng.Table = &firewall.Table{R: firewall.NFT{Bin: env("NFT_BIN", "nft")}, Log: log, OnReset: eng.SaveDropped}
+	nft := firewall.NFT{Bin: env("NFT_BIN", "nft")}
+	eng.Table = &firewall.Table{R: nft, Log: log, OnReset: eng.SaveDropped}
+	if eng.Checks, err = buildChecks(os.Getenv, listening, nft); err != nil {
+		return err
+	}
 	// mail providers' sending networks (allowed only while 25/tcp is a service)
 	mail := &spf.Providers{KV: st, Lookup: spf.SystemLookup, Now: now}
 	eng.Mail = mail
@@ -272,7 +278,9 @@ func run(log *slog.Logger) error {
 		res.Refresh(ctx)
 	}
 	go every(ctx, 5*time.Minute, 5*time.Minute, func() { res.Refresh(ctx) })
+	al.Start(ctx) // alerts go out in the background from here on
 	go eng.Run(ctx)
+	go every(ctx, 5*time.Second, time.Minute, func() { eng.RunChecks(ctx) })
 	if nfl != nil {
 		go func() {
 			for ctx.Err() == nil {
@@ -319,6 +327,58 @@ func run(log *slog.Logger) error {
 	shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return srv.Shutdown(shut)
+}
+
+// defaultAllowNet: private networks, without 172.16.0.0/12 where Docker puts its
+// containers (a container must not reach the page).
+const defaultAllowNet = "10.0.0.0/8,192.168.0.0/16,fc00::/7"
+
+// allowNets reads ALLOW_NET: the client networks that may use the page. def
+// reports that it wasn't set.
+func allowNets(getenv func(string) string) (nets []netip.Prefix, def bool, err error) {
+	v := strings.TrimSpace(getenv("ALLOW_NET"))
+	if v == "" {
+		v, def = defaultAllowNet, true
+	}
+	for _, s := range list(v) {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return nil, def, fmt.Errorf("ALLOW_NET: %w", err)
+		}
+		nets = append(nets, p.Masked())
+	}
+	return nets, def, nil
+}
+
+// buildChecks says how each reader's program is checked: SSH_PORT (22) and
+// TRAEFIK_PORT (443) are the ports sshd and Traefik answer on.
+func buildChecks(getenv func(string) string, listening func() ([]services.Port, error), nft firewall.NFT) (map[string]engine.Check, error) {
+	port := func(name string, def uint16) (uint16, error) {
+		s := strings.TrimSpace(getenv(name))
+		if s == "" {
+			return def, nil
+		}
+		n, err := strconv.ParseUint(s, 10, 16)
+		if err != nil || n == 0 {
+			return 0, fmt.Errorf("%s: %q is not a port", name, s)
+		}
+		return uint16(n), nil
+	}
+	ssh, err := port("SSH_PORT", 22)
+	if err != nil {
+		return nil, err
+	}
+	web, err := port("TRAEFIK_PORT", 443)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]engine.Check{
+		"sshd":     {What: fmt.Sprintf("sshd listens on %d/tcp", ssh), Run: checks.Listens(listening, "tcp", ssh)},
+		"traefik":  {What: fmt.Sprintf("Traefik answers on %d/tcp", web), Run: checks.TLS(checks.Addr("127.0.0.1", web))},
+		"ufw":      {What: "UFW is on and logs what it blocks", Run: checks.UFWLogs(func() ([]byte, error) { return nft.ListTable("ip", "filter") })},
+		"pangolin": {What: "Its log can be read. bouncer can't see Pangolin itself."},
+		"nflog":    {What: "Receiving the firewall's log."},
+	}, nil
 }
 
 // every runs f after first, then every interval, until ctx ends.

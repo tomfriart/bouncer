@@ -140,7 +140,11 @@ func ParsePrefix(s string) (netip.Prefix, error) {
 	if err != nil {
 		return p, err
 	}
-	return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()).Masked(), nil
+	q := netip.PrefixFrom(p.Addr().Unmap(), p.Bits()).Masked()
+	if !q.IsValid() { // an IPv4-mapped IPv6 network such as ::ffff:0:0/96
+		return netip.Prefix{}, fmt.Errorf("%s: write an IPv4 network as such, like 192.0.2.0/24", s)
+	}
+	return q, nil
 }
 
 // Normalize turns user input into a masked CIDR string.

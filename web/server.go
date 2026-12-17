@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 
 	"bouncer/engine"
 	"bouncer/geo"
@@ -33,6 +34,8 @@ type Server struct {
 	allow []netip.Prefix
 	hosts map[string]bool
 	token string // API token; "": none
+
+	setMu sync.Mutex // one settings change at a time: each reads, changes and writes them all
 }
 
 // allowNets are the client networks that may use the page; hosts are the Host
@@ -47,6 +50,7 @@ func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, g *geo.
 	sub, _ := fs.Sub(static, "static")
 	mux.Handle("GET /", http.FileServerFS(sub))
 	mux.HandleFunc("GET /api/v1/summary", s.summary)
+	mux.HandleFunc("GET /api/v1/health", s.health)
 	mux.HandleFunc("GET /api/v1/stats", s.stats)
 	mux.HandleFunc("GET /api/v1/bans", s.listBans)
 	mux.HandleFunc("GET /api/v1/bans/detail", s.banDetail)
