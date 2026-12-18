@@ -245,8 +245,10 @@ async function loadOff() {
     $("#svcOffBanner").hidden = !o.services.length;
     $("#svcOffText").textContent = o.services.length
       ? `Banned and blocked addresses can reach ${names.join("; ")}. Their traffic bans nobody until you turn bouncer on again on the Services tab.` : "";
-    $("#svcOff").hidden = !o.services.length && !o.wouldBlock.length && !o.wouldBan.length;
-    $("#svcOffList").textContent = o.services.length ? "Off for " + names.join("; ") + "." : "bouncer is on for every service again.";
+    // only while bouncer is off for a service: once it is on for all, the
+    // section goes, also with what got through earlier that day
+    $("#svcOff").hidden = !o.services.length;
+    $("#svcOffList").textContent = o.services.length ? "Off for " + names.join("; ") + "." : "";
     $("#offBanTable tbody").innerHTML = o.wouldBan.map((d) => `<tr data-net="${esc(d.network)}">
       <td>${stamp(d.country)}${esc(fmtNet(d.network))}</td><td>${esc(ruleName(d.rule))}</td><td>${esc(d.reason)}</td><td>${esc((d.services || []).join(", "))}</td></tr>`).join("")
       || `<tr><td colspan="4" class="muted">Nothing.</td></tr>`;

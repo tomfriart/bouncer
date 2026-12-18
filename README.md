@@ -122,7 +122,7 @@ through in the last 24 hours that a ban, a blocklist or country blocking would
 have stopped. The firewall logs those (at most 6 a minute per address) to the
 `OFF_LOG_GROUP` NFLOG group. Traffic from while it was off never leads to a ban,
 also not after you turn bouncer on again. The top of the page says which
-services have bouncer off.
+services have bouncer off. Both lists show only while bouncer is off for a service.
 
 All sites behind Pangolin share Traefik's port, so bouncer can only be off for all
 of them at once: the firewall can't tell which site a connection is for.
@@ -550,7 +550,7 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.10.0` | exactly that release |
+| `0.10.1` | exactly that release |
 | `0.10` | patch releases of 0.10 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
