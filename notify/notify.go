@@ -74,7 +74,12 @@ func Send(ctx context.Context, cl *http.Client, c Config, m Message) error {
 func post(cl *http.Client, req *http.Request) error {
 	res, err := cl.Do(req)
 	if err != nil {
-		return err
+		// the URL holds the webhook's token or the topic: name only the server
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return fmt.Errorf("%s %s: %w", ue.Op, req.URL.Host, ue.Err)
+		}
+		return fmt.Errorf("sending to %s failed", req.URL.Host)
 	}
 	defer res.Body.Close()
 	io.Copy(io.Discard, io.LimitReader(res.Body, 1<<16))
@@ -88,7 +93,7 @@ func post(cl *http.Client, req *http.Request) error {
 func Ntfy(ctx context.Context, cl *http.Client, c Config, m Message) error {
 	req, err := http.NewRequestWithContext(ctx, "POST", c.NtfyURL, strings.NewReader(shorten(m.Text, 3500)))
 	if err != nil {
-		return err
+		return errors.New("the ntfy URL can't be used") // the error would show the URL
 	}
 	req.Header.Set("Title", m.Title)
 	req.Header.Set("Tags", "shield")
@@ -115,7 +120,7 @@ func Discord(ctx context.Context, cl *http.Client, c Config, m Message) error {
 	body, _ := json.Marshal(map[string]any{"content": content, "allowed_mentions": map[string]any{"parse": []string{}}})
 	req, err := http.NewRequestWithContext(ctx, "POST", c.DiscordURL, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return errors.New("the Discord webhook URL can't be used")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	return post(cl, req)

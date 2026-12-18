@@ -529,3 +529,17 @@ func TestOffPorts(t *testing.T) {
 		t.Fatal("off rules without off ports")
 	}
 }
+
+// An IPv4 network written as IPv6 (::ffff:a.b.c.d) is its IPv4 network; one
+// that can't be is left out, never written as "invalid Prefix".
+func TestCompactMapped(t *testing.T) {
+	got := Compact([]netip.Prefix{netip.MustParsePrefix("::ffff:192.0.2.7/128"), netip.MustParsePrefix("::ffff:198.51.100.0/120"),
+		netip.MustParsePrefix("::ffff:0:0/80"), netip.MustParsePrefix("203.0.113.0/24")})
+	var s []string
+	for _, p := range got {
+		s = append(s, p.String())
+	}
+	if strings.Join(s, " ") != "192.0.2.7/32 198.51.100.0/24 203.0.113.0/24" {
+		t.Fatalf("got %v", s)
+	}
+}

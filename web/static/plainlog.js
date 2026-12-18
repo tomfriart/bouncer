@@ -63,6 +63,12 @@
     const s = ms / 1000;
     return s < 10 ? `${s.toFixed(1)} s` : `${Math.round(s)} s`;
   }
+  // the address of "ip:port", "[v6]:port" or a bare address
+  function hostOf(a) {
+    const b = /^\[([^\]]+)\]/.exec(a);
+    if (b) return b[1];
+    return a.split(":").length === 2 ? a.slice(0, a.indexOf(":")) : a;
+  }
   const isIP = (h) => /^[\d.]+$/.test(h) || h.includes(":");
 
   // ---- sshd's log (auth.log): sshd, cron, sudo, logind
@@ -177,7 +183,8 @@
     const ts = Date.parse(j.StartUTC || j.time || "");
     const t = isNaN(ts) ? null : Math.floor(ts / 1000);
     const st = +j.DownstreamStatus || 0;
-    const ip = j.ClientHost || String(j.ClientAddr || "").replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
+    // ClientAddr is the connection; ClientHost may come from X-Forwarded-For
+    const ip = j.ClientAddr ? hostOf(String(j.ClientAddr)) : j.ClientHost || "";
     const host = String(j.RequestHost || "").replace(/:\d+$/, "");
     const path = maskQuery(String(j.RequestPath || ""));
     const method = j.RequestMethod || "";

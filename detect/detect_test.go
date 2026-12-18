@@ -248,3 +248,139 @@ func TestRangePardonOnlyOwnAddress(t *testing.T) {
 		t.Fatalf("pardoned /24 gave %+v", ds)
 	}
 }
+
+// servedAt: a Served func from the times each address group was answered.
+func servedAt(times map[string][]int64) func(netip.Prefix, int64, int64) int {
+	return func(k netip.Prefix, from, to int64) int {
+		n := 0
+		for _, t := range times[k.String()] {
+			if t >= from && t <= to {
+				n++
+			}
+		}
+		return n
+	}
+}
+
+func evalServed(evs []Stored, served func(netip.Prefix, int64, int64) int) []Decision {
+	st := DefaultSettings
+	st.DryRun = false
+	return Evaluate(Input{Now: now, Events: evs, Settings: st, Served: served})
+}
+
+// Refused requests ban only when they are most of what the address asked for:
+// a Plex TV gets the odd 404 among hundreds of answers, a scanner almost
+// nothing but refusals.
+func TestWebNeedsMostlyRefused(t *testing.T) {
+	var b evb
+	b.burst(40, 10, event.Web, "203.0.113.8", same("404 /media/providers"))
+	var times []int64
+	for i := int64(0); i < 100; i++ {
+		times = append(times, now-i*3)
+	}
+	if ds := evalServed(b.evs, servedAt(map[string][]int64{"203.0.113.8/32": times})); len(ds) != 0 {
+		t.Fatalf("a busy user was banned: %+v", ds)
+	}
+	// as many answers as refusals: still not mostly refused
+	if ds := evalServed(b.evs, servedAt(map[string][]int64{"203.0.113.8/32": times[:40]})); len(ds) != 0 {
+		t.Fatalf("half refused was banned: %+v", ds)
+	}
+	d := one(t, evalServed(b.evs, servedAt(map[string][]int64{"203.0.113.8/32": times[:39]})), "203.0.113.8/32", "web")
+	if d.Reason != "40 refused web requests within 10 minutes" {
+		t.Fatalf("reason %q", d.Reason)
+	}
+}
+
+// Only answers within the same stretch count, and a later stretch that is
+// mostly refused still bans.
+func TestWebServedWindow(t *testing.T) {
+	var b evb
+	b.burst(40, 10, event.Web, "203.0.113.8", same("404 /x"))
+	old := make([]int64, 500)
+	for i := range old {
+		old[i] = now - 3600 - int64(i)
+	}
+	one(t, evalServed(b.evs, servedAt(map[string][]int64{"203.0.113.8/32": old})), "203.0.113.8/32", "web")
+
+	// answered while the first 40 refusals came, then 45 more refusals alone
+	var c evb
+	for i := 0; i < 40; i++ {
+		c.add(now-3000+int64(i)*10, event.Web, "203.0.113.8", "404 /x")
+	}
+	for i := 0; i < 45; i++ {
+		c.add(now-440+int64(i)*10, event.Web, "203.0.113.8", "404 /x")
+	}
+	busy := make([]int64, 200)
+	for i := range busy {
+		busy[i] = now - 3000 + int64(i)*2
+	}
+	one(t, evalServed(c.evs, servedAt(map[string][]int64{"203.0.113.8/32": busy})), "203.0.113.8/32", "web")
+}
+
+// IPv6 answers count for the whole /64, as the refusals do.
+func TestWebServedIPv6Group(t *testing.T) {
+	var b evb
+	b.burst(40, 10, event.Web, "2001:db8:1:2::5", same("404 /x"))
+	times := make([]int64, 100)
+	for i := range times {
+		times[i] = now - int64(i)
+	}
+	if ds := evalServed(b.evs, servedAt(map[string][]int64{"2001:db8:1:2::/64": times})); len(ds) != 0 {
+		t.Fatalf("got %+v", ds)
+	}
+}
+
+// A rule switched off never bans, and keeps its numbers for when it is
+// switched on again. Each threshold rule and the range rule can be.
+func TestRulesOff(t *testing.T) {
+	var b evb
+	b.burst(5, 10, event.SSH, "203.0.113.5", same("root"))
+	b.burst(1, 10, event.Probe, "203.0.113.6", same("/.env"))
+	ds := eval(t, b.evs, nil, func(s *Settings) { s.RulesOff = []string{"ssh"} })
+	one(t, ds, "203.0.113.6/32", "probe")
+	if ds := eval(t, b.evs, nil, func(s *Settings) { s.RulesOff = []string{"ssh", "probe"} }); len(ds) != 0 {
+		t.Fatalf("got %+v", ds)
+	}
+	// two scan rules, one setting each
+	var sc evb
+	for i := 0; i < 30; i++ {
+		sc.add(now-int64(30-i)*10, event.Scan, "203.0.113.7", fmt.Sprintf("tcp/%d", 1000+i%3))
+	}
+	one(t, eval(t, sc.evs, nil, func(s *Settings) { s.RulesOff = []string{"scanPorts"} }), "203.0.113.7/32", "scan")
+	var bans []BanInfo
+	for i := 1; i <= 5; i++ {
+		bans = append(bans, BanInfo{Network: fmt.Sprintf("198.51.100.%d/32", i), Source: "rule", Created: now - int64(i)*86400, Active: true})
+	}
+	if ds := eval(t, nil, bans, func(s *Settings) { s.RulesOff = []string{"range"} }); len(ds) != 0 {
+		t.Fatalf("range off: %+v", ds)
+	}
+	for _, k := range RuleKeys {
+		if k == "" {
+			t.Fatal("empty key")
+		}
+	}
+	if len(RuleKeys) != 15 {
+		t.Fatalf("keys %q", RuleKeys)
+	}
+}
+
+// One request for a trap name bans; the reason names it.
+func TestTrapName(t *testing.T) {
+	var b evb
+	b.add(now, event.TrapName, "203.0.113.5", "test.example.com")
+	d := one(t, eval(t, b.evs, nil, nil), "203.0.113.5/32", "trapname")
+	if d.Reason != "1 request for a trap name within 60 minutes: test.example.com" {
+		t.Fatalf("reason %q", d.Reason)
+	}
+	var two evb
+	two.add(now-5, event.TrapName, "203.0.113.5", "a.lab.example.com")
+	two.add(now-4, event.TrapName, "203.0.113.5", "b.lab.example.com")
+	two.add(now, event.TrapName, "203.0.113.5", "a.lab.example.com")
+	d = one(t, eval(t, two.evs, nil, func(s *Settings) { s.TrapName.Count = 3 }), "203.0.113.5/32", "trapname")
+	if d.Reason != "3 requests for a trap name within 60 minutes: a.lab.example.com, b.lab.example.com" {
+		t.Fatalf("reason %q", d.Reason)
+	}
+	if ds := eval(t, b.evs, nil, func(s *Settings) { s.RulesOff = []string{"trapName"} }); len(ds) != 0 {
+		t.Fatalf("off: %+v", ds)
+	}
+}

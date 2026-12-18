@@ -310,3 +310,27 @@ func TestApplyOff(t *testing.T) {
 		t.Fatalf("name %q", n)
 	}
 }
+
+// A range that partly overlaps a port of a service that wins keeps its own
+// choices for the rest of the range.
+func TestPartialOverlap(t *testing.T) {
+	manual := Service{ID: "manual:1", Name: "One", Source: "manual", Ports: []Port{{"tcp", 8005, 8005}}, Country: true, Lists: true}
+	fwd := []Forward{{Dest: "10.9.0.2", Ports: []Port{{"tcp", 8000, 8010}}}}
+	r := Build(now, fwd, nil, []Service{manual}, nil, map[string]Pref{"8000-8010/tcp": {Country: false, Lists: true}})
+	if strs(r.CountryExempt) != "8000-8004/tcp,8006-8010/tcp" {
+		t.Fatalf("country exempt %s", strs(r.CountryExempt))
+	}
+	r.ApplyOff(map[string]Off{"8000-8010/tcp": {Off: true, Since: now - 60}})
+	if strs(r.Off) != "8000-8004/tcp,8006-8010/tcp" {
+		t.Fatalf("off %s", strs(r.Off))
+	}
+	if off, _ := r.OffState("tcp", 8003); !off {
+		t.Fatal("8003 on")
+	}
+	if off, _ := r.OffState("tcp", 8005); off {
+		t.Fatal("8005 of the manual service off")
+	}
+	if n := r.ServiceName("tcp", 8010); n == "" {
+		t.Fatal("8010 has no service")
+	}
+}

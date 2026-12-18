@@ -23,6 +23,9 @@ func ParsePacket(b []byte) (src netip.Addr, proto string, dport uint16, ok bool)
 		if ihl < 20 || len(b) < ihl {
 			return
 		}
+		if binary.BigEndian.Uint16(b[6:8])&0x1fff != 0 {
+			return // a later fragment: no ports in it
+		}
 		next = b[9]
 		src = netip.AddrFrom4([4]byte(b[12:16]))
 		l4 = b[ihl:]

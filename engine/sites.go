@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"sort"
 	"sync"
 	"time"
 
@@ -105,4 +106,21 @@ func (s *Sites) Flush(st *store.Store) error {
 		return err
 	}
 	return st.PruneSites(cut)
+}
+
+// Names lists the names served within SiteDays.
+func (s *Sites) Names() []string {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for h, t := range s.seen {
+		if t >= s.now()-SiteDays*86400 {
+			out = append(out, h)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

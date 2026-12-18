@@ -21,9 +21,13 @@ type WebRules struct {
 	Agents     []string // substrings of the User-Agent, case-insensitive
 	CatchAll   []string // router names that mean "no site matched" (besides an empty RouterName)
 	Codes      []int    // statuses that count as refused requests; nil: DefaultCodes
+	TrapNames  []string // host names nobody has a reason to ask for; "*.x" covers every name under x
 	// Routed, when set, hears the name of each request Traefik routed to a site
 	// (a router of its own, not a catch-all): the owner's sites
 	Routed func(host string, at int64)
+	// Served, when set, hears the address of each request a site answered
+	// (below 400): someone using the site, whatever else they ask for
+	Served func(ip string, at int64)
 }
 
 // SiteName is a request's host name as sites are compared: lower case, no port.
@@ -113,6 +117,22 @@ func isProbe(path string, status int, patterns []string) bool {
 	return false
 }
 
+// clientAddr: the address of Traefik's ClientAddr ("ip:port", "[v6]:port"),
+// or ClientHost when there is no ClientAddr.
+func clientAddr(addr, host string) (netip.Addr, bool) {
+	if addr != "" {
+		if ap, err := netip.ParseAddrPort(addr); err == nil {
+			return ap.Addr().Unmap(), true
+		}
+		if a, err := netip.ParseAddr(strings.Trim(addr, "[]")); err == nil { // no port
+			return a.Unmap(), true
+		}
+		return netip.Addr{}, false
+	}
+	a, err := netip.ParseAddr(host)
+	return a.Unmap(), err == nil
+}
+
 // firstIn returns the first entry of list that s (lower-cased) contains.
 func firstIn(s string, list []string) (string, bool) {
 	for _, x := range list {
@@ -123,12 +143,16 @@ func firstIn(s string, list []string) (string, bool) {
 	return "", false
 }
 
-// ParseTraefik reads one line of Traefik's JSON access log. Only ClientHost (the
-// connection's source) is trusted; forwarded-for headers are ignored. A line
+// ParseTraefik reads one line of Traefik's JSON access log. The address is
+// ClientAddr's, the connection's own: Traefik fills ClientHost from a
+// request's X-Forwarded-For header when its entrypoint trusts that, so a
+// visitor could name someone else. ClientHost only counts when ClientAddr is
+// missing (older logs). A line
 // gives at most one event, the first that matches: exploit string, scanner
 // tool, probe, no matching site, refused request.
 func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	var in struct {
+		ClientAddr       string
 		ClientHost       string
 		RequestPath      string
 		RequestHost      string
@@ -140,8 +164,8 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	if err := json.Unmarshal([]byte(line), &in); err != nil {
 		return event.Event{}, false
 	}
-	a, err := netip.ParseAddr(in.ClientHost)
-	if err != nil {
+	a, ok := clientAddr(in.ClientAddr, in.ClientHost)
+	if !ok {
 		return event.Event{}, false
 	}
 	full := strings.ToValidUTF8(in.RequestPath, "�")
@@ -158,6 +182,9 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	if !noSite && answered && r.Routed != nil && in.RequestHost != "" {
 		r.Routed(SiteName(strings.ToValidUTF8(in.RequestHost, "")), ev.Time)
 	}
+	if !noSite && answered && in.DownstreamStatus < 400 && r.Served != nil {
+		r.Served(ev.IP, ev.Time)
+	}
 	decoded := full
 	if d, err := url.PathUnescape(full); err == nil {
 		decoded = strings.ToValidUTF8(d, "�")
@@ -165,6 +192,10 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	codes := r.Codes
 	if codes == nil {
 		codes = DefaultCodes
+	}
+	if name := SiteName(strings.ToValidUTF8(in.RequestHost, "")); IsTrapName(name, r.TrapNames) {
+		ev.Kind, ev.Detail = event.TrapName, cut(name, maxDetail)
+		return ev, true
 	}
 	if m, ok := firstIn(strings.ToLower(decoded), r.Exploits); ok {
 		ev.Kind, ev.Detail = event.Exploit, cut(m+" in "+full, maxDetail)
@@ -197,4 +228,23 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	}
 	ev.Kind, ev.Detail = event.Web, cut(fmt.Sprintf("%d %s", in.DownstreamStatus, path), maxDetail)
 	return ev, true
+}
+
+// IsTrapName reports whether host (as SiteName gives it) is one of the trap
+// names, or under a "*.x" one.
+func IsTrapName(host string, names []string) bool {
+	if host == "" {
+		return false
+	}
+	for _, n := range names {
+		n = SiteName(n)
+		if base, ok := strings.CutPrefix(n, "*."); ok {
+			if base != "" && strings.HasSuffix(host, "."+base) {
+				return true
+			}
+		} else if n != "" && host == n {
+			return true
+		}
+	}
+	return false
 }

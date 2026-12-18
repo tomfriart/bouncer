@@ -133,3 +133,44 @@ func TestKindOf(t *testing.T) {
 		t.Fatal(k("x"), k("y"))
 	}
 }
+
+// The reader gets the trap names from the settings.
+func TestWebRulesTrapNames(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s, _ := st.Settings()
+	s.TrapNames = []string{"*.lab.example.com"}
+	st.SaveSettings(s)
+	r := (&webRules{st: st}).get()
+	ev, ok := readers.ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"x.lab.example.com","DownstreamStatus":404,"RequestPath":"/"}`, r)
+	if !ok || ev.Kind != event.TrapName {
+		t.Fatalf("%v %+v", ok, ev)
+	}
+}
+
+// With the trap-name rule off (switched off or count 0), a request for a trap
+// name counts as whatever else it is.
+func TestWebRulesTrapNamesOff(t *testing.T) {
+	for _, mod := range []func(*store.Settings){
+		func(s *store.Settings) { s.RulesOff = []string{"trapName"} },
+		func(s *store.Settings) { s.TrapName.Count = 0 },
+	} {
+		st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, _ := st.Settings()
+		s.TrapNames = []string{"*.lab.example.com"}
+		mod(&s)
+		st.SaveSettings(s)
+		r := (&webRules{st: st}).get()
+		ev, ok := readers.ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"x.lab.example.com","RouterName":"x@http","DownstreamStatus":404,"RequestPath":"/.env"}`, r)
+		st.Close()
+		if !ok || ev.Kind != event.Probe {
+			t.Fatalf("%v %+v", ok, ev)
+		}
+	}
+}

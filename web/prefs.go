@@ -12,7 +12,7 @@ import (
 var statsPeriods = []string{"24h", "7", "30", "90", "365", "3650"} // the Period list on the page
 
 // activityKinds: the Show list on the Activity tab ("" is everything)
-var activityKinds = []string{"", "decision", "scan", "ssh", "probe", "exploit", "agent", "nohost", "web", "login", "wouldblock"}
+var activityKinds = []string{"", "decision", "scan", "ssh", "probe", "exploit", "agent", "nohost", "trapname", "web", "login", "wouldblock"}
 
 type pref struct {
 	key, def string
@@ -28,6 +28,7 @@ var prefs = []pref{
 	{"statsPeriod", "90", oneOf(statsPeriods), "unknown period"},
 	{"activityKind", "", oneOf(activityKinds), "unknown activity filter"},
 	{"logView", "plain", oneOf([]string{"plain", "raw"}), "unknown log view"},
+	{"activityView", "plain", oneOf([]string{"plain", "raw"}), "unknown activity view"},
 	{"logName", "", func(s *Server, v string) bool {
 		return v == "" || slices.ContainsFunc(s.x.Logs, func(l LogFile) bool { return l.Name == v })
 	}, "bouncer reads no log of that name"},

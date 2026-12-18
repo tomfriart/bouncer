@@ -65,7 +65,13 @@ func Compact(ps []netip.Prefix) []netip.Prefix {
 		if !p.IsValid() {
 			continue
 		}
-		s = append(s, netip.PrefixFrom(p.Addr().Unmap(), p.Bits()).Masked())
+		if p.Addr().Is4In6() { // ::ffff:a.b.c.d/n is a.b.c.d/(n-96)
+			if p.Bits() < 96 {
+				continue // not an IPv4 network
+			}
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+		}
+		s = append(s, p.Masked())
 	}
 	sort.Slice(s, func(i, j int) bool {
 		if c := s[i].Addr().Compare(s[j].Addr()); c != 0 {

@@ -310,3 +310,55 @@ func TestSiteNameIdempotent(t *testing.T) {
 		t.Fatal("two dots made a known name")
 	}
 }
+
+// Traefik fills ClientHost from a request's X-Forwarded-For header when its
+// entrypoint trusts it; ClientAddr is the connection itself and wins.
+func TestClientAddrWins(t *testing.T) {
+	for _, c := range []struct{ line, want string }{
+		{`{"ClientAddr":"203.0.113.5:40000","ClientHost":"192.0.2.99","RequestPath":"/.env","DownstreamStatus":404,"StartUTC":"2026-12-13T09:00:01.5Z"}`, "203.0.113.5"},
+		{`{"ClientAddr":"[2001:db8::7]:40000","ClientHost":"192.0.2.99","RequestPath":"/.env","DownstreamStatus":404,"StartUTC":"2026-12-13T09:00:01.5Z"}`, "2001:db8::7"},
+		{`{"ClientAddr":"203.0.113.6:1","ClientHost":"192.0.2.99, 203.0.113.6","RequestPath":"/.env","DownstreamStatus":404,"StartUTC":"2026-12-13T09:00:01.5Z"}`, "203.0.113.6"},
+		{`{"ClientHost":"203.0.113.8","RequestPath":"/.env","DownstreamStatus":404,"StartUTC":"2026-12-13T09:00:01.5Z"}`, "203.0.113.8"}, // no ClientAddr: older logs
+	} {
+		if ev := mustWeb(t, c.line); ev.IP != c.want {
+			t.Fatalf("ip %q, want %q: %s", ev.IP, c.want, c.line)
+		}
+	}
+}
+
+// Served hears each request a site answered (below 400), with its address:
+// someone using a site gets these between the odd 404. Refusals, server
+// errors, Traefik's own routes and requests for no site don't count.
+func TestTraefikServed(t *testing.T) {
+	var got []string
+	r := WebRules{CatchAll: []string{"catchall@file"}, Served: func(ip string, at int64) { got = append(got, fmt.Sprintf("%s@%d", ip, at)) }}
+	ParseTraefik(`{"ClientAddr":"203.0.113.5:1000","RequestHost":"plex.example.com","RouterName":"plex@http","DownstreamStatus":200,"RequestPath":"/library","StartUTC":"2026-12-18T20:24:05Z"}`, r)
+	ParseTraefik(`{"ClientAddr":"[2001:db8::7]:1000","RequestHost":"plex.example.com","RouterName":"plex@http","DownstreamStatus":304,"RequestPath":"/","StartUTC":"2026-12-18T20:24:06Z"}`, r)
+	ParseTraefik(`{"ClientAddr":"203.0.113.6:1000","RequestHost":"plex.example.com","RouterName":"plex@http","DownstreamStatus":404,"RequestPath":"/media/providers"}`, r)
+	ParseTraefik(`{"ClientAddr":"203.0.113.7:1000","RequestHost":"plex.example.com","RouterName":"plex@http","DownstreamStatus":502,"RequestPath":"/"}`, r)
+	ParseTraefik(`{"ClientAddr":"203.0.113.8:1000","RequestHost":"x.example.com","RouterName":"web-to-websecure@internal","DownstreamStatus":308,"RequestPath":"/"}`, r)
+	ParseTraefik(`{"ClientAddr":"203.0.113.9:1000","RequestHost":"y.example.com","RouterName":"catchall@file","DownstreamStatus":200,"RequestPath":"/"}`, r)
+	if want := "203.0.113.5@1797625445,2001:db8::7@1797625446"; strings.Join(got, ",") != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// A request for a trap name counts as one before anything else, routed or
+// not, any status. "*.x" covers every name under x, not x itself.
+func TestTraefikTrapName(t *testing.T) {
+	r := WebRules{ProbePaths: DefaultProbePaths, Exploits: DefaultExploits, Agents: DefaultAgents,
+		TrapNames: []string{"test.example.com", "*.lab.example.com"}}
+	for _, c := range []struct{ line, kind, detail string }{
+		{`{"ClientAddr":"203.0.113.5:1","RequestHost":"Test.Example.com:443","RouterName":"","DownstreamStatus":404,"RequestPath":"/"}`, "trapname", "test.example.com"},
+		{`{"ClientAddr":"203.0.113.5:1","RequestHost":"test.example.com.","RouterName":"t@http","DownstreamStatus":200,"RequestPath":"/.env"}`, "trapname", "test.example.com"},
+		{`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.b.lab.example.com","DownstreamStatus":404,"RequestPath":"/","request_User-Agent":"zgrab"}`, "trapname", "a.b.lab.example.com"},
+		{`{"ClientAddr":"203.0.113.5:1","RequestHost":"lab.example.com","DownstreamStatus":404,"RequestPath":"/"}`, "nohost", "lab.example.com"},
+		{`{"ClientAddr":"203.0.113.5:1","RequestHost":"mytest.example.com","DownstreamStatus":404,"RequestPath":"/"}`, "nohost", "mytest.example.com"},
+		{`{"ClientAddr":"203.0.113.5:1","RequestHost":"test.example.com.evil.net","DownstreamStatus":404,"RequestPath":"/"}`, "nohost", "test.example.com.evil.net"},
+	} {
+		ev, ok := ParseTraefik(c.line, r)
+		if !ok || string(ev.Kind) != c.kind || ev.Detail != c.detail {
+			t.Errorf("%s: got %v %q %q, want %s %q", c.line, ok, ev.Kind, ev.Detail, c.kind, c.detail)
+		}
+	}
+}

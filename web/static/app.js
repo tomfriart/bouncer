@@ -13,16 +13,17 @@ const fmtNets = (s) => String(s ?? "").replace(/\b(\d{1,3}(?:\.\d{1,3}){3})\/32\
 
 // fixed kind → colour slot order (never cycled)
 // new kinds are appended, so the colours of the older ones stay
-const KIND_ORDER = ["scan", "ssh", "probe", "web", "login", "exploit", "agent", "nohost"];
+const KIND_ORDER = ["scan", "ssh", "probe", "web", "login", "exploit", "agent", "nohost", "trapname"];
 const KIND_NAMES = { scan: "port scan", ssh: "SSH login", probe: "probe", web: "web error", login: "Pangolin login",
-  exploit: "exploit string", agent: "scanner tool", nohost: "no matching site", wouldblock: "let through, bouncer off" };
+  exploit: "exploit string", agent: "scanner tool", nohost: "no matching site", trapname: "trap name", wouldblock: "let through, bouncer off" };
 const slot = (k) => { const i = KIND_ORDER.indexOf(k); return "s" + (i < 0 ? 8 : i + 1); };
 const kindName = (k) => KIND_NAMES[k] || k;
 const RULE_NAMES = { scan: "port scan", ssh: "SSH", probe: "probe", web: "web errors", login: "Pangolin login", range: "bad range",
-  trap: "trap port", nohost: "no matching site", exploit: "exploit string", agent: "scanner tool", sshuser: "unused user name", multi: "several kinds", owndomain: "unknown name under your domains" };
+  trap: "trap port", nohost: "no matching site", exploit: "exploit string", agent: "scanner tool", sshuser: "unused user name", multi: "several kinds", owndomain: "unknown name under your domains", trapname: "trap name" };
 const ruleName = (r) => RULE_NAMES[r] || r;
 
 const state = { bans: [], summary: null, tab: "activity" };
+state.act = { plain: true, viewSet: false, open: new Set(), cache: new Map(), a: null, kind: "" };
 
 async function api(method, path, body) {
   const opt = { method, headers: {} };
@@ -371,6 +372,7 @@ function openEdit(b) {
   f.until.value = tsToDate(b.expires);
   f.note.value = b.note || "";
   f.widen.checked = false;
+  $("#editDlg").returnValue = ""; // Esc keeps the last value: never an earlier "save"
   const v6 = b.network.includes(":");
   const bits = Number(b.network.split("/")[1]);
   const wideBits = v6 ? 48 : 24;
@@ -378,12 +380,17 @@ function openEdit(b) {
   $("#eWiden").textContent = bits <= wideBits ? `Already a /${bits}` : `Widen to the whole /${wideBits}`;
   $("#editDlg").showModal();
 }
+// Cancel is not a submit button, so Enter in the form saves
+$("[data-close=editDlg]").addEventListener("click", () => $("#editDlg").close("cancel"));
 $("#editDlg").addEventListener("close", async () => {
   if ($("#editDlg").returnValue !== "save" || !editing) return;
   const f = $("#editForm");
   if (f.widen.checked && !confirm(`Ban the whole range around ${fmtNet(editing.network)}? That blocks every address in it.`)) return;
   try {
-    const r = await api("PUT", "/api/v1/bans", { network: editing.network, expires: dateToTs(f.until.value), note: f.note.value.trim(), widen: f.widen.checked });
+    // the date field has no time of day: an unchanged date keeps the end exactly
+    // (and the ban's length rules), a new one ends that day
+    const expires = f.until.value === tsToDate(editing.expires) ? editing.expires ?? null : dateToTs(f.until.value);
+    const r = await api("PUT", "/api/v1/bans", { network: editing.network, expires, note: f.note.value.trim(), widen: f.widen.checked });
     toast(f.widen.checked ? `Widened to ${fmtNet(r.ban.network)}.` : `Saved changes to ${fmtNet(r.ban.network)}.`);
     closeDrawer(); loadBans();
   } catch (e) { toast(e.message, true); }
@@ -607,23 +614,95 @@ $$("[data-table]").forEach((b) => b.addEventListener("click", () => {
 // ---- activity
 async function loadActivity() {
   try {
-    await getPrefs();
+    const p = await getPrefs();
     const kind = $("#aKind").value;
     const q = kind && kind !== "decision" ? "&kind=" + encodeURIComponent(kind) : "";
     const a = await api("GET", "/api/v1/activity?limit=300" + q);
-    const items = [
-      ...(kind && kind !== "decision" ? [] : a.decisions.map((d) => ({
-        time: d.time, decision: true,
-        html: `<span class="what">${d.protected ? "Protected" : d.applied ? "Banned" : "Would ban"}</span><span class="msg"><span class="net">${esc(fmtNet(d.network))}</span>: ${esc(d.reason)} (${esc(ruleName(d.rule))})${d.protected ? ` <span class="muted">${esc(fmtNets(d.protected))}</span>` : ""}</span>`,
-      }))),
-      ...(kind === "decision" ? [] : a.events.map((e) => ({
-        time: e.time,
-        html: `<span class="what"><span class="tag ${slot(e.kind)}">${esc(kindName(e.kind))}</span></span><span class="msg">${stamp(e.country)}<span class="net">${esc(e.ip)}</span> <code>${esc(e.detail)}</code> <span class="muted">${esc(e.source)}</span>${e.raw ? ` <span class="raw">${esc(e.raw)}</span>` : ""}</span>`,
-      }))),
-    ].sort((x, y) => y.time - x.time).slice(0, 300);
-    $("#feed").innerHTML = items.map((x) => `<li class="${x.decision ? "decision" : ""}"><time>${esc(fmtTime(x.time))}</time>${x.html}</li>`).join("") || '<li class="muted">Nothing yet.</li>';
+    // the view picked last time, once (not when the saved choices didn't come)
+    if (!state.act.viewSet && !touched.has("activityView") && p?.activityView !== undefined) {
+      state.act.viewSet = true;
+      setActView(p.activityView !== "raw");
+    }
+    state.act.a = a;
+    state.act.kind = kind;
+    renderActivity();
   } catch (e) { toast(e.message, true); }
 }
+function renderActivity() {
+  const { a, kind } = state.act;
+  if (!a) return;
+  const items = [
+    ...(kind && kind !== "decision" ? [] : a.decisions.map((d) => ({
+      time: d.time, decision: true,
+      html: `<span class="what">${d.protected ? "Protected" : d.applied ? "Banned" : "Would ban"}</span><span class="msg"><span class="net">${esc(fmtNet(d.network))}</span>: ${esc(d.reason)} (${esc(ruleName(d.rule))})${d.protected ? ` <span class="muted">${esc(fmtNets(d.protected))}</span>` : ""}</span>`,
+    }))),
+    ...(kind === "decision" ? [] : a.events.map((e) => ({ time: e.time, event: e }))),
+  ].sort((x, y) => y.time - x.time).slice(0, 300);
+  const rows = state.act.plain ? actFold(items) : items;
+  $("#feed").innerHTML = rows.map((x) => {
+    const html = x.decision ? x.html : state.act.plain ? actPlainRow(x) : actRawRow(x.event);
+    return `<li class="${x.decision ? "decision" : ""}"><time>${esc(fmtTime(x.time))}</time>${html}</li>`;
+  }).join("") || '<li class="muted">Nothing yet.</li>';
+}
+function actTag(e) { return `<span class="what"><span class="tag ${slot(e.kind)}">${esc(kindName(e.kind))}</span></span>`; }
+function actRawRow(e) {
+  return actTag(e) + `<span class="msg">${stamp(e.country)}<span class="net">${esc(e.ip)}</span> <code>${esc(e.detail)}</code> <span class="muted">${esc(e.source)}</span>${e.raw ? ` <span class="raw">${esc(e.raw)}</span>` : ""}</span>`;
+}
+
+// ---- the plain view of Activity: each event as the short sentence the Logs
+// tab gives its line (bouncer's own summary when the line isn't known), runs
+// from one address folded; a click shows the raw lines
+function actParse(e) {
+  const c = state.act.cache;
+  if (c.size > 2000) c.clear();
+  const k = e.source + "\n" + e.raw;
+  let it = c.get(k);
+  if (!it) { it = e.raw ? PlainLog.parse(e.source, e.raw) : { parsed: false }; c.set(k, it); }
+  return it.parsed ? it : { tag: "", text: e.detail, key: "" };
+}
+function actFold(items) {
+  const out = [];
+  for (const x of items) {
+    if (x.decision) { out.push(x); continue; }
+    const e = x.event, it = actParse(e);
+    const key = [e.kind, e.ip, e.source, it.key || it.tag + " " + it.text].join("|");
+    const prev = out[out.length - 1];
+    if (prev && !prev.decision && prev.key === key) {
+      prev.events.push(e);
+      continue;
+    }
+    out.push({ time: e.time, key, it, events: [e] });
+  }
+  return out;
+}
+function actPlainRow(g) {
+  const e = g.events[0], n = g.events.length;
+  const span = e.time - g.events[n - 1].time;
+  const more = n > 1 ? `×${n}` + (span > 0 ? ` in ${plainSpan(span)}` : "") : "";
+  const open = state.act.open.has(e.id);
+  const text = (g.it.tag ? `<span class="pg">${esc(g.it.tag)}</span> ` : "") + `<span class="px">${esc(g.it.text)}</span>` +
+    (more ? ` <span class="pn">${esc(more)}</span>` : "");
+  const raws = open ? `<span class="raw plraw">${g.events.map((x) => esc(x.raw || x.detail)).join("\n")}</span>` : "";
+  return actTag(e) + `<span class="msg">${stamp(e.country)}<span class="net">${esc(e.ip)}</span> ` +
+    `<button type="button" class="apl" data-id="${esc(e.id)}" aria-expanded="${open}" title="Show the raw line">${text}</button>` +
+    ` <span class="muted">${esc(e.source)}</span>${raws}</span>`;
+}
+$("#feed").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button.apl");
+  if (!b) return;
+  const id = Number(b.dataset.id);
+  if (state.act.open.has(id)) state.act.open.delete(id); else state.act.open.add(id);
+  renderActivity();
+});
+function setActView(plain) {
+  state.act.plain = plain;
+  $("#actPlain").setAttribute("aria-pressed", plain);
+}
+$("#actPlain").addEventListener("click", () => {
+  setActView(!state.act.plain);
+  renderActivity();
+  savePref("activityView", state.act.plain ? "plain" : "raw");
+});
 $("#aKind").addEventListener("change", () => { loadActivity(); savePref("activityKind", $("#aKind").value); });
 
 // ---- allowlist
@@ -660,10 +739,10 @@ $("#allowTable").addEventListener("click", async (ev) => {
 });
 
 // ---- settings
-const THRESHOLDS = ["scanPorts", "scanEvents", "ssh", "probe", "web", "login", "trap", "sshUser", "exploit", "agent", "nohost", "nohostOwn", "multi"];
+const THRESHOLDS = ["scanPorts", "scanEvents", "ssh", "probe", "web", "login", "trap", "sshUser", "exploit", "agent", "nohost", "nohostOwn", "multi", "trapName"];
 const NUMBERS = ["rangeIPs", "rangeDays", "firstDays", "secondDays", "scanRate", "scanBurst"];
 // textareas, one entry per line; exploit strings keep their spaces (";cat ")
-const LISTS = ["probePaths", "webIgnore", "trapPorts", "sshUsers", "agents", "catchAll", "ownDomains", "protect", "exploits"];
+const LISTS = ["probePaths", "webIgnore", "trapPorts", "sshUsers", "agents", "catchAll", "ownDomains", "protect", "exploits", "trapNames"];
 // ---- newer defaults, offered while the saved settings hold the old values.
 // Each item has an id; "Keep mine" dismisses the ids shown, so a later
 // version's changes are still offered.
@@ -732,6 +811,24 @@ $("#keepDefaults").addEventListener("click", () => {
   $('.tabs button[data-tab="settings"]').classList.remove("due");
 });
 
+// each rule's sentence starts with a switch; a rule switched off keeps its
+// numbers, greyed out, for when it is switched on again
+for (const p of $$("#settings p[data-rule]")) {
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.className = "rule-on";
+  cb.dataset.rule = p.dataset.rule;
+  cb.checked = true;
+  cb.title = "Use this rule";
+  cb.setAttribute("aria-label", "Use this rule: " + p.textContent.trim().replace(/\s+/g, " ").slice(0, 60));
+  cb.addEventListener("change", () => ruleState(p, cb.checked));
+  p.prepend(cb, " ");
+}
+function ruleState(p, on) {
+  p.classList.toggle("off", !on);
+  for (const i of $$("input:not(.rule-on)", p)) i.disabled = !on;
+}
+
 async function loadSettings() {
   try {
     const [s, d] = await Promise.all([api("GET", "/api/v1/settings"), api("GET", "/api/v1/settings/defaults").catch(() => null)]);
@@ -743,6 +840,11 @@ async function loadSettings() {
     f.webCodes.value = (s.webCodes || []).join(", ");
     f.dryRun.checked = s.dryRun;
     f.escalate.checked = s.escalate;
+    const off = new Set(s.rulesOff || []);
+    for (const cb of $$("#settings .rule-on")) {
+      cb.checked = !off.has(cb.dataset.rule);
+      ruleState(cb.closest("p"), cb.checked);
+    }
   } catch (e) { toast(e.message, true); }
 }
 $("#settings").addEventListener("submit", async (ev) => {
@@ -753,6 +855,7 @@ $("#settings").addEventListener("submit", async (ev) => {
   for (const k of LISTS) body[k] = f[k].value.split("\n").filter((x) => x.trim());
   for (const k of THRESHOLDS) body[k] = { count: Number(f[k + ".count"].value), minutes: Number(f[k + ".minutes"].value) };
   for (const k of NUMBERS) body[k] = Number(f[k].value);
+  body.rulesOff = $$("#settings .rule-on").filter((cb) => !cb.checked).map((cb) => cb.dataset.rule);
   if (state.summary?.dryRun && !body.dryRun && !confirm("Turn off dry run? The rules will start blocking addresses right away.")) return;
   try {
     const r = await api("PUT", "/api/v1/settings", body);

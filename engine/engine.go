@@ -93,6 +93,8 @@ type Engine struct {
 	LogGroup uint16
 	// Sites: the owner's site names, from Traefik's routed requests; nil: none known
 	Sites *Sites
+	// Served: requests sites answered, per address; nil: none known
+	Served *Served
 	// SourcePorts: the ports whose traffic a log reader sees (sshd: the SSH
 	// port, traefik and pangolin: Traefik's), to tell which service an event
 	// belongs to when bouncer is off for it
@@ -163,7 +165,7 @@ func (e *Engine) clear(ctx context.Context, key, text string) {
 func maxWindow(st store.Settings) int64 {
 	m := 60
 	for _, t := range []detect.Threshold{st.ScanPorts, st.ScanEvents, st.SSH, st.Probe, st.Web, st.Login,
-		st.Trap, st.NoHost, st.NoHostOwn, st.Exploit, st.Agent, st.SSHUser, st.Multi} {
+		st.Trap, st.NoHost, st.NoHostOwn, st.Exploit, st.Agent, st.SSHUser, st.Multi, st.TrapName} {
 		m = max(m, t.Minutes)
 	}
 	return int64(m) * 60
@@ -212,7 +214,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 		seen = e.Sites.Seen
 	}
 	e.routingDown.Store(detect.RoutingDown(evs, seen, now))
-	in := detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen}
+	in := detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count}
 	// traffic of services with bouncer off, or from before it was turned on
 	// again, never bans: the rules run without it, and what they would ban
 	// with it is listed
@@ -229,7 +231,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	ds := detect.Evaluate(in)
 	e.offHits = nil
 	if use != nil && len(in.Events) != len(evs) {
-		e.offHits = e.offOnly(detect.Evaluate(detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen}), ds, evs, use, svc)
+		e.offHits = e.offOnly(detect.Evaluate(detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count}), ds, evs, use, svc)
 	}
 	// turned off (or unsure): list what would be banned, as in dry run
 	off, oerr := e.offState()
@@ -821,3 +823,9 @@ func (e *Engine) addBans(ds []store.Decision) {
 	e.liveBans = append(slices.Clone(e.liveBans), ps...)
 	e.mu.Unlock()
 }
+
+// requeuer: a source whose events can't be read again (no cursor) takes them
+// back when storing them failed.
+type requeuer interface{ Requeue([]event.Event) }
+
+func (s nflogSource) Requeue(evs []event.Event) { s.n.Requeue(evs) }

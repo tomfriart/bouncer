@@ -67,6 +67,9 @@ func (e *Engine) collect(ctx context.Context) (int, error) {
 		evs, next, perr := src.Poll(ctx, cur)
 		if len(evs) > 0 || next != cur {
 			if _, err := e.St.AddEvents(name, next, evs); err != nil {
+				if rq, ok := src.(requeuer); ok {
+					rq.Requeue(evs) // no cursor to read them again by
+				}
 				firstErr = err
 				continue
 			}
@@ -105,10 +108,14 @@ func (e *Engine) collect(ctx context.Context) (int, error) {
 	// status dot: it isn't a log the owner watches)
 	if e.OffLog != nil {
 		if evs := e.OffLog.Drain(); len(evs) > 0 {
-			if _, err := e.St.AddEvents("firewall", "", evs); err != nil && firstErr == nil {
-				firstErr = err
+			if _, err := e.St.AddEvents("firewall", "", evs); err != nil {
+				e.OffLog.Requeue(evs)
+				if firstErr == nil {
+					firstErr = err
+				}
+			} else {
+				total += len(evs)
 			}
-			total += len(evs)
 		}
 	}
 	return total, firstErr

@@ -179,3 +179,29 @@ func TestOffLogStored(t *testing.T) {
 		t.Fatalf("%+v", evs)
 	}
 }
+
+// Firewall log events have no cursor to read again: when storing them fails,
+// they wait for the next collect instead of being lost.
+func TestFirewallLogKeptOnStoreError(t *testing.T) {
+	v := setup(t, false)
+	nfl := &readers.NFLog{}
+	v.e.OffLog = &readers.NFLog{}
+	v.e.Sources = append(v.e.Sources, NFLogSource(nfl))
+	nfl.Push(event.Event{Time: v.now, Kind: event.Scan, IP: "203.0.113.71", Detail: "tcp/23", Source: "nflog"})
+	v.e.OffLog.Push(event.Event{Time: v.now, Kind: event.WouldBlock, IP: "203.0.113.70", Detail: "ban tcp/25", Source: "firewall"})
+	db := v.st.DB()
+	if _, err := db.Exec(`ALTER TABLE events RENAME TO events_away`); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.e.Collect(v.ctx); err == nil {
+		t.Fatal("storing worked without the events table")
+	}
+	if _, err := db.Exec(`ALTER TABLE events_away RENAME TO events`); err != nil {
+		t.Fatal(err)
+	}
+	v.e.Collect(v.ctx)
+	evs, _ := v.st.Events(store.EventQuery{Since: v.now - 10})
+	if len(evs) != 2 {
+		t.Fatalf("%d of 2 kept: %+v", len(evs), evs)
+	}
+}

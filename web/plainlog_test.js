@@ -133,3 +133,9 @@ test("pangolin: the address is the last IP:, not one typed into the email", () =
   const it = one("pangolin", "2026-12-13T09:00:01Z [warn]: Username or password incorrect. Email: a. IP: 192.0.2.66. IP: 203.0.113.7.");
   assert.deepEqual([it.ip, it.text], ["203.0.113.7", "wrong password for a. IP: 192.0.2.66"]);
 });
+
+test("traefik: the address is ClientAddr's, not a forwarded-for ClientHost", () => {
+  assert.equal(one("traefik", tr({ ClientAddr: "203.0.113.5:40000", ClientHost: "192.0.2.99" })).ip, "203.0.113.5");
+  assert.equal(one("traefik", tr({ ClientAddr: "[2001:db8::7]:40000", ClientHost: "192.0.2.99" })).ip, "2001:db8::7");
+  assert.equal(one("traefik", tr({ ClientAddr: "2001:db8::8", ClientHost: "192.0.2.99" })).ip, "2001:db8::8");
+});

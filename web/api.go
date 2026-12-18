@@ -17,6 +17,7 @@ import (
 	"bouncer/event"
 	"bouncer/geo"
 	"bouncer/home"
+	"bouncer/readers"
 	"bouncer/services"
 	"bouncer/store"
 )
@@ -890,7 +891,7 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 	}{{"scan ports", st.ScanPorts, 1}, {"scan events", st.ScanEvents, 1}, {"ssh", st.SSH, 2}, {"probes", st.Probe, 1},
 		{"web errors", st.Web, 2}, {"logins", st.Login, 2}, {"trap ports", st.Trap, 1}, {"no matching site", st.NoHost, 1}, {"no matching site, your domains", st.NoHostOwn, 1},
 		{"exploit strings", st.Exploit, 1}, {"scanner tools", st.Agent, 1}, {"unused user names", st.SSHUser, 1},
-		{"several kinds", st.Multi, 2}} {
+		{"several kinds", st.Multi, 2}, {"trap names", st.TrapName, 1}} {
 		switch {
 		case t.th.Count < 0 || t.th.Count > 100000:
 			return fmt.Errorf("%s: the count must be between 0 and 100000 (0 turns the rule off)", t.name)
@@ -936,6 +937,21 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 		return fmt.Errorf("your domains: at most 50")
 	}
 	st.OwnDomains = domains
+	traps := []string{}
+	for _, n := range st.TrapNames {
+		n = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(n), "."))
+		if n == "" || slices.Contains(traps, n) {
+			continue
+		}
+		if !domainRe.MatchString(strings.TrimPrefix(n, "*.")) {
+			return fmt.Errorf("trap names: %q is not a name like test.example.com or *.test.example.com", n)
+		}
+		traps = append(traps, n)
+	}
+	if len(traps) > 100 {
+		return fmt.Errorf("trap names: at most 100")
+	}
+	st.TrapNames = traps
 	if st.SSHUsers, err = cleanList("unused user names", st.SSHUsers); err != nil {
 		return err
 	}
@@ -996,6 +1012,17 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 	default:
 		return fmt.Errorf("countryMode: %q is not block or allow", st.CountryMode)
 	}
+	off := []string{}
+	for _, k := range st.RulesOff {
+		if k = strings.TrimSpace(k); k == "" || slices.Contains(off, k) {
+			continue
+		}
+		if !slices.Contains(detect.RuleKeys, k) {
+			return fmt.Errorf("rules off: %q is not a rule", k)
+		}
+		off = append(off, k)
+	}
+	st.RulesOff = off
 	return nil
 }
 
@@ -1018,6 +1045,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		known = s.geo.Countries()
 	}
 	if err := checkSettings(&st, known); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := trapsCoverSites(st.TrapNames, s.eng.Sites.Names()); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -1164,3 +1195,20 @@ func sameTime(a, b *int64) bool {
 }
 
 var domainRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
+
+// trapsCoverSites refuses a "*." trap name that covers one of the owner's
+// sites: every visitor of it would be banned. A site listed as a trap name of
+// its own is the owner's choice (a decoy that only exists to be a trap).
+func trapsCoverSites(traps, sites []string) error {
+	for _, t := range traps {
+		if !strings.HasPrefix(t, "*.") {
+			continue
+		}
+		for _, site := range sites {
+			if readers.IsTrapName(site, []string{t}) && !slices.Contains(traps, site) {
+				return fmt.Errorf("trap names: %s covers your site %s; its visitors would be banned. Narrow it, or list %s on its own if it is a decoy", t, site, site)
+			}
+		}
+	}
+	return nil
+}

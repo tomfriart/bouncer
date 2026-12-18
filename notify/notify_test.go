@@ -106,3 +106,20 @@ func TestLoadSave(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+// A failed send names the server, never the webhook's or topic's secret path.
+func TestSendErrorHidesSecret(t *testing.T) {
+	s, _ := server(t, 200)
+	url := s.URL
+	s.Close() // nothing answers there now
+	err := Send(context.Background(), &http.Client{}, Config{NtfyURL: url + "/secret-topic", DiscordURL: url + "/api/webhooks/1/secret-token"}, Message{Title: "T", Text: "x"})
+	if err == nil {
+		t.Fatal("no error")
+	}
+	if strings.Contains(err.Error(), "secret") {
+		t.Fatalf("secret in the error: %v", err)
+	}
+	if !strings.Contains(err.Error(), strings.TrimPrefix(url, "http://")) {
+		t.Fatalf("server not named: %v", err)
+	}
+}

@@ -63,3 +63,16 @@ func TestPacketICMP(t *testing.T) {
 		t.Fatal("icmp accepted")
 	}
 }
+
+// A later fragment carries no ports: its bytes are data, never a port number.
+func TestPacketFragment(t *testing.T) {
+	b := ipv4(6, 5, [4]byte{203, 0, 113, 5}, ports(40000, 443))
+	b[6], b[7] = 0x00, 0xb9 // fragment offset 185 (× 8 bytes)
+	if _, _, _, ok := ParsePacket(b); ok {
+		t.Fatal("a later fragment read as a connection")
+	}
+	b[6], b[7] = 0x20, 0x00 // more fragments follow, offset 0: the first fragment has the ports
+	if _, _, p, ok := ParsePacket(b); !ok || p != 443 {
+		t.Fatalf("first fragment: %d %v", p, ok)
+	}
+}

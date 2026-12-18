@@ -91,3 +91,23 @@ func TestPrefsLogView(t *testing.T) {
 		t.Fatalf("saved %q", p["logView"])
 	}
 }
+
+// The Activity tab's view is kept the same way, on its own.
+func TestPrefsActivityView(t *testing.T) {
+	v := setup(t)
+	var p map[string]string
+	v.get(t, "/api/v1/prefs", &p)
+	if p["activityView"] != "plain" {
+		t.Fatalf("default %q", p["activityView"])
+	}
+	if w := v.do("PUT", "/api/v1/prefs", `{"activityView":"raw"}`, lan, nil); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if w := v.do("PUT", "/api/v1/prefs", `{"activityView":"fancy"}`, lan, nil); w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+	v.get(t, "/api/v1/prefs", &p)
+	if p["activityView"] != "raw" || p["logView"] != "plain" {
+		t.Fatalf("saved %q %q", p["activityView"], p["logView"])
+	}
+}

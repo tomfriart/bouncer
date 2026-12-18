@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,7 +47,9 @@ type Settings struct {
 	// (mail servers ask for mta-sts.<domain>, phones for autodiscover.<domain>)
 	OwnDomains []string  `json:"ownDomains"`
 	NoHostOwn  Threshold `json:"nohostOwn"`
-	CatchAll   []string  `json:"catchAll"` // Traefik router names that mean "no site matched"
+	CatchAll   []string  `json:"catchAll"`  // Traefik router names that mean "no site matched"
+	TrapName   Threshold `json:"trapName"`  // requests for trap names
+	TrapNames  []string  `json:"trapNames"` // host names nobody has a reason to ask for; "*.x" covers every name under x
 	Exploit    Threshold `json:"exploit"`
 	Exploits   []string  `json:"exploits"`
 	Agent      Threshold `json:"agent"`
@@ -61,6 +64,23 @@ type Settings struct {
 	Countries  []string  `json:"countries"` // ISO codes whose new connections are dropped
 	// CountryMode: "block" drops the Countries; "allow" drops everything else
 	CountryMode string `json:"countryMode"`
+	// RulesOff: rules switched off, by their setting name (RuleKeys); their
+	// numbers are kept for when they are switched on again
+	RulesOff []string `json:"rulesOff"`
+}
+
+// RuleKeys: the rules that can be switched off, by setting name
+var RuleKeys = []string{"scanPorts", "scanEvents", "trap", "ssh", "sshUser", "probe", "exploit", "agent", "nohost", "nohostOwn",
+	"web", "login", "multi", "range", "trapName"}
+
+// Off reports whether the rule with this setting name is switched off.
+func (s Settings) Off(key string) bool {
+	for _, k := range s.RulesOff {
+		if k == key {
+			return true
+		}
+	}
+	return false
 }
 
 var DefaultTrapPorts = []string{"23/tcp", "2323/tcp", "135/tcp", "139/tcp", "445/tcp", "1433/tcp", "3306/tcp", "3389/tcp",
@@ -75,8 +95,8 @@ var DefaultSettings = Settings{DryRun: true,
 	ProbePaths: readers.DefaultProbePaths, WebIgnore: readers.DefaultIgnore,
 	Trap: Threshold{1, 60}, TrapPorts: DefaultTrapPorts, NoHost: Threshold{2, 60}, CatchAll: []string{}, OwnDomains: []string{}, NoHostOwn: Threshold{10, 10},
 	Exploit: Threshold{1, 60}, Exploits: readers.DefaultExploits, Agent: Threshold{1, 60}, Agents: readers.DefaultAgents,
-	SSHUser: Threshold{1, 60}, SSHUsers: DefaultSSHUsers, Multi: Threshold{2, 60},
-	WebCodes: readers.DefaultCodes, ScanRate: 10, ScanBurst: 20, Protect: []string{}, Countries: []string{}, CountryMode: "block"}
+	SSHUser: Threshold{1, 60}, SSHUsers: DefaultSSHUsers, Multi: Threshold{2, 60}, TrapName: Threshold{1, 60}, TrapNames: []string{},
+	WebCodes: readers.DefaultCodes, ScanRate: 10, ScanBurst: 20, Protect: []string{}, Countries: []string{}, CountryMode: "block", RulesOff: []string{}}
 
 // Stored is an event with its database id.
 type Stored struct {
@@ -105,6 +125,9 @@ type Input struct {
 	// Seen is when Traefik last served a name with a route of its own (one of
 	// the owner's sites), 0 for a name it didn't lately; nil: none
 	Seen func(host string) int64
+	// Served is how many requests a site answered for an address group (see
+	// keyOf) from from to to, inclusive; nil: none known
+	Served func(k netip.Prefix, from, to int64) int
 }
 
 // RoutingPause: how long the unknown-name rules wait after a known site last
@@ -165,6 +188,9 @@ type evaluator struct {
 	decided []netip.Prefix
 	out     []Decision
 }
+
+// Key is the group the rules count an address in: IPv4 alone, IPv6 by its /64.
+func Key(a netip.Addr) netip.Prefix { return keyOf(a) }
 
 // keyOf groups an address: IPv4 alone, IPv6 by its /64.
 func keyOf(a netip.Addr) netip.Prefix {
@@ -273,6 +299,9 @@ func Evaluate(in Input) []Decision {
 		th           Threshold
 		key          func(Stored) string // nil: count events; else count distinct keys
 		both         bool                // reason takes events and distinct keys
+		// accept, when set, must also hold for the stretch found
+		accept  func(k netip.Prefix, w []Stored, win int64) bool
+		setting string // its name in Settings, to switch it off
 	}
 	of := func(kind event.Kind) func(netip.Prefix) []Stored {
 		return func(k netip.Prefix) []Stored { return byKind[kind][k] }
@@ -335,26 +364,32 @@ func Evaluate(in Input) []Decision {
 		return out
 	}
 	rules := []rule{
-		{"scan", "%d connections to %d closed ports within %d minutes", of(event.Scan), st.ScanPorts, detail, true},
-		{"scan", "%d connections to closed ports within %d minutes", of(event.Scan), st.ScanEvents, nil, false},
-		{"ssh", "%d failed SSH logins within %d minutes", of(event.SSH), st.SSH, nil, false},
-		{"probe", "%d probes for known weak spots within %d minutes", of(event.Probe), st.Probe, nil, false},
-		{"web", "%d refused web requests within %d minutes", of(event.Web), st.Web, nil, false},
-		{"login", "%d failed Pangolin logins within %d minutes", of(event.Login), st.Login, nil, false},
-		{"trap", "%d connections to trap ports within %d minutes", filter(event.Scan, isTrap), st.Trap, nil, false},
-		{"nohost", "%d requests for sites this server doesn't have within %d minutes", filter(event.NoHost, notOwn), st.NoHost, nil, false},
-		{"owndomain", "%d requests for unknown names under your domains within %d minutes", filter(event.NoHost, isOwn), st.NoHostOwn, nil, false},
-		{"exploit", "%d requests with exploit strings within %d minutes", of(event.Exploit), st.Exploit, nil, false},
-		{"agent", "%d requests from scanner tools within %d minutes", of(event.Agent), st.Agent, nil, false},
-		{"sshuser", "%d logins as unused user names within %d minutes", filter(event.SSH, isUnused), st.SSHUser, nil, false},
-		{"multi", "%d different kinds of attack within %d minutes", multi, st.Multi, kindKey, false},
+		{"scan", "%d connections to %d closed ports within %d minutes", of(event.Scan), st.ScanPorts, detail, true, nil, "scanPorts"},
+		{"scan", "%d connections to closed ports within %d minutes", of(event.Scan), st.ScanEvents, nil, false, nil, "scanEvents"},
+		{"ssh", "%d failed SSH logins within %d minutes", of(event.SSH), st.SSH, nil, false, nil, "ssh"},
+		{"probe", "%d probes for known weak spots within %d minutes", of(event.Probe), st.Probe, nil, false, nil, "probe"},
+		{"web", "%d refused web requests within %d minutes", of(event.Web), st.Web, nil, false, mostlyRefused(in.Served), "web"},
+		{"login", "%d failed Pangolin logins within %d minutes", of(event.Login), st.Login, nil, false, nil, "login"},
+		{"trap", "%d connections to trap ports within %d minutes", filter(event.Scan, isTrap), st.Trap, nil, false, nil, "trap"},
+		{"nohost", "%d requests for sites this server doesn't have within %d minutes", filter(event.NoHost, notOwn), st.NoHost, nil, false, nil, "nohost"},
+		{"owndomain", "%d requests for unknown names under your domains within %d minutes", filter(event.NoHost, isOwn), st.NoHostOwn, nil, false, nil, "nohostOwn"},
+		{"exploit", "%d requests with exploit strings within %d minutes", of(event.Exploit), st.Exploit, nil, false, nil, "exploit"},
+		{"agent", "%d requests from scanner tools within %d minutes", of(event.Agent), st.Agent, nil, false, nil, "agent"},
+		{"sshuser", "%d logins as unused user names within %d minutes", filter(event.SSH, isUnused), st.SSHUser, nil, false, nil, "sshUser"},
+		{"multi", "%d different kinds of attack within %d minutes", multi, st.Multi, kindKey, false, nil, "multi"},
+		{"trapname", "%d requests for a trap name within %d minutes", of(event.TrapName), st.TrapName, nil, false, nil, "trapName"},
 	}
 	for _, k := range keys {
 		for _, r := range rules {
-			if r.th.Count <= 0 || r.th.Minutes <= 0 {
+			if r.th.Count <= 0 || r.th.Minutes <= 0 || st.Off(r.setting) {
 				continue
 			}
-			w, n := window(r.evs(k), int64(r.th.Minutes)*60, r.th.Count, r.key)
+			var accept func([]Stored) bool
+			if r.accept != nil {
+				win := int64(r.th.Minutes) * 60
+				accept = func(w []Stored) bool { return r.accept(k, w, win) }
+			}
+			w, n := window(r.evs(k), int64(r.th.Minutes)*60, r.th.Count, r.key, accept)
 			if w == nil {
 				continue
 			}
@@ -365,7 +400,17 @@ func Evaluate(in Input) []Decision {
 			default:
 				reason = fmt.Sprintf(r.format, n, r.th.Minutes)
 			}
-			e.add(k, r.name, singular(reason), w)
+			reason = singular(reason)
+			if r.name == "trapname" { // the names asked for, once each
+				var names []string
+				for _, ev := range w {
+					if !slices.Contains(names, ev.Detail) {
+						names = append(names, ev.Detail)
+					}
+				}
+				reason += ": " + strings.Join(names, ", ")
+			}
+			e.add(k, r.name, reason, w)
 		}
 	}
 	return e.out
@@ -413,8 +458,9 @@ func scanPort(d string) (string, uint16, bool) {
 }
 
 // window finds the first stretch shorter than win holding count events (with
-// key: count different keys) and returns it with the number counted.
-func window(evs []Stored, win int64, count int, key func(Stored) string) ([]Stored, int) {
+// key: count different keys) for which accept (when set) holds, and returns it
+// with the number counted.
+func window(evs []Stored, win int64, count int, key func(Stored) string, accept func([]Stored) bool) ([]Stored, int) {
 	if len(evs) < count {
 		return nil, 0
 	}
@@ -426,7 +472,7 @@ func window(evs []Stored, win int64, count int, key func(Stored) string) ([]Stor
 				seen--
 				i++
 			}
-			if seen >= count {
+			if seen >= count && (accept == nil || accept(evs[i:j+1])) {
 				return evs[i : j+1], seen
 			}
 		}
@@ -441,7 +487,7 @@ func window(evs []Stored, win int64, count int, key func(Stored) string) ([]Stor
 			}
 			i++
 		}
-		if len(seen) >= count {
+		if len(seen) >= count && (accept == nil || accept(evs[i:j+1])) {
 			return evs[i : j+1], len(seen)
 		}
 	}
@@ -451,7 +497,7 @@ func window(evs []Stored, win int64, count int, key func(Stored) string) ([]Stor
 // ranges bans a /24 in which several single addresses got a rule ban recently.
 func (e *evaluator) ranges() {
 	st := e.in.Settings
-	if st.RangeIPs <= 0 || st.RangeDays <= 0 {
+	if st.RangeIPs <= 0 || st.RangeDays <= 0 || st.Off("range") {
 		return
 	}
 	since := e.in.Now - int64(st.RangeDays)*86400
@@ -516,4 +562,18 @@ func ownDomain(host string, domains []string) bool {
 		}
 	}
 	return false
+}
+
+// mostlyRefused: refused requests ban only when they outnumber the requests a
+// site answered for the same address in the same stretch. Someone using a site
+// (a Plex TV asking for something it may not have) gets the odd 404 among many
+// answers; a scanner gets almost nothing but refusals.
+func mostlyRefused(served func(netip.Prefix, int64, int64) int) func(netip.Prefix, []Stored, int64) bool {
+	return func(k netip.Prefix, w []Stored, win int64) bool {
+		if served == nil {
+			return true
+		}
+		last := w[len(w)-1].Time
+		return len(w) > served(k, last-win+1, last)
+	}
 }

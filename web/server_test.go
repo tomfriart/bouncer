@@ -191,14 +191,14 @@ func TestIPLiteralHostAllowed(t *testing.T) {
 
 func TestIconServed(t *testing.T) {
 	v := setup(t)
-	for path, typ := range map[string]string{"/icon.svg": "image/svg+xml", "/icon-32.png": "image/png", "/apple-touch-icon.png": "image/png"} {
+	for path, typ := range map[string]string{"/icon.svg": "image/svg+xml", "/logo.svg": "image/svg+xml", "/icon-32.png": "image/png", "/apple-touch-icon.png": "image/png"} {
 		w := v.do("GET", path, "", lan, nil)
 		if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), typ) {
 			t.Errorf("%s got %d %q", path, w.Code, w.Header().Get("Content-Type"))
 		}
 	}
 	page := v.do("GET", "/", "", lan, nil).Body.String()
-	for _, want := range []string{`rel="icon" href="icon.svg"`, `src="icon.svg"`, `rel="apple-touch-icon"`, `<title>bouncer</title>`} {
+	for _, want := range []string{`rel="icon" href="icon.svg"`, `src="logo.svg"`, `rel="apple-touch-icon"`, `<title>bouncer</title>`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %s", want)
 		}
@@ -481,6 +481,7 @@ func TestSettingsValidation(t *testing.T) {
 		`{"escalate":true,"firstDays":30,"secondDays":10}`,
 		`{"escalate":true,"secondDays":4000}`,
 		`{"probePaths":["/a b"]}`,
+		`{"rulesOff":["nope"]}`,
 	} {
 		if w := v.do("PUT", "/api/v1/settings", bad, lan, nil); w.Code != 400 {
 			t.Errorf("%s got %d", bad, w.Code)
@@ -717,5 +718,58 @@ func TestUnbanMany(t *testing.T) {
 	}
 	if w := v.do("POST", "/api/v1/bans/unban", `{"networks":["not an address"]}`, lan, nil); w.Code != 400 {
 		t.Fatalf("bad address: %d", w.Code)
+	}
+}
+
+// Switching rules off keeps their numbers; the list is cleaned and saved.
+func TestSettingsRulesOff(t *testing.T) {
+	v := setup(t)
+	if w := v.do("PUT", "/api/v1/settings", `{"rulesOff":["web"," login","web",""]}`, lan, nil); w.Code != 200 {
+		t.Fatalf("got %d %s", w.Code, w.Body)
+	}
+	s, _ := v.st.Settings()
+	if strings.Join(s.RulesOff, ",") != "web,login" || s.Web.Count != 40 {
+		t.Fatalf("%q %+v", s.RulesOff, s.Web)
+	}
+	var d store.Settings
+	v.get(t, "/api/v1/settings/defaults", &d)
+	if d.RulesOff == nil || len(d.RulesOff) != 0 {
+		t.Fatalf("defaults %q", d.RulesOff)
+	}
+}
+
+// Trap names are cleaned (case, final dot, doubles) and checked.
+func TestSettingsTrapNames(t *testing.T) {
+	v := setup(t)
+	if w := v.do("PUT", "/api/v1/settings", `{"trapNames":["Test.Example.com.","*.lab.example.com"," ","test.example.com"]}`, lan, nil); w.Code != 200 {
+		t.Fatalf("got %d %s", w.Code, w.Body)
+	}
+	s, _ := v.st.Settings()
+	if strings.Join(s.TrapNames, ",") != "test.example.com,*.lab.example.com" || s.TrapName != (detect.Threshold{Count: 1, Minutes: 60}) {
+		t.Fatalf("%q %+v", s.TrapNames, s.TrapName)
+	}
+	for _, bad := range []string{`{"trapNames":["a b.example.com"]}`, `{"trapNames":["*"]}`, `{"trapNames":["test.*.example.com"]}`, `{"trapNames":["203.0.113.5"]}`} {
+		if w := v.do("PUT", "/api/v1/settings", bad, lan, nil); w.Code != 400 {
+			t.Errorf("%s got %d", bad, w.Code)
+		}
+	}
+}
+
+// A "*." trap name must not cover one of the owner's sites: every visitor of
+// the site would be banned. A name listed exactly is the owner's own choice
+// (a decoy site that only exists to be a trap).
+func TestSettingsTrapNameCoversSite(t *testing.T) {
+	v := setup(t)
+	v.eng.Sites = &engine.Sites{}
+	v.eng.Sites.Saw("plex.lab.example.com", now())
+	w := v.do("PUT", "/api/v1/settings", `{"trapNames":["*.lab.example.com"]}`, lan, nil)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "plex.lab.example.com") {
+		t.Fatalf("got %d %s", w.Code, w.Body)
+	}
+	if w := v.do("PUT", "/api/v1/settings", `{"trapNames":["*.lab.example.com","plex.lab.example.com"]}`, lan, nil); w.Code != 200 {
+		t.Fatalf("decoy listed exactly: %d %s", w.Code, w.Body)
+	}
+	if w := v.do("PUT", "/api/v1/settings", `{"trapNames":["*.other.example.com"]}`, lan, nil); w.Code != 200 {
+		t.Fatalf("got %d %s", w.Code, w.Body)
 	}
 }

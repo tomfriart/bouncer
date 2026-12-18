@@ -26,21 +26,23 @@ any Linux server with nftables.
 | **Exploit string** | 1 request with `${jndi:`, `../`, `/etc/passwd` and the like in its path or query | Traefik's access log |
 | **Scanner tool** | 1 request from zgrab, masscan, nuclei, sqlmap and the like, by User-Agent | Traefik's access log |
 | **No matching site** | 2 requests within 60 minutes for a site this server doesn't have (the bare IP, someone else's domain); unknown names under *your domains*: 10 within 10 minutes | Traefik's access log |
-| **Web errors** | 40 answers 400, 403 or 404 within 10 minutes | Traefik's access log |
+| **Web errors** | 40 answers 400, 403 or 404 within 10 minutes, when they are more than the requests the sites answered for that address in that time | Traefik's access log |
 | **Pangolin login** | 10 failed logins within 15 minutes | Pangolin's log |
+| **Trap name** | 1 request for a name on your *trap names* list (`test.example.com`, or `*.test.example.com` for every name under it) | Traefik's access log |
 | **Several kinds** | 2 different kinds of attack within 60 minutes (scans, SSH, probes, exploit strings, scanner tools, unknown sites) | all of the above |
 | **Bad range** | 5 banned addresses in one /24 within 30 days → the whole /24 | bouncer's bans |
 
 IPv6 addresses are counted and banned per /64. One web request counts once, as
-the first that fits: exploit string, scanner tool, probe, no matching site, web error.
+the first that fits: trap name, exploit string, scanner tool, probe, no matching site, web error.
 
 Rule bans get longer each time an address comes back: the first lasts 30 days,
 the second a year, the third is for good. The first is short because addresses
 get reassigned; repeat offenders still end up banned for good. A banned /24 starts at a year. Bans
 you add by hand never end unless you give them an end date.
 
-Every number and list can be changed on the page (Settings). A count of 0 turns
-a rule off. SSH, web errors, Pangolin logins and several kinds need at least 2.
+Every number and list can be changed on the page (Settings), and each rule has a
+switch in front of it: a rule switched off keeps its numbers for when you switch
+it on again. A count of 0 also turns a rule off. SSH, web errors, Pangolin logins and several kinds need at least 2.
 bouncer starts in **dry run**: the rules only list what they would ban until you
 press *Start enforcing*.
 
@@ -81,11 +83,33 @@ and servers can make mistakes:
   count as probes at all: a file there can have any name.
 - **401 answers don't count** as web errors: apps with an expired login retry
   them without end.
+- **Trap names:** a name on the *trap names* list bans whoever asks for it,
+  routed or not. Bots only ask for names they can find: give the name a DNS
+  record pointing at this server (a wildcard record does) and a certificate of
+  its own, for instance as a Pangolin resource. Certificates are published, and
+  bots try new names within minutes. Names covered only by a wildcard
+  certificate are never published, so nobody comes.
+  A `*.` trap name that covers one of your sites is refused (its visitors would
+  be banned); list a decoy site on its own if it only exists to be a trap.
+- **Someone using a site isn't banned for its errors:** web errors ban only
+  when they outnumber the requests your sites answered for that address in the
+  same stretch. A Plex TV asks for things the server may not have, but among
+  hundreds of answers; a scanner gets almost nothing but errors. bouncer keeps
+  these answers for 7 days, in memory, and reads them again from the end of
+  Traefik's log when it starts.
+  This makes web errors the soft rule: a scanner that also asks for pages your
+  sites answer can stay below it. Probes, exploit strings, scanner tools,
+  unknown names and trap names don't depend on it and ban at once.
 - **Mail providers** (Allowlist tab): while the server receives mail (25/tcp is
   a service), the networks Google and Microsoft send mail from never get banned
   or blocked. They come from the providers' own SPF records and are checked
   daily. Apple iCloud, Proton, Yahoo and Zoho can be switched on. A server
   without mail ports gets none of this.
+- **Nobody can name someone else.** For web requests bouncer takes the address
+  that connected to Traefik (`ClientAddr`), never one a request claims in an
+  `X-Forwarded-For` header. bouncer is made for sites visitors reach directly:
+  behind a proxy or CDN such as Cloudflare, the address that connects is the
+  proxy's, and bouncer would ban the proxy.
 
 ### Services
 
@@ -197,6 +221,12 @@ edge and says what it counts as. Click a line for the raw lines behind it. In th
 plain view, query values whose name says they are secret (token, key, password,
 session, …) show as `•••`; the raw view shows lines exactly as they are written.
 Lines the plain view doesn't know are shown in grey as they are.
+
+The **Activity** tab has the same **Plain** switch (also on by default and
+remembered on its own): each event as that short sentence instead of its raw
+line, with the same `•••` for secrets, and the same event from one address
+repeated folds into one (`×6 in 2 min`). Click it for the raw lines. Events
+whose line it doesn't know show bouncer's own summary.
 
 bouncer only reads logs; rotating them is the server's job. sshd's and UFW's
 logs are rotated by the system, and Pangolin rotates its own. Traefik's access
@@ -437,7 +467,9 @@ reached in. These defaults apply until you change them.
 | Unknown sites | 2 within 60 minutes | requests no router took, or a catch-all router took |
 | Unknown names under your domains | 10 within 10 minutes | the same, for names under *Your domains* |
 | Your domains | none | domains of yours, such as `example.com`; covers every name under them |
-| Error answers | 40 within 10 minutes | answers with one of the error codes |
+| Trap names | 1 within 60 minutes | requests for a name on the list below |
+| Trap names list | none | names nobody has a reason to ask for; `*.x` covers every name under x |
+| Error answers | 40 within 10 minutes | answers with one of the error codes, when they outnumber the answered requests of that address in that time |
 | Error codes | `400, 403, 404` | comma separated, 100–599 |
 | Pangolin logins | 10 within 15 minutes | failed logins on Pangolin |
 | Probe paths list | about 150: secret files (`/.env`, `/.git`, `/.ssh`, `/.aws`, `/id_rsa`, `/wp-config`), tool settings, backups and dumps (`*.sql`, `*.zip`), `*.php` and more | `/path` matches the start, `*.ext` the end (only when the answer is 404), anything else matches anywhere |
@@ -550,8 +582,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.10.1` | exactly that release |
-| `0.10` | patch releases of 0.10 (recommended while bouncer is 0.x) |
+| `0.11.0` | exactly that release |
+| `0.11` | patch releases of 0.11 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

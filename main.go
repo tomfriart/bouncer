@@ -108,8 +108,9 @@ func listening() ([]services.Port, error) {
 
 // learnSites reads the site names in the end of Traefik's log, so a new
 // install knows the owner's sites before a Pangolin restart can make their
-// visitors look like name guessers.
-func learnSites(st *store.Store, path string, sites *engine.Sites) {
+// visitors look like name guessers, and who is using a site before their odd
+// 404 can look like a scan.
+func learnSites(st *store.Store, path string, sites *engine.Sites, served *engine.Served) {
 	s, err := st.Settings()
 	if err != nil {
 		return
@@ -118,7 +119,7 @@ func learnSites(st *store.Store, path string, sites *engine.Sites) {
 	if err != nil {
 		return
 	}
-	r := readers.WebRules{CatchAll: s.CatchAll, Routed: sites.Saw}
+	r := readers.WebRules{CatchAll: s.CatchAll, Routed: sites.Saw, Served: served.Saw}
 	for _, l := range lines {
 		readers.ParseTraefik(l, r)
 	}
@@ -246,11 +247,12 @@ func run(log *slog.Logger) error {
 	var traefikLines, traefikAgents atomic.Int64
 	// the owner's site names: Traefik's routed requests (see engine.Sites)
 	sites := &engine.Sites{Now: now}
+	served := &engine.Served{Now: now}
 	if err := sites.Load(st); err != nil {
 		log.Warn("read site names", "err", err)
 	}
 	if p := env("TRAEFIK_LOG", "/host/traefik/access.log"); p != "" {
-		learnSites(st, p, sites)
+		learnSites(st, p, sites, served)
 		rules := &webRules{st: st}
 		logs = append(logs, web.LogFile{Name: "traefik", Path: p, Kind: kindOf(func(l string) (event.Event, bool) {
 			return readers.ParseTraefik(l, rules.get()) // without Routed: the page's view teaches no site names
@@ -261,6 +263,7 @@ func run(log *slog.Logger) error {
 			}
 			r := rules.get()
 			r.Routed = sites.Saw
+			r.Served = served.Saw
 			return readers.ParseTraefik(l, r)
 		}))
 	}
@@ -283,7 +286,7 @@ func run(log *slog.Logger) error {
 	bl := &blocklist.Manager{St: st, Client: client, UA: ua, Now: now, Log: log}
 	eng = &engine.Engine{St: st, Sources: sources, Home: res, Alerts: al, Lists: bl.Lists,
 		LogGroup: uint16(group), Log: log, Now: now, Listening: listening, Countries: g.Networks, Country: g.Country,
-		EnvProtectHosts: hosts, PageURL: pageURL(listen), Sites: sites,
+		EnvProtectHosts: hosts, PageURL: pageURL(listen), Sites: sites, Served: served,
 		SourcePorts: sourcePorts(sshPort, webPort), OffLogGroup: uint16(offGroup)}
 	if group == 0 && offGroup > 0 { // its own reader
 		eng.OffLog = &readers.NFLog{Group: uint16(offGroup), Log: log}
@@ -416,7 +419,12 @@ func (w *webRules) get() readers.WebRules {
 	if time.Since(w.loaded) > 30*time.Second {
 		if s, err := w.st.Settings(); err == nil {
 			w.r, w.loaded = readers.WebRules{ProbePaths: s.ProbePaths, Ignore: s.WebIgnore, Exploits: s.Exploits,
-				Agents: s.Agents, CatchAll: s.CatchAll, Codes: s.WebCodes}, time.Now()
+				Agents: s.Agents, CatchAll: s.CatchAll, Codes: s.WebCodes, TrapNames: s.TrapNames}, time.Now()
+			// with its rule off a trap name is no trap: the request counts as
+			// whatever else it is
+			if s.Off("trapName") || s.TrapName.Count <= 0 {
+				w.r.TrapNames = nil
+			}
 		}
 	}
 	return w.r

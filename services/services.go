@@ -33,6 +33,28 @@ func (p Port) Contains(proto string, n uint16) bool {
 
 func (p Port) overlaps(q Port) bool { return p.Proto == q.Proto && p.From <= q.To && q.From <= p.To }
 
+// free: the parts of p that no port in taken covers, in order.
+func free(p Port, taken []Port) []Port {
+	parts := []Port{p}
+	for _, t := range taken {
+		var next []Port
+		for _, q := range parts {
+			if !q.overlaps(t) {
+				next = append(next, q)
+				continue
+			}
+			if q.From < t.From {
+				next = append(next, Port{q.Proto, q.From, t.From - 1})
+			}
+			if q.To > t.To {
+				next = append(next, Port{q.Proto, t.To + 1, q.To})
+			}
+		}
+		parts = next
+	}
+	return parts
+}
+
 func (p Port) MarshalJSON() ([]byte, error) { return json.Marshal(p.String()) }
 
 func (p *Port) UnmarshalJSON(b []byte) error {
@@ -218,15 +240,14 @@ func Build(now int64, fwd []Forward, listening []Port, manual []Service, seen ma
 	r := Result{Seen: newSeen}
 	var taken []Port // ports whose switches are settled, by precedence
 	exempt := func(p Port, country, lists bool) {
-		if slices.ContainsFunc(taken, p.overlaps) {
-			return
-		}
-		taken = append(taken, p)
-		if !country {
-			r.CountryExempt = append(r.CountryExempt, p)
-		}
-		if !lists {
-			r.ListsExempt = append(r.ListsExempt, p)
+		for _, q := range free(p, taken) { // the rest of a range another service partly has
+			taken = append(taken, q)
+			if !country {
+				r.CountryExempt = append(r.CountryExempt, q)
+			}
+			if !lists {
+				r.ListsExempt = append(r.ListsExempt, q)
+			}
 		}
 	}
 	for _, m := range manual {
@@ -354,12 +375,13 @@ func (r *Result) ApplyOff(offs map[string]Off) {
 		s.Bouncer, s.OffSince, s.OnSince = true, 0, 0
 		var mine []Port
 		for _, p := range append(slices.Clone(s.Ports), s.Gone...) {
-			if slices.ContainsFunc(taken, p.overlaps) {
+			parts := free(p, taken) // the rest of a range another service partly has
+			if len(parts) == 0 {
 				continue
 			}
-			taken = append(taken, p)
-			mine = append(mine, p)
-			o := offs[p.String()]
+			taken = append(taken, parts...)
+			mine = append(mine, parts...)
+			o := offs[p.String()] // kept per port as the service lists it
 			if o.Off {
 				s.Bouncer = false
 				s.OffSince = max(s.OffSince, o.Since)

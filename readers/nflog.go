@@ -129,3 +129,14 @@ func (n *NFLog) Push(ev event.Event) {
 	defer n.mu.Unlock()
 	n.buf = append(n.buf, ev)
 }
+
+// Requeue puts events back in front of what arrived since, when storing them
+// failed: they have no cursor to be read again by. The cap still holds.
+func (n *NFLog) Requeue(evs []event.Event) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.buf = append(append([]event.Event{}, evs...), n.buf...)
+	if len(n.buf) > maxBuffered {
+		n.buf = n.buf[len(n.buf)-maxBuffered:]
+	}
+}

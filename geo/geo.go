@@ -19,6 +19,12 @@ import (
 	"github.com/oschwald/maxminddb-golang/v2"
 )
 
+// downloadURL: db-ip's free country database of a month (yyyy-mm)
+var downloadURL = "https://download.db-ip.com/free/dbip-country-lite-%s.mmdb.gz"
+
+// client: a download that stalls ends, and is tried again on the next refresh
+var client = &http.Client{Timeout: 10 * time.Minute}
+
 type DB struct {
 	mu  sync.RWMutex
 	r   *maxminddb.Reader
@@ -80,8 +86,8 @@ func (d *DB) download() error {
 	now := time.Now().UTC()
 	var last error
 	for _, m := range []time.Time{now, now.AddDate(0, -1, 0)} {
-		url := fmt.Sprintf("https://download.db-ip.com/free/dbip-country-lite-%s.mmdb.gz", m.Format("2006-01"))
-		resp, err := http.Get(url)
+		url := fmt.Sprintf(downloadURL, m.Format("2006-01"))
+		resp, err := client.Get(url)
 		if err != nil {
 			last = err
 			continue
@@ -110,9 +116,13 @@ func (d *DB) save(body io.Reader) error {
 	}
 	if _, err := io.Copy(f, io.LimitReader(gz, 200<<20)); err != nil {
 		f.Close()
+		os.Remove(tmp)
 		return err
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
 	if r, err := maxminddb.Open(tmp); err != nil {
 		os.Remove(tmp)
 		return fmt.Errorf("downloaded file is not a database: %w", err)

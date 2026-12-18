@@ -67,8 +67,8 @@ Services with bouncer off and what got through. `services`: `id`, `name`, `ports
 
 ### `GET /api/v1/prefs`, `PUT /api/v1/prefs`
 
-The page's choices bouncer keeps: `{"statsPeriod": "90", "activityKind": "", "logName": ""}`.
-`statsPeriod` is `24h`, `7`, `30`, `90`, `365` or `3650`; `activityKind` one of the Activity filters
+The page's choices bouncer keeps: `{"statsPeriod": "90", "activityKind": "", "activityView": "plain", "logView": "plain", "logName": ""}`.
+`statsPeriod` is `24h`, `7`, `30`, `90`, `365` or `3650`; `activityView` and `logView` `plain` or `raw`; `activityKind` one of the Activity filters
 (`""` for everything); `logName` a log bouncer reads (`""` for the first). PUT takes the fields to
 change, checks them all before keeping any, and answers with all of them.
 
@@ -200,9 +200,10 @@ exempt them from country blocking?". `exempt: false` keeps country blocking on t
 
 All rule settings. Each rule is `{"count": n, "minutes": m}`; count 0 turns it off:
 `scanPorts`, `scanEvents`, `ssh`, `probe`, `web`, `login`, `trap`, `nohost`, `exploit`,
-`agent`, `sshUser`, `multi`, `nohostOwn` (unknown names under `ownDomains`). Lists: `ownDomains`, `probePaths`, `webIgnore`, `trapPorts`, `catchAll`,
+`agent`, `sshUser`, `multi`, `nohostOwn` (unknown names under `ownDomains`), `trapName` (requests for `trapNames`). Lists: `ownDomains`, `trapNames` (names or `*.name`), `probePaths`, `webIgnore`, `trapPorts`, `catchAll`,
 `exploits`, `agents`, `sshUsers`, `webCodes`, `protect`, `countries`. `countryMode`: `block` (drop the countries) or `allow` (drop every other country). Others: `dryRun`,
-`rangeIPs`, `rangeDays`, `escalate`, `firstDays`, `secondDays`, `scanRate`, `scanBurst`.
+`rangeIPs`, `rangeDays`, `escalate`, `firstDays`, `secondDays`, `scanRate`, `scanBurst`. `rulesOff`: the rules switched off,
+by setting name (`scanPorts` … `trapName`, and `range`); they keep their numbers.
 
 ### `GET /api/v1/settings/defaults`
 
@@ -214,7 +215,7 @@ what a newer version changed (an update never changes saved settings).
 Send the fields to change; the others keep their value. Checked: `ssh`, `web`, `login` and
 `multi` need a count of at least 2; `trapPorts` like `23/tcp` or `8000-8010/tcp`; `webCodes`
 100–599; `scanRate` 1–1000 and `scanBurst` from the rate to 5000; `protect` addresses,
-networks or host names; `countries` ISO codes (`NL`); `countryMode` `block` or `allow`. Answers
+networks or host names; `countries` ISO codes (`NL`); `countryMode` `block` or `allow`; `rulesOff` known rule names only. Answers
 `{"settings": {...}, "banned": n, "warning": "..."}`.
 
 ### Mail providers
