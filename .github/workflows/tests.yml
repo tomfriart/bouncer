@@ -25,4 +25,4 @@ jobs:
       - name: page scripts parse
         run: node --check web/static/app.js && node --check web/static/plainlog.js
       - name: plain log view
-        run: node --test web/
+        run: node --test web/plainlog_test.js
