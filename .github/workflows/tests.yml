@@ -22,5 +22,7 @@ jobs:
           if [ -n "$unformatted" ]; then echo "not gofmt-formatted:"; echo "$unformatted"; exit 1; fi
       - run: go vet ./...
       - run: go test -race ./...
-      - name: page script parses
-        run: node --check web/static/app.js
+      - name: page scripts parse
+        run: node --check web/static/app.js && node --check web/static/plainlog.js
+      - name: plain log view
+        run: node --test web/

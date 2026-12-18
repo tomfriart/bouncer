@@ -16,6 +16,7 @@ import (
 
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -226,7 +227,7 @@ func run(log *slog.Logger) error {
 	var sources []engine.Source
 	var logs []web.LogFile // for the Logs tab
 	if p := env("SSH_LOG", "/host/log/auth.log"); p != "" {
-		logs = append(logs, web.LogFile{Name: "sshd", Path: p})
+		logs = append(logs, web.LogFile{Name: "sshd", Path: p, Kind: kindOf(func(l string) (event.Event, bool) { return readers.ParseSSH(l, time.Now()) })})
 		sources = append(sources, engine.FileSource("sshd", &readers.Tail{Path: p}, func(l string) (event.Event, bool) {
 			if login, ok := readers.ParseSSHLogin(l, time.Now()); ok {
 				go eng.SeenLogin(bg, login) // may send an alert: not while reading
@@ -237,7 +238,7 @@ func run(log *slog.Logger) error {
 	}
 	// connections UFW blocked: scans
 	if p := env("UFW_LOG", "/host/log/ufw.log"); p != "" {
-		logs = append(logs, web.LogFile{Name: "ufw", Path: p})
+		logs = append(logs, web.LogFile{Name: "ufw", Path: p, Kind: kindOf(func(l string) (event.Event, bool) { return readers.ParseUFW(l, time.Now()) })})
 		sources = append(sources, engine.FileSource("ufw", &readers.Tail{Path: p}, func(l string) (event.Event, bool) {
 			return readers.ParseUFW(l, time.Now())
 		}))
@@ -249,25 +250,22 @@ func run(log *slog.Logger) error {
 		log.Warn("read site names", "err", err)
 	}
 	if p := env("TRAEFIK_LOG", "/host/traefik/access.log"); p != "" {
-		logs = append(logs, web.LogFile{Name: "traefik", Path: p})
 		learnSites(st, p, sites)
-		var rules readers.WebRules
-		var loaded time.Time
+		rules := &webRules{st: st}
+		logs = append(logs, web.LogFile{Name: "traefik", Path: p, Kind: kindOf(func(l string) (event.Event, bool) {
+			return readers.ParseTraefik(l, rules.get()) // without Routed: the page's view teaches no site names
+		})})
 		sources = append(sources, engine.FileSource("traefik", &readers.Tail{Path: p}, func(l string) (event.Event, bool) {
-			if time.Since(loaded) > 30*time.Second { // the paths come from the settings
-				if s, err := st.Settings(); err == nil {
-					rules, loaded = readers.WebRules{ProbePaths: s.ProbePaths, Ignore: s.WebIgnore, Exploits: s.Exploits,
-						Agents: s.Agents, CatchAll: s.CatchAll, Codes: s.WebCodes, Routed: sites.Saw}, time.Now()
-				}
-			}
 			if traefikLines.Add(1); strings.Contains(l, `"request_User-Agent"`) {
 				traefikAgents.Add(1)
 			}
-			return readers.ParseTraefik(l, rules)
+			r := rules.get()
+			r.Routed = sites.Saw
+			return readers.ParseTraefik(l, r)
 		}))
 	}
 	if p := env("PANGOLIN_LOG", "/host/pangolin/pangolin.log"); p != "" {
-		logs = append(logs, web.LogFile{Name: "pangolin", Path: p})
+		logs = append(logs, web.LogFile{Name: "pangolin", Path: p, Kind: kindOf(func(l string) (event.Event, bool) { return readers.ParsePangolin(l, time.Now()) })})
 		t := &readers.Tail{Path: p}
 		sources = append(sources, &globSource{pattern: p, tail: t, inner: engine.FileSource("pangolin", t, func(l string) (event.Event, bool) {
 			return readers.ParsePangolin(l, time.Now())
@@ -401,6 +399,38 @@ func buildChecks(getenv func(string) string, listening func() ([]services.Port, 
 		"pangolin": {What: "Its log can be read. bouncer can't see Pangolin itself."},
 		"nflog":    {What: "Receiving the firewall's log."},
 	}, nil
+}
+
+// webRules: Traefik's rules from the settings, read again every 30 seconds;
+// used by the reader and by the Logs tab at once.
+type webRules struct {
+	st     *store.Store
+	mu     sync.Mutex
+	r      readers.WebRules
+	loaded time.Time
+}
+
+func (w *webRules) get() readers.WebRules {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if time.Since(w.loaded) > 30*time.Second {
+		if s, err := w.st.Settings(); err == nil {
+			w.r, w.loaded = readers.WebRules{ProbePaths: s.ProbePaths, Ignore: s.WebIgnore, Exploits: s.Exploits,
+				Agents: s.Agents, CatchAll: s.CatchAll, Codes: s.WebCodes}, time.Now()
+		}
+	}
+	return w.r
+}
+
+// kindOf: what a reader's parser counts a line as ("": nothing), for the
+// Logs tab.
+func kindOf(parse func(string) (event.Event, bool)) func(string) string {
+	return func(l string) string {
+		if ev, ok := parse(l); ok {
+			return string(ev.Kind)
+		}
+		return ""
+	}
 }
 
 // logPorts: the ports sshd (SSH_PORT, 22) and Traefik (TRAEFIK_PORT, 443)

@@ -82,6 +82,8 @@ to it: `file`, `size`), `total` and `error`.
 `{"lines": [...], "cursor": "..."}`: the last `lines` lines (at most 1000), or with `after` the
 lines written since that cursor. Pass the answer's `cursor` as the next `after`. Lines over
 4000 characters are cut.
+`kinds` has one entry per line: what bouncer's rules count it as (`probe`, `ssh`, …; `""`: nothing).
+`countries` maps each public address in the lines to its country code.
 
 ### `GET /api/v1/activity?limit=200&kind=ssh&after=<id>`
 

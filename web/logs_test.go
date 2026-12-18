@@ -94,3 +94,46 @@ func mustTime(t *testing.T, s string) time.Time {
 	}
 	return tm
 }
+
+// Each line comes with what the rules count it as, and its addresses'
+// countries, for the plain view.
+func TestLogLinesKinds(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "auth.log")
+	os.WriteFile(p, []byte("x probe 203.0.113.5\nnothing here\nok from 2001:db8::9 and 10.0.0.1\n"), 0o644)
+	v := setupX(t, func(*store.Store, *engine.Engine) Extras {
+		return Extras{Logs: []LogFile{{Name: "sshd", Path: p, Kind: func(l string) string {
+			if strings.Contains(l, "probe") {
+				return "probe"
+			}
+			return ""
+		}}}}
+	})
+	var l struct {
+		Lines     []string          `json:"lines"`
+		Kinds     []string          `json:"kinds"`
+		Countries map[string]string `json:"countries"`
+		Cursor    string            `json:"cursor"`
+	}
+	v.get(t, "/api/v1/logs/lines?name=sshd", &l)
+	if strings.Join(l.Kinds, ",") != "probe,," {
+		t.Fatalf("kinds %q", l.Kinds)
+	}
+	for _, ip := range []string{"203.0.113.5", "2001:db8::9"} {
+		if _, ok := l.Countries[ip]; !ok {
+			t.Fatalf("no country for %s: %v", ip, l.Countries)
+		}
+	}
+	if _, ok := l.Countries["10.0.0.1"]; ok {
+		t.Fatalf("a private address looked up: %v", l.Countries)
+	}
+	f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString("again probe 198.51.100.4\n")
+	f.Close()
+	cur := l.Cursor
+	l.Kinds, l.Countries = nil, nil
+	v.get(t, "/api/v1/logs/lines?name=sshd&after="+cur, &l)
+	if _, ok := l.Countries["198.51.100.4"]; !ok || strings.Join(l.Kinds, ",") != "probe" {
+		t.Fatalf("poll: %+v", l)
+	}
+}

@@ -2,8 +2,10 @@ package web
 
 import (
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +17,9 @@ import (
 type LogFile struct {
 	Name string
 	Path string
+	// Kind says what the rules count a line as ("probe", "ssh", …; "": not
+	// counted), for the plain view; nil: nothing
+	Kind func(line string) string
 }
 
 type rotatedFile struct {
@@ -121,13 +126,14 @@ func (s *Server) logLines(w http.ResponseWriter, r *http.Request) {
 		if len(lines) > logMaxLines {
 			lines = lines[len(lines)-logMaxLines:]
 		}
+		kinds, cc := s.annotate(lf, lines) // on the whole lines
 		for i := range lines {
 			lines[i] = readers.Shown(lines[i])
 		}
 		if lines == nil {
 			lines = []string{}
 		}
-		writeJSON(w, 200, map[string]any{"lines": lines, "cursor": next})
+		writeJSON(w, 200, map[string]any{"lines": lines, "cursor": next, "kinds": kinds, "countries": cc})
 		return
 	}
 	lines, cur, err := readers.LastLines(path, n, logMaxBytes)
@@ -138,5 +144,36 @@ func (s *Server) logLines(w http.ResponseWriter, r *http.Request) {
 	if lines == nil {
 		lines = []string{}
 	}
-	writeJSON(w, 200, map[string]any{"lines": lines, "cursor": cur})
+	kinds, cc := s.annotate(lf, lines)
+	writeJSON(w, 200, map[string]any{"lines": lines, "cursor": cur, "kinds": kinds, "countries": cc})
+}
+
+// addrToken: what may be an IP address in a log line
+var addrToken = regexp.MustCompile(`[0-9A-Fa-f:.]{7,45}`)
+
+// cgnat: shared addresses (100.64.0.0/10, such as Tailscale's), never a country
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// annotate: what the rules count each line as, and the country of each public
+// address in the lines (for the plain view).
+func (s *Server) annotate(lf *LogFile, lines []string) ([]string, map[string]string) {
+	kinds := make([]string, len(lines))
+	cc := map[string]string{}
+	for i, l := range lines {
+		if lf.Kind != nil {
+			kinds[i] = lf.Kind(l)
+		}
+		for _, t := range addrToken.FindAllString(l, -1) {
+			t = strings.Trim(t, ".:")
+			if _, ok := cc[t]; ok {
+				continue
+			}
+			a, err := netip.ParseAddr(t)
+			if err != nil || !a.IsGlobalUnicast() || a.IsPrivate() || cgnat.Contains(a) {
+				continue
+			}
+			cc[t] = s.geo.Country(t)
+		}
+	}
+	return kinds, cc
 }

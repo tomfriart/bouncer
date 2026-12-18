@@ -238,6 +238,27 @@ input.codes { width: 12em; }
 .logpick button { display: inline-flex; align-items: center; gap: .35rem; }
 .logpick button[aria-pressed="true"] { background: var(--blue); border-color: var(--blue); color: #fff; }
 #logPause[aria-pressed="true"] { background: var(--amber-soft); }
+#logPlain[aria-pressed="true"] { background: var(--blue); border-color: var(--blue); color: #fff; }
+@media (prefers-color-scheme: dark) { #logPlain[aria-pressed="true"] { color: #0e1620; } }
+/* the plain view: one button per line (or run of lines); a click shows the raw */
+.logview.plain { white-space: normal; padding: .3rem .4rem; }
+.logview .pl { display: flex; flex-wrap: wrap; gap: 0 .6rem; width: 100%; text-align: left; border: 0; border-radius: 0; background: none;
+  padding: .1rem .4rem; margin: 0; font: inherit; color: inherit; cursor: pointer; line-height: 1.45; }
+.logview .pl:hover, .logview .pl[aria-expanded="true"] { background: var(--line); }
+.logview .pl .pt { color: var(--ink-2); min-width: 5.2em; }
+.logview .pl .pm { width: 1.1em; text-align: center; }
+.logview .pl .pg { font-weight: 600; min-width: 3.2em; }
+.logview .pl .pn, .logview .pl .pk { color: var(--ink-2); }
+.logview .pl .pk { font-style: italic; }
+.logview .pl.hit { box-shadow: inset 3px 0 var(--red); }
+.logview .m-bad .pm, .logview .m-bad .pg, .logview .m-block .pm { color: var(--red); }
+.logview .m-good .pm { color: var(--s6); }
+.logview .m-flag .pm, .logview .m-flag .pg { color: var(--s4); }
+.logview .m-restart .pm, .logview .m-restart .pg { color: var(--blue); }
+.logview .m-info .px { color: var(--ink-2); }
+.logview .pl.unknown { color: var(--ink-2); }
+.logview .plraw { display: block; white-space: pre-wrap; margin: 0 0 .3rem 1.6rem; padding: .3rem .5rem; border-left: 2px solid var(--line);
+  color: var(--ink-2); }
 .logview { margin: 0; background: var(--panel); border: 1px solid var(--line); padding: .6rem .8rem; height: 60vh; overflow: auto;
   font-family: var(--mono); font-size: .8rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .logview mark { background: var(--amber-soft); color: inherit; }

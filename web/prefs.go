@@ -27,6 +27,7 @@ func oneOf(list []string) func(*Server, string) bool {
 var prefs = []pref{
 	{"statsPeriod", "90", oneOf(statsPeriods), "unknown period"},
 	{"activityKind", "", oneOf(activityKinds), "unknown activity filter"},
+	{"logView", "plain", oneOf([]string{"plain", "raw"}), "unknown log view"},
 	{"logName", "", func(s *Server, v string) bool {
 		return v == "" || slices.ContainsFunc(s.x.Logs, func(l LogFile) bool { return l.Name == v })
 	}, "bouncer reads no log of that name"},

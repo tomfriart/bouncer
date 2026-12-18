@@ -196,6 +196,7 @@
   <div class="bar">
     <div id="logPick" class="logpick" role="group" aria-label="Log"></div>
     <label class="grow">Filter <input id="logFilter" type="search" placeholder="an address, a path or a word" autocomplete="off"></label>
+    <button id="logPlain" aria-pressed="true" title="Each line as a short sentence; click one for the raw line">Plain</button>
     <button id="logPause" aria-pressed="false">Pause</button>
   </div>
   <p id="logSize" class="muted"></p>
@@ -439,6 +440,7 @@ sudo sh uninstall.sh</code></pre>
 <div id="tip" class="tip" role="tooltip" hidden></div>
 <div id="toast" class="toast" role="alert" hidden></div>
 <footer><span id="version"></span> Country data: <a href="https://db-ip.com" rel="noreferrer">IP Geolocation by DB-IP</a></footer>
+<script src="plainlog.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

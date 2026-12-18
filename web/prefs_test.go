@@ -71,3 +71,23 @@ func TestSettingsDefaults(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 }
+
+// Plain or raw log lines: plain until the owner picks raw.
+func TestPrefsLogView(t *testing.T) {
+	v := setup(t)
+	var p map[string]string
+	v.get(t, "/api/v1/prefs", &p)
+	if p["logView"] != "plain" {
+		t.Fatalf("default %q", p["logView"])
+	}
+	if w := v.do("PUT", "/api/v1/prefs", `{"logView":"raw"}`, lan, nil); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if w := v.do("PUT", "/api/v1/prefs", `{"logView":"fancy"}`, lan, nil); w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+	v.get(t, "/api/v1/prefs", &p)
+	if p["logView"] != "raw" {
+		t.Fatalf("saved %q", p["logView"])
+	}
+}

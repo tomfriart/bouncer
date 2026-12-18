@@ -557,7 +557,7 @@ function getPrefs() {
   return prefsReady;
 }
 async function savePref(key, value) {
-  touched.add({ statsPeriod: "#days", activityKind: "#aKind" }[key]);
+  touched.add({ statsPeriod: "#days", activityKind: "#aKind" }[key] || key);
   try {
     state.prefs = await api("PUT", "/api/v1/prefs", { [key]: value });
   } catch (e) { toast("Couldn't save that choice: " + e.message, true); }
@@ -1090,7 +1090,8 @@ $("#notify").addEventListener("click", async (ev) => {
 // ---- logs: each log's raw lines, live, and its size on disk
 const LOG_KEEP = 2000; // lines kept in the view
 const BIG = 1 << 30; // a log with its copies above this gets a warning
-state.log = { name: "", cursor: "", lines: [], paused: false, files: [], gen: 0, opening: false, polling: false };
+state.log = { name: "", cursor: "", lines: [], paused: false, files: [], gen: 0, opening: false, polling: false,
+  kinds: [], cc: {}, plain: true, viewSet: false, open: new Set(), cache: new Map() };
 function fmtBytes(n) {
   if (n < 1024) return `${n} bytes`;
   const u = ["KB", "MB", "GB", "TB"];
@@ -1118,30 +1119,107 @@ function renderLogSize() {
     (f.name === "traefik" ? " Set up rotation below to keep it small." : " Check how the server rotates it.");
   if (f.name === "traefik" && f.total >= BIG) $("#rotate").open = true;
 }
+// markText: s escaped, with what re matches marked (matched on the text
+// itself, so a highlight never shifts)
+function markText(s, re) {
+  if (!re) return esc(s);
+  re.lastIndex = 0; // matchAll starts where the last test() stopped
+  let out = "", i = 0;
+  for (const m of s.matchAll(re)) {
+    out += esc(s.slice(i, m.index)) + "<mark>" + esc(m[0]) + "</mark>";
+    i = m.index + m[0].length;
+  }
+  return out + esc(s.slice(i));
+}
 function renderLogLines() {
   const el = $("#logLines");
   const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
   const q = $("#logFilter").value.trim();
-  // matched on the line itself, so a highlight never shifts
   const re = q ? new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu") : null;
-  const shown = re ? state.log.lines.filter((l) => { re.lastIndex = 0; return re.test(l); }) : state.log.lines;
-  const mark = (l) => {
-    if (!re) return esc(l);
-    let out = "", i = 0;
-    for (const m of l.matchAll(re)) {
-      out += esc(l.slice(i, m.index)) + "<mark>" + esc(m[0]) + "</mark>";
-      i = m.index + m[0].length;
-    }
-    return out + esc(l.slice(i));
-  };
-  el.innerHTML = shown.length ? shown.map(mark).join("\n")
-    : `<span class="muted">${q ? "No line matches." : "No lines yet."}</span>`;
+  const hit = (s) => { re.lastIndex = 0; return re.test(s); };
+  let html;
+  if (state.log.plain) {
+    const groups = PlainLog.group(plainItems());
+    const shown = re ? groups.filter((g) => hit(plainString(g)) || g.lines.some((i) => hit(state.log.lines[i]))) : groups;
+    html = shown.map((g) => plainRow(g, re)).join("");
+  } else {
+    const shown = re ? state.log.lines.filter(hit) : state.log.lines;
+    html = shown.map((l) => markText(l, re)).join("\n");
+  }
+  el.classList.toggle("plain", state.log.plain);
+  el.innerHTML = html || `<span class="muted">${q ? "No line matches." : "No lines yet."}</span>`;
   if (atEnd) el.scrollTop = el.scrollHeight;
 }
+
+// ---- the plain view: each line as a short sentence (plainlog.js); a click
+// shows the raw lines behind it
+const PLAIN_MARK = { bad: "✗", good: "✓", block: "⛔", flag: "⚑", restart: "↻", info: "·", none: " " };
+function plainItems() {
+  const { name, lines, kinds, cache } = state.log;
+  if (cache.size > 3 * LOG_KEEP) cache.clear(); // each line is parsed once, not on every render
+  return lines.map((l, i) => {
+    const key = name + "\n" + l;
+    let it = cache.get(key);
+    if (!it) { it = PlainLog.parse(name, l); cache.set(key, it); }
+    return kinds[i] ? { ...it, kind: kinds[i] } : it;
+  });
+}
+function plainTime(t) {
+  if (t === null || t === undefined) return "";
+  const d = new Date(t * 1000);
+  const hms = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  return d.toDateString() === new Date().toDateString() ? hms
+    : d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + hms;
+}
+function plainSpan(s) { return s < 60 ? `${s} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`; }
+function plainMore(g) {
+  if (g.n < 2) return "";
+  if (g.countable) return `×${g.n}` + (g.last > g.t ? ` in ${plainSpan(g.last - g.t)}` : "");
+  return `▸ ${g.n} lines`;
+}
+function plainWho(g) {
+  if (!g.ip) return "";
+  const c = state.log.cc[g.ip];
+  return g.ip + (c && c !== "??" ? ` (${c})` : "");
+}
+const plainKind = (g) => (g.kind ? "counts as " + kindName(g.kind) : "");
+function plainString(g) { return [g.tag, plainWho(g), g.text, plainMore(g), plainKind(g)].join(" "); }
+function plainRow(g, re) {
+  const first = state.log.lines[g.lines[0]];
+  const open = state.log.open.has(first);
+  const cls = ["pl", "m-" + g.mark, g.parsed ? "" : "unknown", g.kind ? "hit" : ""].filter(Boolean).join(" ");
+  const part = (c, s) => (s ? `<span class="${c}">${markText(s, re)}</span>` : "");
+  const row = `<button type="button" class="${cls}" data-first="${esc(first)}" aria-expanded="${open}" title="Show the raw line">` +
+    `<span class="pt">${esc(plainTime(g.t))}</span><span class="pm" aria-hidden="true">${PLAIN_MARK[g.mark] || " "}</span>` +
+    part("pg", g.tag) + part("pw", plainWho(g)) + part("px", g.text) + part("pn", plainMore(g)) + part("pk", plainKind(g)) + "</button>";
+  return open ? row + `<span class="plraw">${g.lines.map((i) => markText(state.log.lines[i], re)).join("\n")}</span>` : row;
+}
+$("#logLines").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button.pl");
+  if (!b) return;
+  const k = b.dataset.first;
+  if (state.log.open.has(k)) state.log.open.delete(k); else state.log.open.add(k);
+  renderLogLines();
+});
+function setLogView(plain) {
+  state.log.plain = plain;
+  $("#logPlain").setAttribute("aria-pressed", plain);
+}
+$("#logPlain").addEventListener("click", () => {
+  setLogView(!state.log.plain);
+  renderLogLines();
+  savePref("logView", state.log.plain ? "plain" : "raw");
+});
+
 async function loadLogs() {
   try {
     const [files, p] = await Promise.all([api("GET", "/api/v1/logs"), getPrefs()]);
     state.log.files = files;
+    // the view picked last time, once (not when the saved choices didn't come)
+    if (!state.log.viewSet && !touched.has("logView") && p.logView !== undefined) {
+      state.log.viewSet = true;
+      setLogView(p.logView !== "raw");
+    }
     if (!files.some((f) => f.name === state.log.name)) {
       const saved = files.find((f) => f.name === p.logName); // the log opened last time
       await openLog((saved || files[0])?.name || "");
@@ -1157,6 +1235,9 @@ async function openLog(name) {
   const gen = ++state.log.gen;
   state.log.name = name;
   state.log.lines = [];
+  state.log.kinds = [];
+  state.log.cc = {};
+  state.log.open.clear();
   state.log.cursor = "";
   state.log.opening = true;
   renderLogPick();
@@ -1166,6 +1247,8 @@ async function openLog(name) {
     const r = await api("GET", "/api/v1/logs/lines?name=" + encodeURIComponent(name));
     if (state.log.gen !== gen) return; // another open came after
     state.log.lines = r.lines;
+    state.log.kinds = r.kinds || [];
+    state.log.cc = r.countries || {};
     state.log.cursor = r.cursor;
     renderLogLines();
     $("#logLines").scrollTop = $("#logLines").scrollHeight;
@@ -1185,7 +1268,10 @@ async function pollLog() {
     if (state.log.gen !== gen || state.log.cursor !== cursor) return;
     state.log.cursor = r.cursor;
     if (r.lines.length) {
+      // kinds stay in step with lines: one per line, cut at the same place
+      state.log.kinds = state.log.kinds.concat(r.kinds || r.lines.map(() => "")).slice(-LOG_KEEP);
       state.log.lines = state.log.lines.concat(r.lines).slice(-LOG_KEEP);
+      Object.assign(state.log.cc, r.countries || {});
       if (!state.log.paused) renderLogLines();
     }
   } catch { /* the dots show when bouncer doesn't answer */ }

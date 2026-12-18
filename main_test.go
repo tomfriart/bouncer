@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bouncer/event"
 	"bouncer/firewall"
 	"bouncer/readers"
 	"net/netip"
@@ -120,5 +121,15 @@ func TestAllowNetDefault(t *testing.T) {
 	}
 	if _, _, err := allowNets(func(string) string { return "nonsense" }); err == nil {
 		t.Fatal("bad value accepted")
+	}
+}
+
+// The Logs tab hears what a reader's parser counts a line as.
+func TestKindOf(t *testing.T) {
+	k := kindOf(func(l string) (event.Event, bool) {
+		return event.Event{Kind: event.Probe}, l == "x"
+	})
+	if k("x") != "probe" || k("y") != "" {
+		t.Fatal(k("x"), k("y"))
 	}
 }

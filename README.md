@@ -187,6 +187,17 @@ top of the page opens its log. Above the lines: the size of the file and of its
 older copies next to it (`access.log.1`, `auth.log.2.gz`), with a warning past
 1 GB. The page shows whole lines of auth.log too, so keep it behind your tunnel.
 
+**Plain** (on by default, remembered) shows each line as a short sentence: the time
+in your browser's time zone, a mark (✗ failed, ✓ worked, ⛔ blocked, ⚑ worth a look,
+↻ restart), the address with its country, and what happened, such as
+`✗ SSH 203.0.113.5 (CN) wrong password, unknown user "admin"`. Lines that belong
+together fold into one: a cron task's open and close, the same blocked packet
+repeated (`×6 in 1 s`), a Pangolin restart. A line bouncer's rules count gets a red
+edge and says what it counts as. Click a line for the raw lines behind it. In the
+plain view, query values whose name says they are secret (token, key, password,
+session, …) show as `•••`; the raw view shows lines exactly as they are written.
+Lines the plain view doesn't know are shown in grey as they are.
+
 bouncer only reads logs; rotating them is the server's job. sshd's and UFW's
 logs are rotated by the system, and Pangolin rotates its own. Traefik's access
 log grows without end: save this as `/etc/logrotate.d/traefik` on the server,
@@ -539,8 +550,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.9.0` | exactly that release |
-| `0.9` | patch releases of 0.9 (recommended while bouncer is 0.x) |
+| `0.10.0` | exactly that release |
+| `0.10` | patch releases of 0.10 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor
