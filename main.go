@@ -174,6 +174,20 @@ func run(log *slog.Logger) error {
 			return fmt.Errorf("NFLOG_GROUP: %q is not a group number (0 turns it off)", g)
 		}
 	}
+	// what bouncer lets through to services it is off for, and a ban, a
+	// blocklist or country blocking would have dropped, is logged to this
+	// group (the scan log's when that is on)
+	offGroup := group
+	if group == 0 {
+		g := env("OFF_LOG_GROUP", "4725")
+		if offGroup, err = strconv.Atoi(g); err != nil || offGroup < 0 || offGroup > 65535 {
+			return fmt.Errorf("OFF_LOG_GROUP: %q is not a group number (0 turns it off)", g)
+		}
+	}
+	sshPort, webPort, err := logPorts(os.Getenv)
+	if err != nil {
+		return err
+	}
 	dataDir := env("DATA_DIR", "/data")
 
 	st, err := store.Open(filepath.Join(dataDir, "bouncer.db"))
@@ -271,7 +285,11 @@ func run(log *slog.Logger) error {
 	bl := &blocklist.Manager{St: st, Client: client, UA: ua, Now: now, Log: log}
 	eng = &engine.Engine{St: st, Sources: sources, Home: res, Alerts: al, Lists: bl.Lists,
 		LogGroup: uint16(group), Log: log, Now: now, Listening: listening, Countries: g.Networks, Country: g.Country,
-		EnvProtectHosts: hosts, PageURL: pageURL(listen), Sites: sites}
+		EnvProtectHosts: hosts, PageURL: pageURL(listen), Sites: sites,
+		SourcePorts: sourcePorts(sshPort, webPort), OffLogGroup: uint16(offGroup)}
+	if group == 0 && offGroup > 0 { // its own reader
+		eng.OffLog = &readers.NFLog{Group: uint16(offGroup), Log: log}
+	}
 	nft := firewall.NFT{Bin: env("NFT_BIN", "nft")}
 	eng.Table = &firewall.Table{R: nft, Log: log, OnReset: eng.SaveDropped}
 	if eng.Checks, err = buildChecks(os.Getenv, listening, nft); err != nil {
@@ -297,11 +315,14 @@ func run(log *slog.Logger) error {
 	al.Start(ctx) // alerts go out in the background from here on
 	go eng.Run(ctx)
 	go every(ctx, 5*time.Second, time.Minute, func() { eng.RunChecks(ctx) })
-	if nfl != nil {
+	for _, r := range []*readers.NFLog{nfl, eng.OffLog} {
+		if r == nil {
+			continue
+		}
 		go func() {
 			for ctx.Err() == nil {
-				if err := nfl.Run(ctx); err != nil && ctx.Err() == nil {
-					log.Warn("firewall log reader stopped; retrying in a minute", "group", group, "err", err)
+				if err := r.Run(ctx); err != nil && ctx.Err() == nil {
+					log.Warn("firewall log reader stopped; retrying in a minute", "group", r.Group, "err", err)
 				}
 				select {
 				case <-ctx.Done():
@@ -369,6 +390,22 @@ func allowNets(getenv func(string) string) (nets []netip.Prefix, def bool, err e
 // buildChecks says how each reader's program is checked: SSH_PORT (22) and
 // TRAEFIK_PORT (443) are the ports sshd and Traefik answer on.
 func buildChecks(getenv func(string) string, listening func() ([]services.Port, error), nft firewall.NFT) (map[string]engine.Check, error) {
+	ssh, web, err := logPorts(getenv)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]engine.Check{
+		"sshd":     {What: fmt.Sprintf("sshd listens on %d/tcp", ssh), Run: checks.Listens(listening, "tcp", ssh)},
+		"traefik":  {What: fmt.Sprintf("Traefik answers on %d/tcp", web), Run: checks.TLS(checks.Addr("127.0.0.1", web))},
+		"ufw":      {What: "UFW is on and logs what it blocks", Run: checks.UFWLogs(func() ([]byte, error) { return nft.ListTable("ip", "filter") })},
+		"pangolin": {What: "Its log can be read. bouncer can't see Pangolin itself."},
+		"nflog":    {What: "Receiving the firewall's log."},
+	}, nil
+}
+
+// logPorts: the ports sshd (SSH_PORT, 22) and Traefik (TRAEFIK_PORT, 443)
+// answer on.
+func logPorts(getenv func(string) string) (ssh, web uint16, err error) {
 	port := func(name string, def uint16) (uint16, error) {
 		s := strings.TrimSpace(getenv(name))
 		if s == "" {
@@ -380,21 +417,18 @@ func buildChecks(getenv func(string) string, listening func() ([]services.Port, 
 		}
 		return uint16(n), nil
 	}
-	ssh, err := port("SSH_PORT", 22)
-	if err != nil {
-		return nil, err
+	if ssh, err = port("SSH_PORT", 22); err != nil {
+		return
 	}
-	web, err := port("TRAEFIK_PORT", 443)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]engine.Check{
-		"sshd":     {What: fmt.Sprintf("sshd listens on %d/tcp", ssh), Run: checks.Listens(listening, "tcp", ssh)},
-		"traefik":  {What: fmt.Sprintf("Traefik answers on %d/tcp", web), Run: checks.TLS(checks.Addr("127.0.0.1", web))},
-		"ufw":      {What: "UFW is on and logs what it blocks", Run: checks.UFWLogs(func() ([]byte, error) { return nft.ListTable("ip", "filter") })},
-		"pangolin": {What: "Its log can be read. bouncer can't see Pangolin itself."},
-		"nflog":    {What: "Receiving the firewall's log."},
-	}, nil
+	web, err = port("TRAEFIK_PORT", 443)
+	return
+}
+
+// sourcePorts: the port each log reader's traffic arrives on, to tell which
+// service an event belongs to.
+func sourcePorts(ssh, web uint16) map[string][]services.Port {
+	tcp := func(n uint16) []services.Port { return []services.Port{{Proto: "tcp", From: n, To: n}} }
+	return map[string][]services.Port{"sshd": tcp(ssh), "traefik": tcp(web), "pangolin": tcp(web)}
 }
 
 // every runs f after first, then every interval, until ctx ends.

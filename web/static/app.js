@@ -15,7 +15,7 @@ const fmtNets = (s) => String(s ?? "").replace(/\b(\d{1,3}(?:\.\d{1,3}){3})\/32\
 // new kinds are appended, so the colours of the older ones stay
 const KIND_ORDER = ["scan", "ssh", "probe", "web", "login", "exploit", "agent", "nohost"];
 const KIND_NAMES = { scan: "port scan", ssh: "SSH login", probe: "probe", web: "web error", login: "Pangolin login",
-  exploit: "exploit string", agent: "scanner tool", nohost: "no matching site" };
+  exploit: "exploit string", agent: "scanner tool", nohost: "no matching site", wouldblock: "let through, bouncer off" };
 const slot = (k) => { const i = KIND_ORDER.indexOf(k); return "s" + (i < 0 ? 8 : i + 1); };
 const kindName = (k) => KIND_NAMES[k] || k;
 const RULE_NAMES = { scan: "port scan", ssh: "SSH", probe: "probe", web: "web errors", login: "Pangolin login", range: "bad range",
@@ -236,12 +236,39 @@ $("#enforce").addEventListener("click", async () => {
 });
 
 // ---- ban list
+// ---- services with bouncer off: the reminder at the top, and on the Ban
+// list what their traffic would ban and who got through
+async function loadOff() {
+  try {
+    const o = await api("GET", "/api/v1/off");
+    const names = o.services.map((s) => `${s.name} (${s.ports.join(", ")})`);
+    $("#svcOffBanner").hidden = !o.services.length;
+    $("#svcOffText").textContent = o.services.length
+      ? `Banned and blocked addresses can reach ${names.join("; ")}. Their traffic bans nobody until you turn bouncer on again on the Services tab.` : "";
+    $("#svcOff").hidden = !o.services.length && !o.wouldBlock.length && !o.wouldBan.length;
+    $("#svcOffList").textContent = o.services.length ? "Off for " + names.join("; ") + "." : "bouncer is on for every service again.";
+    $("#offBanTable tbody").innerHTML = o.wouldBan.map((d) => `<tr data-net="${esc(d.network)}">
+      <td>${stamp(d.country)}${esc(fmtNet(d.network))}</td><td>${esc(ruleName(d.rule))}</td><td>${esc(d.reason)}</td><td>${esc((d.services || []).join(", "))}</td></tr>`).join("")
+      || `<tr><td colspan="4" class="muted">Nothing.</td></tr>`;
+    $("#offNoLog").hidden = o.logging;
+    $("#offBlockTable tbody").innerHTML = o.wouldBlock.map((b) => `<tr data-net="${esc(b.ip)}">
+      <td>${stamp(b.country)}${esc(b.ip)}</td><td>${esc(b.by.join(", "))}</td><td>${esc(b.services.join(", "))}</td>
+      <td class="num">${fmtN(b.count)}</td><td title="${esc(fmtTime(b.last, true))}">${esc(ago(b.last))}</td></tr>`).join("")
+      || `<tr><td colspan="5" class="muted">Nobody.</td></tr>`;
+  } catch { /* shown again on the next refresh */ }
+}
+["#offBanTable", "#offBlockTable"].forEach((t) => $(t + " tbody").addEventListener("click", (ev) => {
+  const tr = ev.target.closest("tr[data-net]");
+  if (tr) openDetail(tr.dataset.net);
+}));
+
 async function loadBans() {
   try {
     state.bans = await api("GET", "/api/v1/bans");
     renderBans();
   } catch (e) { toast(e.message, true); }
   loadPending();
+  loadOff();
 }
 
 function sourceLabel(b) {
@@ -759,16 +786,18 @@ async function loadServices() {
         <td><input data-act="name" value="${esc(s.name)}" aria-label="Name of ${esc(s.name)}"></td>
         <td>${ports}${gone}${over}</td>
         <td class="muted">${esc(FOUND[s.source] || s.source)}</td>
+        <td><input type="checkbox" data-act="bouncer" ${s.bouncer ? "checked" : ""} aria-label="bouncer for ${esc(s.name)}">${s.bouncer ? "" : `<div class="bad small">off since ${esc(fmtTime(s.offSince))}</div>`}</td>
         <td><input type="checkbox" data-act="country" ${s.country ? "checked" : ""} aria-label="Country blocking for ${esc(s.name)}"></td>
         <td><input type="checkbox" data-act="lists" ${s.lists ? "checked" : ""} aria-label="Blocklists for ${esc(s.name)}"></td>
         <td class="actions">${manual ? '<button class="small danger" data-act="del">Remove</button>' : ""}</td></tr>`;
-    }).join("") || '<tr><td colspan="6" class="muted">No services found yet. Add one below.</td></tr>';
+    }).join("") || '<tr><td colspan="7" class="muted">No services found yet. Add one below.</td></tr>';
   } catch (e) { toast(e.message, true); }
 }
 async function saveService(tr) {
   const s = state.services.find((x) => x.id === tr.dataset.id);
   if (!s) return;
-  const body = { id: s.id, name: $("[data-act=name]", tr).value.trim(), country: $("[data-act=country]", tr).checked, lists: $("[data-act=lists]", tr).checked };
+  const body = { id: s.id, name: $("[data-act=name]", tr).value.trim(), country: $("[data-act=country]", tr).checked, lists: $("[data-act=lists]", tr).checked,
+    bouncer: $("[data-act=bouncer]", tr).checked };
   const p = $("[data-act=ports]", tr);
   if (p) body.ports = p.value;
   try { await api("PUT", "/api/v1/services", body); toast(`Saved ${body.name || "the service"}.`); }
@@ -777,7 +806,16 @@ async function saveService(tr) {
 }
 $("#svcTable tbody").addEventListener("change", (ev) => {
   const tr = ev.target.closest("tr[data-id]");
-  if (tr && ev.target.dataset.act) saveService(tr);
+  if (!tr || !ev.target.dataset.act) return;
+  if (ev.target.dataset.act === "bouncer") {
+    const s = state.services.find((x) => x.id === tr.dataset.id);
+    const name = s ? s.name : "this service";
+    const ok = ev.target.checked
+      ? confirm(`Turn bouncer on for ${name}? Bans, blocklists and country blocking apply to it again. Its traffic from while it was off never leads to a ban.`)
+      : confirm(`Turn bouncer off for ${name}? Banned and blocked addresses can then reach it, and its traffic only shows what it would ban, until you turn bouncer on again.`);
+    if (!ok) { ev.target.checked = !ev.target.checked; return; }
+  }
+  saveService(tr).then(loadOff);
 });
 $("#svcTable tbody").addEventListener("click", async (ev) => {
   const tr = ev.target.closest("tr[data-id]");
@@ -792,7 +830,7 @@ $("#addSvc").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = ev.target;
   try {
-    await api("POST", "/api/v1/services", { name: f.name.value.trim(), ports: f.ports.value, country: f.country.checked, lists: f.lists.checked });
+    await api("POST", "/api/v1/services", { name: f.name.value.trim(), ports: f.ports.value, country: f.country.checked, lists: f.lists.checked, bouncer: f.bouncer.checked });
     toast(`Added ${f.name.value.trim()}.`);
     f.reset();
     loadServices(); loadNewPorts();
@@ -1188,9 +1226,11 @@ $("#rotateRule").textContent = `/path/to/pangolin/config/traefik/logs/access.log
   await loadSummary();
   showTab(location.hash.slice(1));
   checkDefaults();
+  loadOff();
   setInterval(() => {
     if (document.hidden) return;
     loadSummary();
+    loadOff();
     if (state.tab === "activity") loadActivity();
   }, 10000);
   setInterval(() => { if (!document.hidden) loadHealth(); }, 2000);

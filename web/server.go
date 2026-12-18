@@ -51,6 +51,7 @@ func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, g *geo.
 	mux.Handle("GET /", http.FileServerFS(sub))
 	mux.HandleFunc("GET /api/v1/summary", s.summary)
 	mux.HandleFunc("GET /api/v1/health", s.health)
+	mux.HandleFunc("GET /api/v1/off", s.offReport)
 	mux.HandleFunc("GET /api/v1/prefs", s.getPrefs)
 	mux.HandleFunc("PUT /api/v1/prefs", s.putPrefs)
 	mux.HandleFunc("GET /api/v1/logs", s.listLogs)

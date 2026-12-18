@@ -109,7 +109,23 @@ stays open for 24 hours. When new forwarded ports turn up, the page asks once
 whether to exempt them from country blocking. Ports that many addresses try
 show up on the Statistics tab with *Add as service*.
 
-Bans always apply to every port.
+Bans apply to every port, unless bouncer is off for the service.
+
+#### bouncer off for a service
+
+Each service has a **bouncer** switch. Turned off, nothing bouncer does applies to
+that service's ports: banned addresses, blocklists and country blocking all let
+connections through, while every other port stays protected. bouncer goes on
+reading the service's log (sshd's for the SSH port, Traefik's and Pangolin's for
+Traefik's port) and lists on the Ban list what its traffic would ban, and who got
+through in the last 24 hours that a ban, a blocklist or country blocking would
+have stopped. The firewall logs those (at most 6 a minute per address) to the
+`OFF_LOG_GROUP` NFLOG group. Traffic from while it was off never leads to a ban,
+also not after you turn bouncer on again. The top of the page says which
+services have bouncer off.
+
+All sites behind Pangolin share Traefik's port, so bouncer can only be off for all
+of them at once: the firewall can't tell which site a connection is for.
 
 ### Country blocking
 
@@ -346,6 +362,7 @@ log paths that turns that reader off.
 | `SSH_PORT` | `22` | The port sshd listens on. bouncer checks that something listens there, to show the sshd dot green. |
 | `TRAEFIK_PORT` | `443` | The port Traefik answers HTTPS on. bouncer opens a secure connection there once a minute, without sending a request, to show the Traefik dot green. |
 | `NFLOG_GROUP` | `0` (off) | Only for servers without UFW logging: an NFLOG group (such as `7`) makes bouncer's own table log new connections to closed ports and read them back as scans. With UFW's log also on, scans count twice. |
+| `OFF_LOG_GROUP` | `4725` | The NFLOG group the table logs connections to, for services with bouncer off, that a ban, a blocklist or country blocking would have dropped. With `NFLOG_GROUP` set, that group is used instead. `0`: not logged (the Ban list then lists only what would be banned). |
 | `NFT_BIN` | `nft` | The nft program. The image includes it; there's no reason to change this. |
 | `DATA_DIR` | `/data` | Where the database (`bouncer.db`) and the country data are kept. Mount a volume here, or bans and settings are lost when the container is recreated. |
 | `TZ` | `UTC` | Time zone for the morning summary (sent at 8) and the times in the container log, such as `Europe/Brussels`. The page shows times in your browser's time zone. |
@@ -522,8 +539,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.8.3` | exactly that release |
-| `0.8` | patch releases of 0.8 (recommended while bouncer is 0.x) |
+| `0.9.0` | exactly that release |
+| `0.9` | patch releases of 0.9 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

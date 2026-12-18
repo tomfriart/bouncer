@@ -12,7 +12,7 @@ import (
 var statsPeriods = []string{"24h", "7", "30", "90", "365", "3650"} // the Period list on the page
 
 // activityKinds: the Show list on the Activity tab ("" is everything)
-var activityKinds = []string{"", "decision", "scan", "ssh", "probe", "exploit", "agent", "nohost", "web", "login"}
+var activityKinds = []string{"", "decision", "scan", "ssh", "probe", "exploit", "agent", "nohost", "web", "login", "wouldblock"}
 
 type pref struct {
 	key, def string

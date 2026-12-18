@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -45,7 +46,11 @@ func (n *NFLog) Drain() []event.Event {
 	return out
 }
 
-func (n *NFLog) add(b []byte, at time.Time, window *int64, count *int) {
+// WouldBlockPrefix starts the log prefix of connections to a service with
+// bouncer off that a ban, a blocklist or country blocking would have dropped.
+const WouldBlockPrefix = "bouncer-wb "
+
+func (n *NFLog) add(b []byte, prefix string, at time.Time, window *int64, count *int) {
 	src, proto, port, ok := ParsePacket(b)
 	if !ok {
 		return
@@ -68,8 +73,13 @@ func (n *NFLog) add(b []byte, at time.Time, window *int64, count *int) {
 		n.dropped.Add(1)
 		return
 	}
-	n.buf = append(n.buf, event.Event{Time: at.Unix(), Kind: event.Scan, IP: src.String(),
-		Detail: fmt.Sprintf("%s/%d", proto, port), Source: "nflog", Raw: fmt.Sprintf("%s %s → port %d", proto, src, port)})
+	ev := event.Event{Time: at.Unix(), Kind: event.Scan, IP: src.String(),
+		Detail: fmt.Sprintf("%s/%d", proto, port), Source: "nflog", Raw: fmt.Sprintf("%s %s → port %d", proto, src, port)}
+	if what, ok := strings.CutPrefix(prefix, WouldBlockPrefix); ok {
+		ev.Kind, ev.Detail = event.WouldBlock, what+" "+ev.Detail
+		ev.Raw = fmt.Sprintf("%s %s → port %d, let through (bouncer is off for it; %s would have dropped it)", proto, src, port, what)
+	}
+	n.buf = append(n.buf, ev)
 }
 
 // Run reads the group until ctx ends. It needs CAP_NET_ADMIN.
@@ -93,7 +103,11 @@ func (n *NFLog) Run(ctx context.Context) error {
 		if a.Timestamp != nil {
 			at = *a.Timestamp
 		}
-		n.add(*a.Payload, at, &window, &count)
+		prefix := ""
+		if a.Prefix != nil {
+			prefix = *a.Prefix
+		}
+		n.add(*a.Payload, prefix, at, &window, &count)
 		return 0
 	}
 	errFn := func(e error) int {
@@ -107,4 +121,11 @@ func (n *NFLog) Run(ctx context.Context) error {
 	defer n.running.Store(false)
 	<-ctx.Done()
 	return nil
+}
+
+// Push adds an event as if it was received (tests).
+func (n *NFLog) Push(ev event.Event) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.buf = append(n.buf, ev)
 }

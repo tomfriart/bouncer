@@ -93,12 +93,21 @@ type Engine struct {
 	LogGroup uint16
 	// Sites: the owner's site names, from Traefik's routed requests; nil: none known
 	Sites *Sites
-	Log   *slog.Logger
-	Now   func() int64
+	// SourcePorts: the ports whose traffic a log reader sees (sshd: the SSH
+	// port, traefik and pangolin: Traefik's), to tell which service an event
+	// belongs to when bouncer is off for it
+	SourcePorts map[string][]services.Port
+	// OffLog receives what bouncer let through to services it is off for, when
+	// no scan log reader does (nil: none, or the scan log reader has it)
+	OffLog      *readers.NFLog
+	OffLogGroup uint16 // the NFLOG group for that; 0: not logged
+	Log         *slog.Logger
+	Now         func() int64
 
 	mu           sync.Mutex // serialises Evaluate/Reconcile with actions from the web page
 	pending      []store.Decision
 	protected    []store.Decision // protected hits of the latest run
+	offHits      []OffHit         // what the latest run would ban but for services with bouncer off
 	lastCheck    int64
 	lastNew      int
 	lastRest     [32]byte       // the last full write, without its bans
@@ -203,7 +212,25 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 		seen = e.Sites.Seen
 	}
 	e.routingDown.Store(detect.RoutingDown(evs, seen, now))
-	ds := detect.Evaluate(detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen})
+	in := detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen}
+	// traffic of services with bouncer off, or from before it was turned on
+	// again, never bans: the rules run without it, and what they would ban
+	// with it is listed
+	use := e.enforced(svc)
+	if use != nil {
+		var kept []detect.Stored
+		for _, ev := range evs {
+			if use(ev) {
+				kept = append(kept, ev)
+			}
+		}
+		in.Events = kept
+	}
+	ds := detect.Evaluate(in)
+	e.offHits = nil
+	if use != nil && len(in.Events) != len(evs) {
+		e.offHits = e.offOnly(detect.Evaluate(detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen}), ds, evs, use, svc)
+	}
 	// turned off (or unsure): list what would be banned, as in dry run
 	off, oerr := e.offState()
 	listOnly := st.DryRun || off || oerr != nil
@@ -258,6 +285,80 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 		}
 	}
 	return out, nil
+}
+
+// OffHit is what the rules would ban but for services with bouncer off.
+type OffHit struct {
+	store.Decision
+	Services []string `json:"services"` // the services with bouncer off whose traffic counted
+}
+
+// OffHits returns the latest run's would-bans for services with bouncer off.
+func (e *Engine) OffHits() []OffHit {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.offHits)
+}
+
+// enforced says which events may lead to a ban: nil when all may (no service
+// has bouncer off, nor was turned on again within the rule windows).
+func (e *Engine) enforced(svc services.Result) func(detect.Stored) bool {
+	type state struct {
+		off     bool
+		onSince int64
+	}
+	states := map[string]state{}
+	for src, ports := range e.SourcePorts {
+		var s state
+		for _, p := range ports {
+			off, since := svc.OffState(p.Proto, p.From)
+			s.off = s.off || off
+			s.onSince = max(s.onSince, since)
+		}
+		if s.off || s.onSince > 0 {
+			states[src] = s
+		}
+	}
+	if len(states) == 0 {
+		return nil
+	}
+	return func(ev detect.Stored) bool {
+		s, ok := states[ev.Source]
+		return !ok || (!s.off && ev.Time >= s.onSince)
+	}
+}
+
+// offOnly: the decisions of the run with every event that the enforced run
+// didn't make, with the services whose traffic made them.
+func (e *Engine) offOnly(all []detect.Decision, ds []detect.Decision, evs []detect.Stored, use func(detect.Stored) bool, svc services.Result) []OffHit {
+	made := map[string]bool{}
+	for _, d := range ds {
+		made[d.Network] = true
+	}
+	byID := map[int64]detect.Stored{}
+	for _, ev := range evs {
+		byID[ev.ID] = ev
+	}
+	var out []OffHit
+	for _, d := range all {
+		if made[d.Network] || d.Protected != "" {
+			continue
+		}
+		h := OffHit{Decision: store.Decision{Decision: d}}
+		for _, id := range d.EvidenceIDs {
+			ev, ok := byID[id]
+			if !ok || use(ev) {
+				continue
+			}
+			for _, p := range e.SourcePorts[ev.Source] {
+				if n := svc.ServiceName(p.Proto, p.From); n != "" && !slices.Contains(h.Services, n) {
+					h.Services = append(h.Services, n)
+				}
+			}
+		}
+		out = append(out, h)
+	}
+	return out
 }
 
 // Allowed returns every network the table must never drop: the fixed ranges,
@@ -341,7 +442,8 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 	}
 	e.mailPort.Store(isOpen(svc)("tcp", 25))
 	spec := firewall.Spec{Allow: allowP, Bans: bans, Open: ranges(svc.Open), LogGroup: e.LogGroup,
-		ListsExempt: ranges(svc.ListsExempt), CountryExempt: ranges(svc.CountryExempt), ScanRate: st.ScanRate, ScanBurst: st.ScanBurst}
+		ListsExempt: ranges(svc.ListsExempt), CountryExempt: ranges(svc.CountryExempt), ScanRate: st.ScanRate, ScanBurst: st.ScanBurst,
+		Off: ranges(svc.Off), OffLog: e.OffLogGroup}
 	e.country(ctx, st, &spec)
 	if e.Lists != nil {
 		ls, n, err := e.Lists(allowP)

@@ -108,6 +108,26 @@ type Service struct {
 	Gone    []Port `json:"gone,omitempty"` // found before, not now: kept for the grace period
 	// ports of this service where a service added by hand decides the switches
 	Overridden []Overridden `json:"overridden,omitempty"`
+	// Bouncer: bouncer acts for this service. Off: nothing in bouncer's table
+	// drops connections to its ports, and its log only lists what it would ban
+	Bouncer  bool  `json:"bouncer"`
+	OffSince int64 `json:"offSince,omitempty"` // when bouncer was turned off for it
+	OnSince  int64 `json:"onSince,omitempty"`  // when it was last turned on again
+}
+
+// Off is the owner's bouncer switch for a port, kept by port like Pref.
+type Off struct {
+	Off     bool  `json:"off"`
+	Since   int64 `json:"since,omitempty"`   // turned off
+	OnSince int64 `json:"onSince,omitempty"` // turned on again: traffic before it never bans
+}
+
+// portState: a port and the service that decides it
+type portState struct {
+	port    Port
+	off     bool
+	onSince int64
+	name    string
 }
 
 // Overridden names the service added by hand that decides a found port.
@@ -132,6 +152,8 @@ type Seen struct {
 type Result struct {
 	Services                         []Service
 	Open, CountryExempt, ListsExempt []Port
+	Off                              []Port // ports of services with bouncer off
+	states                           []portState
 	New                              []Port          // found ports nobody chose for yet
 	Seen                             map[string]Seen // to be stored
 }
@@ -318,4 +340,64 @@ func forwardName(dest string) string {
 		return "Forwarded by the firewall"
 	}
 	return "Forwarded to " + dest
+}
+
+// ApplyOff sets the bouncer switch of every service from the owner's choices
+// per port. A port belongs to the first service that has it (by hand, then
+// forwarded, then listening); a service is off when one of its ports is, and
+// then all of them are.
+func (r *Result) ApplyOff(offs map[string]Off) {
+	var taken []Port
+	r.Off, r.states = nil, nil
+	for i := range r.Services {
+		s := &r.Services[i]
+		s.Bouncer, s.OffSince, s.OnSince = true, 0, 0
+		var mine []Port
+		for _, p := range append(slices.Clone(s.Ports), s.Gone...) {
+			if slices.ContainsFunc(taken, p.overlaps) {
+				continue
+			}
+			taken = append(taken, p)
+			mine = append(mine, p)
+			o := offs[p.String()]
+			if o.Off {
+				s.Bouncer = false
+				s.OffSince = max(s.OffSince, o.Since)
+			}
+			s.OnSince = max(s.OnSince, o.OnSince)
+		}
+		for _, p := range mine {
+			r.states = append(r.states, portState{p, !s.Bouncer, s.OnSince, s.Name})
+			if !s.Bouncer {
+				r.Off = append(r.Off, p)
+			}
+		}
+	}
+	sortPorts(r.Off)
+}
+
+func (r Result) stateOf(proto string, port uint16) *portState {
+	for i := range r.states {
+		if r.states[i].port.Contains(proto, port) {
+			return &r.states[i]
+		}
+	}
+	return nil
+}
+
+// OffState says whether bouncer is off for the service of a port, and when it
+// was last turned on again (0: never).
+func (r Result) OffState(proto string, port uint16) (off bool, onSince int64) {
+	if s := r.stateOf(proto, port); s != nil {
+		return s.off, s.onSince
+	}
+	return false, 0
+}
+
+// ServiceName names the service of a port, "" for none.
+func (r Result) ServiceName(proto string, port uint16) string {
+	if s := r.stateOf(proto, port); s != nil {
+		return s.name
+	}
+	return ""
 }

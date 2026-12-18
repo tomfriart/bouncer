@@ -107,3 +107,11 @@ func (s *Store) PortSeen() (map[string]services.Seen, error) {
 }
 
 func (s *Store) SavePortSeen(p map[string]services.Seen) error { return s.putJSON("portseen", p) }
+
+// PortOff returns the owner's bouncer switches per port ("443/tcp").
+func (s *Store) PortOff() (map[string]services.Off, error) {
+	out := map[string]services.Off{}
+	return out, s.getJSON("portoff", &out)
+}
+
+func (s *Store) SavePortOff(p map[string]services.Off) error { return s.putJSON("portoff", p) }

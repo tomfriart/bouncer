@@ -37,6 +37,31 @@ type serviceIn struct {
 	Ports   *string `json:"ports"`
 	Country bool    `json:"country"`
 	Lists   bool    `json:"lists"`
+	Bouncer *bool   `json:"bouncer"` // nil: unchanged
+}
+
+// setBouncer turns bouncer off or on for a service's ports. Turning it on
+// records when: the traffic from while it was off never leads to a ban.
+func (s *Server) setBouncer(ports []services.Port, on *bool) error {
+	if on == nil {
+		return nil
+	}
+	offs, err := s.st.PortOff()
+	if err != nil {
+		return err
+	}
+	t := now()
+	for _, p := range ports {
+		o := offs[p.String()]
+		switch {
+		case !*on && !o.Off:
+			o.Off, o.Since = true, t
+		case *on && o.Off:
+			o.Off, o.OnSince = false, t
+		}
+		offs[p.String()] = o
+	}
+	return s.st.SavePortOff(offs)
 }
 
 func checkService(in serviceIn) ([]services.Port, string) {
@@ -73,6 +98,9 @@ func (s *Server) addService(w http.ResponseWriter, r *http.Request) {
 	sv := services.Service{Name: strings.TrimSpace(in.Name), Ports: ps, Country: in.Country, Lists: in.Lists}
 	s.eng.Lock()
 	err := s.st.PutService(&sv)
+	if err == nil {
+		err = s.setBouncer(ps, in.Bouncer)
+	}
 	s.eng.Unlock()
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -116,8 +144,15 @@ func (s *Server) applyServiceEdit(in serviceIn) (int, string) {
 			if msg != "" {
 				return 400, msg
 			}
+			old := m.Ports
 			m.Name, m.Ports, m.Country, m.Lists = strings.TrimSpace(in.Name), ps, in.Country, in.Lists
 			if err := s.st.PutService(&m); err != nil {
+				return 500, err.Error()
+			}
+			if err := s.forgetOff(old); err != nil {
+				return 500, err.Error()
+			}
+			if err := s.setBouncer(ps, in.Bouncer); err != nil {
 				return 500, err.Error()
 			}
 			return 200, ""
@@ -137,10 +172,14 @@ func (s *Server) applyServiceEdit(in serviceIn) (int, string) {
 		if err != nil {
 			return 500, err.Error()
 		}
-		for _, p := range append(append([]services.Port{}, sv.Ports...), sv.Gone...) {
+		all := append(append([]services.Port{}, sv.Ports...), sv.Gone...)
+		for _, p := range all {
 			prefs[p.String()] = services.Pref{Country: in.Country, Lists: in.Lists, Answered: true, Name: name}
 		}
 		if err := s.st.SavePortPrefs(prefs); err != nil {
+			return 500, err.Error()
+		}
+		if err := s.setBouncer(all, in.Bouncer); err != nil {
 			return 500, err.Error()
 		}
 		return 200, ""
@@ -155,7 +194,18 @@ func (s *Server) delService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.eng.Lock()
+	var old []services.Port
+	if manual, err := s.st.ManualServices(); err == nil {
+		for _, m := range manual {
+			if m.ID == id {
+				old = m.Ports
+			}
+		}
+	}
 	err := s.st.DeleteService(id)
+	if err == nil {
+		err = s.forgetOff(old)
+	}
 	s.eng.Unlock()
 	if err != nil {
 		writeErr(w, 400, err.Error())
@@ -272,4 +322,45 @@ func (s *Server) refreshMail(w http.ResponseWriter, r *http.Request) {
 		s.kick()
 	})
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// forgetOff drops the off switch of ports no service has any more, so the
+// next service on such a port starts with bouncer on.
+func (s *Server) forgetOff(old []services.Port) error {
+	offs, err := s.st.PortOff()
+	if err != nil || len(offs) == 0 {
+		return err
+	}
+	kept := map[string]bool{}
+	manual, err := s.st.ManualServices()
+	if err != nil {
+		return err
+	}
+	for _, m := range manual {
+		for _, p := range m.Ports {
+			kept[p.String()] = true
+		}
+	}
+	res, _ := s.eng.Services()
+	for _, sv := range res.Services {
+		if sv.Source == "manual" {
+			continue // the store's list above is the current one
+		}
+		for _, p := range append(append([]services.Port{}, sv.Ports...), sv.Gone...) {
+			kept[p.String()] = true
+		}
+	}
+	changed := false
+	for _, p := range old {
+		if k := p.String(); !kept[k] {
+			if _, ok := offs[k]; ok {
+				delete(offs, k)
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.st.SavePortOff(offs)
 }

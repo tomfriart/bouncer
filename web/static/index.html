@@ -66,6 +66,16 @@
   </div>
 </section>
 
+<section id="svcOffBanner" class="notice" hidden>
+  <div>
+    <h2>bouncer is off for some services</h2>
+    <p id="svcOffText"></p>
+  </div>
+  <div class="dry-actions">
+    <button type="button" class="ghost" data-goto="bans" data-scroll="svcOff">See what got through</button>
+  </div>
+</section>
+
 <section id="noAgent" class="notice" hidden>
   <div>
     <h2>Traefik logs no User-Agent</h2>
@@ -104,6 +114,16 @@
   <div id="pending" class="pending" hidden>
     <h2>Would be banned once you start enforcing</h2>
     <div class="scroll"><table id="pendingTable"><thead><tr><th>Address or range</th><th>Rule</th><th>Why</th><th>Found</th></tr></thead><tbody></tbody></table></div>
+  </div>
+  <div id="svcOff" class="pending" hidden>
+    <h2>Services with bouncer off</h2>
+    <p id="svcOffList" class="muted"></p>
+    <h3>Would be banned</h3>
+    <div class="scroll"><table id="offBanTable"><thead><tr><th>Address or range</th><th>Rule</th><th>Why</th><th>Service</th></tr></thead><tbody></tbody></table></div>
+    <h3>Got through in the last 24 hours</h3>
+    <p class="muted small">Connections to these services that a ban, a blocklist or country blocking would have dropped (at most 6 a minute per address are logged).</p>
+    <p id="offNoLog" class="muted small" hidden>Not logged: OFF_LOG_GROUP is 0.</p>
+    <div class="scroll"><table id="offBlockTable"><thead><tr><th>Address</th><th>Would have been blocked by</th><th>Service</th><th class="num">Connections</th><th>Last</th></tr></thead><tbody></tbody></table></div>
   </div>
   <div id="protHits" class="pending" hidden>
     <h2>Would be banned, but protected</h2>
@@ -165,7 +185,7 @@
 <section id="tab-activity" class="tab">
   <div class="bar">
     <label>Show <select id="aKind"><option value="">everything</option><option value="decision">rule decisions</option>
-      <option value="scan">port scans</option><option value="ssh">SSH</option><option value="probe">probes</option><option value="exploit">exploit strings</option><option value="agent">scanner tools</option><option value="nohost">no matching site</option><option value="web">web errors</option><option value="login">Pangolin logins</option></select></label>
+      <option value="scan">port scans</option><option value="ssh">SSH</option><option value="probe">probes</option><option value="exploit">exploit strings</option><option value="agent">scanner tools</option><option value="nohost">no matching site</option><option value="web">web errors</option><option value="login">Pangolin logins</option><option value="wouldblock">let through, bouncer off</option></select></label>
     <span class="muted">Refreshes every 10 seconds</span>
   </div>
   <ol id="feed" class="feed"></ol>
@@ -194,15 +214,17 @@
   <div id="services" class="settings">
     <fieldset>
       <legend>Services</legend>
-      <p class="muted">Ports in use on this server. Connections to them are never port scans. Choose per service whether country blocking and the blocklists apply to new connections. Bans always apply to every port.</p>
+      <p class="muted">Ports in use on this server. Connections to them are never port scans. Choose per service whether country blocking and the blocklists apply to new connections. Bans apply to every port, unless bouncer is off for the service.</p>
+      <p class="muted small">With <b>bouncer</b> off, nothing bouncer does applies to the service: banned and blocked addresses can reach it. Its traffic only shows on the Ban list as what it would ban, with who got through, until you turn bouncer on again. Traffic from while it was off never leads to a ban.</p>
       <p id="svcRead" class="muted small"></p>
       <p id="svcError" class="err" hidden></p>
       <div class="scroll"><table id="svcTable"><thead><tr>
-        <th>Service</th><th>Ports</th><th>Found</th><th>Country blocking</th><th>Blocklists</th><th><span class="sr">Actions</span></th>
+        <th>Service</th><th>Ports</th><th>Found</th><th>bouncer</th><th>Country blocking</th><th>Blocklists</th><th><span class="sr">Actions</span></th>
       </tr></thead><tbody></tbody></table></div>
       <form id="addSvc" class="bar">
         <label>Name <input name="name" placeholder="Mail" required autocomplete="off"></label>
         <label class="grow">Ports <input name="ports" placeholder="25/tcp, 587/tcp, 8000-8010/tcp" required autocomplete="off"></label>
+        <label class="check"><input name="bouncer" type="checkbox" checked> bouncer</label>
         <label class="check"><input name="country" type="checkbox" checked> Country blocking</label>
         <label class="check"><input name="lists" type="checkbox" checked> Blocklists</label>
         <button type="button" id="mailPreset">Mail preset</button>

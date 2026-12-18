@@ -58,6 +58,13 @@ route for 2 or more addresses in the last 15 minutes (Pangolin restarting; the u
 `topNets`, `topCountries`, `uniqueIPs` and `suggest`: closed ports that 20 or more addresses
 tried in the last day, `[{"port": "8443/tcp", "addresses": 37}]`.
 
+### `GET /api/v1/off`
+
+Services with bouncer off and what got through. `services`: `id`, `name`, `ports`, `offSince`.
+`wouldBan`: decisions their traffic would make (as in `pending`, plus `services` and `country`).
+`wouldBlock` (last 24 hours, newest first): `ip`, `country`, `by` (`its ban`, a blocklist's name,
+`country blocking`), `services`, `count`, `last`. `logging`: false when `OFF_LOG_GROUP` is 0.
+
 ### `GET /api/v1/prefs`, `PUT /api/v1/prefs`
 
 The page's choices bouncer keeps: `{"statsPeriod": "90", "activityKind": "", "logName": ""}`.
@@ -173,6 +180,8 @@ Adds a service. Answers `201 {"service": {...}}`.
 `{"id": "...", "name": "...", "country": false, "lists": true}`, and for an added service
 also `"ports"`. For a found service the name and switches are kept per port, so they stay
 when a forward gets a new destination.
+Both take `"bouncer": false` to turn bouncer off for the service (left out: unchanged); services
+in `GET /api/v1/services` carry `bouncer`, `offSince` and `onSince`.
 
 ### `DELETE /api/v1/services?id=manual:3`
 

@@ -276,3 +276,37 @@ func TestGoneServicePortsNotNull(t *testing.T) {
 		t.Fatalf("%s", b)
 	}
 }
+
+// Bouncer off for a service: its ports go to Off, the service says so, and
+// the state of a port is that of the service that decides it (by hand first).
+func TestApplyOff(t *testing.T) {
+	manual := Service{ID: "manual:1", Name: "Web", Source: "manual", Ports: []Port{{"tcp", 443, 443}}, Country: true, Lists: true}
+	fwd := []Forward{{Dest: "10.9.0.2", Ports: []Port{{"tcp", 25, 25}, {"tcp", 443, 443}}}}
+	r := Build(now, fwd, []Port{{"tcp", 2022, 2022}}, []Service{manual}, nil, nil)
+	r.ApplyOff(map[string]Off{
+		"443/tcp":  {Off: true, Since: now - 60}, // decided by the manual service
+		"25/tcp":   {OnSince: now - 30},          // turned on again
+		"2022/tcp": {Off: true, Since: now - 10}, // the listening port
+	})
+	if strs(r.Off) != "443/tcp,2022/tcp" {
+		t.Fatalf("off ports %s", strs(r.Off))
+	}
+	if s := svc(r, "manual:1"); s.Bouncer || s.OffSince != now-60 {
+		t.Fatalf("manual %+v", s)
+	}
+	if s := svc(r, "fwd:10.9.0.2"); !s.Bouncer || s.OnSince != now-30 {
+		t.Fatalf("forward %+v", s)
+	}
+	if off, since := r.OffState("tcp", 25); off || since != now-30 {
+		t.Fatalf("25: %v %d", off, since)
+	}
+	if off, _ := r.OffState("tcp", 443); !off {
+		t.Fatal("443 not off")
+	}
+	if off, _ := r.OffState("tcp", 9999); off {
+		t.Fatal("a port of no service is off")
+	}
+	if n := r.ServiceName("tcp", 2022); n != "Listening: 2022/tcp" {
+		t.Fatalf("name %q", n)
+	}
+}

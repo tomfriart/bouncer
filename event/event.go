@@ -15,6 +15,10 @@ const (
 	Exploit Kind = "exploit" // a web request carrying an exploit string (${jndi:, ../, /etc/passwd…)
 	Agent   Kind = "agent"   // a web request from a known scanner tool (by its User-Agent)
 	NoHost  Kind = "nohost"  // a web request for a site this server doesn't have (bare IP, unknown host)
+	// WouldBlock: a connection to a service with bouncer off that a ban, a
+	// blocklist or country blocking would have dropped (Detail "ban tcp/443",
+	// "l3 tcp/443", "country tcp/443"); never counted by a rule
+	WouldBlock Kind = "wouldblock"
 )
 
 // Kinds lists every kind, in the order the page shows them.

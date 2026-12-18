@@ -101,6 +101,16 @@ func (e *Engine) collect(ctx context.Context) (int, error) {
 			e.clear(ctx, key, name+" is read again.")
 		}
 	}
+	// what bouncer let through to services it is off for (its own reader; no
+	// status dot: it isn't a log the owner watches)
+	if e.OffLog != nil {
+		if evs := e.OffLog.Drain(); len(evs) > 0 {
+			if _, err := e.St.AddEvents("firewall", "", evs); err != nil && firstErr == nil {
+				firstErr = err
+			}
+			total += len(evs)
+		}
+	}
 	return total, firstErr
 }
 

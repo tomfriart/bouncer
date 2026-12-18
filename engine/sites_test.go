@@ -5,6 +5,9 @@ import (
 	"testing"
 
 	"bouncer/event"
+	"bouncer/readers"
+	"bouncer/services"
+	"bouncer/store"
 )
 
 // Sites Traefik served are remembered across restarts; their visitors are
@@ -111,5 +114,68 @@ func TestRoutingAlertShortRestart(t *testing.T) {
 		if strings.Contains(m.title, "no route") {
 			t.Fatalf("alert for a 2-minute restart: %v", *v.sent)
 		}
+	}
+}
+
+// With bouncer off for SSH, failed logins only show as "would ban"; turned on
+// again, the earlier ones still never ban, new ones do.
+func TestServiceOffWouldBan(t *testing.T) {
+	v := setup(t, false)
+	sv := services.Service{Name: "SSH", Ports: []services.Port{{Proto: "tcp", From: 22, To: 22}}, Country: true, Lists: true}
+	if err := v.st.PutService(&sv); err != nil {
+		t.Fatal(err)
+	}
+	v.e.SourcePorts = map[string][]services.Port{"sshd": sv.Ports}
+	v.st.SavePortOff(map[string]services.Off{"22/tcp": {Off: true, Since: v.now - 600}})
+	v.ssh("203.0.113.9", 6)
+	v.round(t)
+	if bans, _ := v.st.ActiveBans(); len(bans) != 0 {
+		t.Fatalf("banned while off: %+v", bans)
+	}
+	hits := v.e.OffHits()
+	if len(hits) != 1 || hits[0].Network != "203.0.113.9/32" || strings.Join(hits[0].Services, ",") != "SSH" {
+		t.Fatalf("would ban %+v", hits)
+	}
+	// on again: the logins from while it was off still don't ban
+	v.st.SavePortOff(map[string]services.Off{"22/tcp": {OnSince: v.now}})
+	v.round(t)
+	if bans, _ := v.st.ActiveBans(); len(bans) != 0 {
+		t.Fatalf("banned for traffic from while off: %+v", bans)
+	}
+	v.now += 60
+	v.ssh("203.0.113.9", 6)
+	v.round(t)
+	if bans, _ := v.st.ActiveBans(); len(bans) != 1 {
+		t.Fatalf("new logins not banned: %+v", bans)
+	}
+	if len(v.e.OffHits()) != 0 {
+		t.Fatalf("still listed after the ban: %+v", v.e.OffHits())
+	}
+}
+
+// The table accepts the ports of a service with bouncer off, logging to the
+// group what it would have dropped.
+func TestServiceOffInTable(t *testing.T) {
+	v := setup(t, false)
+	v.e.OffLogGroup = 9
+	sv := services.Service{Name: "Mail", Ports: []services.Port{{Proto: "tcp", From: 25, To: 25}}, Country: true, Lists: true}
+	v.st.PutService(&sv)
+	v.st.SavePortOff(map[string]services.Off{"25/tcp": {Off: true, Since: v.now}})
+	v.round(t)
+	s := v.fw.last()
+	if !strings.Contains(s, "set off_tcp { type inet_service; flags interval; auto-merge; elements = { 25 } }") || !strings.Contains(s, `log prefix "bouncer-wb ban" group 9`) {
+		t.Fatalf("table:\n%s", s)
+	}
+}
+
+// What the separate reader received is stored as events.
+func TestOffLogStored(t *testing.T) {
+	v := setup(t, false)
+	v.e.OffLog = &readers.NFLog{}
+	v.e.OffLog.Push(event.Event{Time: v.now, Kind: event.WouldBlock, IP: "203.0.113.70", Detail: "ban tcp/25", Source: "firewall"})
+	v.round(t)
+	evs, _ := v.st.Events(store.EventQuery{Since: v.now - 10})
+	if len(evs) != 1 || evs[0].Kind != event.WouldBlock {
+		t.Fatalf("%+v", evs)
 	}
 }

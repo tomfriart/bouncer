@@ -49,7 +49,13 @@ type Spec struct {
 	// Open: service ports, connections to them are not scans
 	Open, ListsExempt, CountryExempt []PortRange
 	LogGroup                         uint16 // NFLOG group for connections to closed ports; 0 = off
-	ScanRate, ScanBurst              int    // scan log limit per source and minute; 0: 10 and 20
+	// Off: ports of services with bouncer off. Connections to them are
+	// accepted before the bans, the blocklists and country blocking; with
+	// OffLog, those they would have dropped are logged to that NFLOG group
+	// first (prefix "bouncer-wb <ban|l<ID>|country>")
+	Off                 []PortRange
+	OffLog              uint16
+	ScanRate, ScanBurst int // scan log limit per source and minute; 0: 10 and 20
 }
 
 // Compact sorts networks and drops those inside another one of the list.
@@ -151,10 +157,15 @@ func Script(s Spec) string {
 	for _, x := range []struct {
 		name  string
 		ports []PortRange
-	}{{"open", s.Open}, {"lx", s.ListsExempt}, {"cx", s.CountryExempt}} {
+	}{{"open", s.Open}, {"lx", s.ListsExempt}, {"cx", s.CountryExempt}, {"off", s.Off}} {
 		for _, proto := range []string{"tcp", "udp"} {
 			set(x.name+"_"+proto, "inet_service", elements(portSet(x.ports, proto)))
 		}
+	}
+	off := len(s.Off) > 0
+	if off && s.OffLog > 0 {
+		b.WriteString("\tset wb4 { type ipv4_addr; size 65535; flags dynamic,timeout; timeout 2m; }\n")
+		b.WriteString("\tset wb6 { type ipv6_addr; size 65535; flags dynamic,timeout; timeout 2m; }\n")
 	}
 	if s.LogGroup > 0 {
 		b.WriteString("\tset scan4 { type ipv4_addr; size 65535; flags dynamic,timeout; timeout 2m; }\n")
@@ -165,6 +176,39 @@ func Script(s Spec) string {
 	b.WriteString("\t\tfib saddr type local accept comment \"self\"\n") // the server's own addresses
 	b.WriteString("\t\tip saddr @allow4 counter accept comment \"allow\"\n")
 	b.WriteString("\t\tip6 saddr @allow6 counter accept comment \"allow\"\n")
+	if off {
+		// what bouncer would have dropped: logged (at most 6 a minute per
+		// address), then accepted with everything else to these ports
+		wb := func(set4, set6, exempt, what string, outside bool) {
+			if s.OffLog == 0 {
+				return
+			}
+			op := ""
+			if outside {
+				op = "!= "
+			}
+			for _, f := range []struct{ fam, set, meter string }{{"ip", set4, "wb4"}, {"ip6", set6, "wb6"}} {
+				for _, proto := range []string{"tcp", "udp"} {
+					ex := ""
+					if exempt != "" {
+						ex = fmt.Sprintf(" %s dport != @%s_%s", proto, exempt, proto)
+					}
+					fmt.Fprintf(&b, "\t\tct state new %s saddr %s@%s meta l4proto %s %s dport @off_%s%s update @%s { %s saddr limit rate 6/minute burst 6 packets } log prefix \"bouncer-wb %s\" group %d\n",
+						f.fam, op, f.set, proto, proto, proto, ex, f.meter, f.fam, what, s.OffLog)
+				}
+			}
+		}
+		wb("ban4", "ban6", "", "ban", false)
+		for _, l := range s.Lists {
+			wb(fmt.Sprintf("l%dv4", l.ID), fmt.Sprintf("l%dv6", l.ID), "lx", fmt.Sprintf("l%d", l.ID), false)
+		}
+		if country {
+			wb("country4", "country6", "cx", "country", s.CountryAllow)
+		}
+		for _, proto := range []string{"tcp", "udp"} {
+			fmt.Fprintf(&b, "\t\tmeta l4proto %s %s dport @off_%s counter accept comment \"off\"\n", proto, proto, proto)
+		}
+	}
 	b.WriteString("\t\tip saddr @ban4 counter drop comment \"ban\"\n")
 	b.WriteString("\t\tip6 saddr @ban6 counter drop comment \"ban\"\n")
 	// new connections from a set, except to the exempt ports; other protocols always

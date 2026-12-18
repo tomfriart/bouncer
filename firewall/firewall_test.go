@@ -87,7 +87,9 @@ func TestScriptSyntax(t *testing.T) {
 	}
 	allow := full
 	allow.CountryAllow = true
-	for _, sp := range []Spec{full, allow} {
+	offAllow := withOff
+	offAllow.CountryAllow = true
+	for _, sp := range []Spec{full, allow, withOff, offAllow} {
 		cmd := exec.Command(nft, "-c", "-f", "-")
 		cmd.Stdin = strings.NewReader(Script(sp))
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -480,5 +482,50 @@ func TestChangeBansRealNft(t *testing.T) {
 	// an element that isn't there fails: the engine then writes the whole table
 	if err := tb.ChangeBans(nil, []netip.Prefix{p("198.51.100.1/32")}); err == nil {
 		t.Fatal("no error deleting a missing element")
+	}
+}
+
+var withOff = func() Spec {
+	s := full
+	s.Off = []PortRange{{"tcp", 443, 443}, {"udp", 51820, 51820}}
+	s.OffLog = 9
+	return s
+}()
+
+// Ports with bouncer off are accepted before the bans, the blocklists and
+// country blocking; what those would have dropped is logged first.
+func TestOffPorts(t *testing.T) {
+	s := Script(withOff)
+	for _, want := range []string{
+		`set off_tcp { type inet_service; flags interval; auto-merge; elements = { 443 } }`,
+		`ct state new ip saddr @ban4 meta l4proto tcp tcp dport @off_tcp update @wb4 { ip saddr limit rate 6/minute burst 6 packets } log prefix "bouncer-wb ban" group 9`,
+		`ct state new ip saddr @l3v4 meta l4proto tcp tcp dport @off_tcp tcp dport != @lx_tcp update @wb4 { ip saddr limit rate 6/minute burst 6 packets } log prefix "bouncer-wb l3" group 9`,
+		`ct state new ip saddr @country4 meta l4proto tcp tcp dport @off_tcp tcp dport != @cx_tcp update @wb4 { ip saddr limit rate 6/minute burst 6 packets } log prefix "bouncer-wb country" group 9`,
+		`meta l4proto tcp tcp dport @off_tcp counter accept comment "off"`,
+		`meta l4proto udp udp dport @off_udp counter accept comment "off"`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("%q missing in\n%s", want, s)
+		}
+	}
+	// before the ban drop
+	if strings.Index(s, `comment "off"`) > strings.Index(s, `comment "ban"`) || strings.Index(s, `comment "allow"`) > strings.Index(s, `bouncer-wb ban`) {
+		t.Fatalf("order:\n%s", s)
+	}
+	// country allow mode logs those outside the allowed countries
+	a := withOff
+	a.CountryAllow = true
+	if !strings.Contains(Script(a), `ip saddr != @country4 meta l4proto tcp tcp dport @off_tcp tcp dport != @cx_tcp`) {
+		t.Fatalf("allow mode:\n%s", Script(a))
+	}
+	// no group: accepted, nothing logged
+	n := withOff
+	n.OffLog = 0
+	if ns := Script(n); strings.Contains(ns, "bouncer-wb") || !strings.Contains(ns, `comment "off"`) {
+		t.Fatalf("no group:\n%s", ns)
+	}
+	// nothing off: no rules
+	if strings.Contains(Script(full), `comment "off"`) || strings.Contains(Script(full), "wb4") {
+		t.Fatal("off rules without off ports")
 	}
 }

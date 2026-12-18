@@ -129,6 +129,11 @@ func (e *Engine) buildServices(now int64, save bool) (services.Result, error) {
 	}
 	r := services.Build(now, e.det.fwd, e.det.listening, manual, seen, prefs)
 	e.smu.Unlock()
+	offs, err := e.St.PortOff()
+	if err != nil {
+		return r, err
+	}
+	r.ApplyOff(offs)
 	if save {
 		if err := e.St.SavePortSeen(r.Seen); err != nil {
 			return r, err
