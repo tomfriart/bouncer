@@ -56,6 +56,10 @@ protected for 24 hours. If the lookup fails, the last known address stays
 protected. Unbanning is a pardon: an address is only banned again for new
 offences.
 
+When a rule fires on a protected address, the Ban list tab shows it under
+"Would be banned, but protected" for as long as the rule still fires. Dismiss a
+row to hide it until that address does something new.
+
 ### Not banning legitimate visitors
 
 The rules are strict where only attackers go, and patient where real people
@@ -75,6 +79,13 @@ and servers can make mistakes:
   until 15 minutes after the last such request, and the top of the page says so.
 - **Lifting many bans at once:** filter the Ban list by rule, by when it was
   banned or by text, then use *Unban all shown*.
+- **Moving bans to another bouncer:** *Download list* on the Ban list saves every
+  current ban (address, reason, note, end) as a file; *Import list* on the other
+  bouncer reads it back. It also takes a plain list, one address or range per
+  line (a comma or semicolon after it is fine), and asks how long to ban those. Before anything changes it says how many
+  bans it adds and makes longer, and what it skips: protected addresses, ended
+  bans and addresses already banned for at least as long. Imported bans count
+  as added by hand, keep their end date, and never shorten a ban.
 - **Remembered choices:** the Statistics period, the Activity filter and the log
   last opened are kept by bouncer, so every browser opens on them.
 - **Probe patterns that match a file ending** (`*.php`, `*.zip`) count only when the
@@ -582,8 +593,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.11.0` | exactly that release |
-| `0.11` | patch releases of 0.11 (recommended while bouncer is 0.x) |
+| `0.12.0` | exactly that release |
+| `0.12` | patch releases of 0.12 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

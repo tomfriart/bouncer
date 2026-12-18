@@ -393,12 +393,31 @@ func b2i(b bool) int {
 }
 
 // PutBan inserts the ban or replaces the one with the same network, and sets b.ID.
-func (s *Store) PutBan(b *Ban) error {
+func (s *Store) PutBan(b *Ban) error { return putBan(s.db, b) }
+
+// PutBans stores several bans in one transaction: all of them or none.
+func (s *Store) PutBans(bans []*Ban) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, b := range bans {
+		if err := putBan(tx, b); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func putBan(q interface {
+	QueryRow(string, ...any) *sql.Row
+}, b *Ban) error {
 	ev, _ := json.Marshal(b.EvidenceIDs)
 	if b.EvidenceIDs == nil {
 		ev = []byte("[]")
 	}
-	return s.db.QueryRow(`INSERT INTO bans(network,source,rule,reason,note,created,expires,active,unbanned,evidence,strikes,started,handset) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+	return q.QueryRow(`INSERT INTO bans(network,source,rule,reason,note,created,expires,active,unbanned,evidence,strikes,started,handset) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
 	  ON CONFLICT(network) DO UPDATE SET source=excluded.source, rule=excluded.rule, reason=excluded.reason, note=excluded.note,
 	  created=excluded.created, expires=excluded.expires, active=excluded.active, unbanned=excluded.unbanned, evidence=excluded.evidence,
 	  strikes=excluded.strikes, started=excluded.started, handset=excluded.handset

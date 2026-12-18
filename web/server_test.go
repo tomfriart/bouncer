@@ -773,3 +773,28 @@ func TestSettingsTrapNameCoversSite(t *testing.T) {
 		t.Fatalf("got %d %s", w.Code, w.Body)
 	}
 }
+
+func TestDismissProtectedHit(t *testing.T) {
+	v := setup(t)
+	var evs []event.Event
+	for i := 0; i < 5; i++ {
+		evs = append(evs, event.Event{Time: now() - int64(10*(5-i)), Kind: event.SSH, IP: "192.0.2.77", Detail: "root", Source: "sshd"})
+	}
+	v.st.AddEvents("sshd", "1", evs)
+	if _, err := v.eng.Evaluate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if w := v.do("POST", "/api/v1/pending/dismiss", `{"network":"203.0.113.9"}`, lan, nil); w.Code != 404 {
+		t.Fatalf("not listed: %d %s", w.Code, w.Body)
+	}
+	if w := v.do("POST", "/api/v1/pending/dismiss", `{"network":"192.0.2.77"}`, lan, nil); w.Code != 200 {
+		t.Fatalf("got %d %s", w.Code, w.Body)
+	}
+	var p struct {
+		Protected []store.Decision `json:"protected"`
+	}
+	v.get(t, "/api/v1/pending", &p)
+	if len(p.Protected) != 0 {
+		t.Fatalf("still listed: %+v", p.Protected)
+	}
+}

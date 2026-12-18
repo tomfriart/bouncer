@@ -46,12 +46,6 @@ a { color: var(--blue); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 
-/* the barrier band: the one decorative element, red and white like the icon */
-.band {
-  height: 8px;
-  background: repeating-linear-gradient(-45deg, var(--red) 0 18px, #fff 18px 36px);
-}
-
 .top { display: flex; flex-wrap: wrap; gap: .5rem 2rem; align-items: end; justify-content: space-between; padding: 1.4rem 2rem .6rem; }
 .sub { margin: .15rem 0 0; color: var(--ink-2); }
 .status { margin: 0; color: var(--ink-2); }

@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"bouncer/detect"
+	"bouncer/engine"
 	"bouncer/event"
 	"bouncer/geo"
 	"bouncer/home"
@@ -1211,4 +1213,28 @@ func trapsCoverSites(traps, sites []string) error {
 		}
 	}
 	return nil
+}
+
+// dismissProtected hides a "would be banned, but protected" row until its
+// network does something new.
+func (s *Server) dismissProtected(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Network string `json:"network"`
+	}
+	if !decodeMax(w, r, &in, 4096) {
+		return
+	}
+	n, err := s.network(in.Network)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := s.eng.DismissProtected(n); errors.Is(err, engine.ErrNotListed) {
+		writeErr(w, 404, err.Error())
+		return
+	} else if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"dismissed": n})
 }

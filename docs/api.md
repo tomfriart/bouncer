@@ -96,6 +96,11 @@ id, oldest first; use the last id you got as the next `after`. `kind` is one of 
 
 In dry run: `{"wouldBan": [...], "protected": [...]}`, decisions the rules made but didn't apply.
 
+### `POST /api/v1/pending/dismiss`
+
+`{"network": "192.0.2.77"}` hides a protected row until that address or range
+logs a new event. 404 when it isn't in the list.
+
 ## Bans
 
 ### `GET /api/v1/bans`
@@ -130,6 +135,22 @@ Lifts a ban. `404` when it isn't banned.
 `{"networks": ["203.0.113.5", "198.51.100.0/24"]}` lifts several bans at once (at most 20000), in one
 table update; their ban lengths start over. Answers `{"unbanned": 1, "missing": 1}`: `missing` counts
 those that weren't banned.
+
+### `GET /api/v1/bans/export`
+
+The current bans as a file: `{"bouncer": "0.12.0", "exported": 1797600000, "bans": [{"network": "203.0.113.5/32",
+"reason": "...", "note": "...", "expires": 1797700000}]}`; `expires` null is for good. `?format=txt` gives one
+address or range per line.
+
+### `POST /api/v1/bans/import`
+
+`{"name": "vps2.json", "text": "<the file>", "days": 30, "apply": false}`. `text` is an export, or a plain list (one
+address or range per line; the rest of a line and `#` comments are ignored) whose bans end after `days` (1–3650,
+default 30). Without `"apply": true` nothing changes. Answers `{"added": 2, "extended": 1, "skippedCount": 3,
+"skipped": [{"network": "192.0.2.77/32", "why": "..."}], "applied": false}` (at most 200 skipped shown; 50000
+entries, 8 MB per import). New bans are manual, reason `imported: …`, note `imported from <name>` (reason and
+note cut to 200 and 500 characters); an end more than 10 years ahead becomes 10 years. An address banned already
+keeps the later end. Applying is one transaction: all of it or nothing.
 
 ## Allowlist
 

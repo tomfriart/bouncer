@@ -314,6 +314,32 @@ function renderBans() {
   }).join("");
 }
 ["#fSource", "#fRule", "#fAge", "#fText"].forEach((s) => $(s).addEventListener("input", renderBans));
+// export and import of the ban list (a bouncer export, or one address per line)
+$("#banExport").addEventListener("click", () => { location.href = "/api/v1/bans/export"; });
+$("#banImport").addEventListener("click", () => $("#banImportFile").click());
+$("#banImportFile").addEventListener("change", async (ev) => {
+  const file = ev.target.files[0];
+  ev.target.value = "";
+  if (!file) return;
+  try {
+    const body = { name: file.name, text: await file.text() };
+    if (!body.text.trim().startsWith("{")) {
+      const d = prompt(`${file.name} is a plain list. How many days should its addresses stay banned?`, "30");
+      if (d === null) return;
+      body.days = Number(d.trim());
+      if (!Number.isInteger(body.days) || body.days < 1 || body.days > 3650) { toast("Give a whole number of days, from 1 to 3650.", true); return; }
+    }
+    const p = await api("POST", "/api/v1/bans/import", body);
+    const why = p.skipped.slice(0, 5).map((x) => `\n  ${fmtNet(x.network)}: ${x.why}`).join("") + (p.skippedCount > 5 ? `\n  and ${fmtN(p.skippedCount - 5)} more` : "");
+    const skip = p.skippedCount ? `\n\n${fmtN(p.skippedCount)} skipped:${why}` : "";
+    if (!p.added && !p.extended) { alert(`Nothing to import from ${file.name}.${skip}`); return; }
+    if (!confirm(`Import ${file.name}? ${fmtN(p.added)} new ${p.added === 1 ? "ban" : "bans"}, ${fmtN(p.extended)} made longer.${skip}`)) return;
+    const r = await api("POST", "/api/v1/bans/import", { ...body, apply: true });
+    toast(`Imported: ${fmtN(r.added)} new, ${fmtN(r.extended)} made longer.`);
+    loadBans();
+  } catch (e) { toast(e.message, true); }
+});
+
 $("#unbanShown").addEventListener("click", async () => {
   const nets = (state.shown || []).map((b) => b.network);
   if (!nets.length) return;
@@ -396,6 +422,14 @@ $("#editDlg").addEventListener("close", async () => {
   } catch (e) { toast(e.message, true); }
 });
 
+async function dismissProtected(tr) {
+  try {
+    await api("POST", "/api/v1/pending/dismiss", { network: tr.dataset.net });
+    tr.remove();
+    $("#protHits").hidden = !$("#protTable tbody tr");
+  } catch (e) { toast(e.message, true); }
+}
+
 // would-ban lists: dry run, and protected hits
 async function loadPending() {
   try {
@@ -406,11 +440,12 @@ async function loadPending() {
       `<tr data-net="${esc(d.network)}"><td class="net">${esc(fmtNet(d.network))}</td><td>${esc(ruleName(d.rule))}</td><td>${esc(d.reason)}</td><td>${esc(fmtTime(d.time))}</td></tr>`).join("");
     $("#protHits").hidden = !p.protected.length;
     $("#protTable tbody").innerHTML = p.protected.map((d) =>
-      `<tr data-net="${esc(d.network)}"><td class="net">${esc(fmtNet(d.network))}</td><td>${esc(ruleName(d.rule))}</td><td>${esc(d.reason)}</td><td>would ban, protected: ${esc(fmtNets(d.protected))}</td></tr>`).join("");
+      `<tr data-net="${esc(d.network)}"><td class="net">${esc(fmtNet(d.network))}</td><td>${esc(ruleName(d.rule))}</td><td>${esc(d.reason)}</td><td>would ban, protected: ${esc(fmtNets(d.protected))}</td><td class="actions"><button class="small" data-act="dismiss">Dismiss</button></td></tr>`).join("");
   } catch (e) { toast(e.message, true); }
 }
 ["#pendingTable", "#protTable"].forEach((t) => $(t + " tbody").addEventListener("click", (ev) => {
   const tr = ev.target.closest("tr[data-net]");
+  if (tr && ev.target.closest("[data-act=dismiss]")) { dismissProtected(tr); return; }
   if (tr) openDetail(tr.dataset.net);
 }));
 

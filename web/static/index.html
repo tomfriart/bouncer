@@ -11,13 +11,12 @@
 <meta name="theme-color" content="#1b2a41">
 </head>
 <body>
-<div class="band" aria-hidden="true"></div>
 <header class="top">
   <div class="brand">
     <img class="logo" src="logo.svg" alt="" width="80" height="80">
     <div>
       <h1>bouncer</h1>
-      <p class="sub">Keeps repeat attackers off this server</p>
+      <p class="sub">Keeps repeat attackers off your servers</p>
     </div>
   </div>
   <div class="health">
@@ -127,7 +126,8 @@
   </div>
   <div id="protHits" class="pending" hidden>
     <h2>Would be banned, but protected</h2>
-    <div class="scroll"><table id="protTable"><thead><tr><th>Address or range</th><th>Rule</th><th>Why</th><th>Protected by</th></tr></thead><tbody></tbody></table></div>
+    <p class="muted">Dismiss a row to hide it until that address does something new.</p>
+    <div class="scroll"><table id="protTable"><thead><tr><th>Address or range</th><th>Rule</th><th>Why</th><th>Protected by</th><th><span class="sr">Actions</span></th></tr></thead><tbody></tbody></table></div>
   </div>
 
   <div class="bar filters">
@@ -137,6 +137,9 @@
     <label class="grow">Search <input id="fText" type="search" placeholder="address, country, reason or note"></label>
     <span id="banCount" class="muted"></span>
     <button id="unbanShown" class="small danger" type="button" hidden>Unban all shown</button>
+    <button id="banExport" class="small" type="button">Download list</button>
+    <button id="banImport" class="small" type="button">Import list</button>
+    <input id="banImportFile" type="file" accept=".json,.txt,.csv,application/json,text/plain" hidden>
   </div>
   <div class="scroll">
     <table id="banTable" class="bans">

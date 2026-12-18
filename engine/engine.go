@@ -109,6 +109,7 @@ type Engine struct {
 	mu           sync.Mutex // serialises Evaluate/Reconcile with actions from the web page
 	pending      []store.Decision
 	protected    []store.Decision // protected hits of the latest run
+	newestEvent  int64            // the newest event id the rules have seen
 	offHits      []OffHit         // what the latest run would ban but for services with bouncer off
 	lastCheck    int64
 	lastNew      int
@@ -278,6 +279,10 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 		}
 		out = append(out, d)
 	}
+	for _, ev := range evs {
+		e.newestEvent = max(e.newestEvent, ev.ID)
+	}
+	e.protected = e.undismissed(e.protected, evs)
 	e.lastCheck, e.lastNew = now, 0
 	if !listOnly {
 		for _, d := range out {
