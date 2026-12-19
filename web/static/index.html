@@ -416,6 +416,22 @@
       <button type="button" data-clear="discord" class="danger">Remove Discord</button>
     </div>
   </form>
+  <form id="pangolin" class="settings">
+    <fieldset>
+      <legend>Pangolin</legend>
+      <p class="muted">Optional: without a key bouncer never contacts Pangolin. With an Integration API key bouncer reads your Pangolin resources and sites every 5 minutes, only reading. Their names count as your sites, and an offline site or unhealthy resource is reported. Pangolin must publish its API port on the VPS itself only (127.0.0.1:3003). The key is not shown again; leave it empty to keep it.</p>
+      <label>API address <input name="url" type="url" placeholder="http://127.0.0.1:3003/v1" autocomplete="off"></label>
+      <label>Organization id (optional) <input name="org" autocomplete="off"></label>
+      <label>API key <input name="key" type="password" autocomplete="off"></label>
+      <p id="pangolinState" class="muted"></p>
+      <ul id="pangolinList" class="pangolin"></ul>
+    </fieldset>
+    <div class="bar">
+      <button class="primary">Save Pangolin</button>
+      <button type="button" data-pg="test">Read now</button>
+      <button type="button" data-pg="remove" class="danger">Disconnect</button>
+    </div>
+  </form>
   <div id="remove" class="settings">
     <fieldset>
       <legend>Remove bouncer</legend>

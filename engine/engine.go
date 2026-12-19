@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/netip"
 	"slices"
 	"sort"
@@ -84,7 +85,8 @@ type Engine struct {
 	Countries func(codes []string) (v4, v6 []netip.Prefix, err error)
 	// Country returns an address's country code, for alerts (geo.DB.Country)
 	Country func(ip string) string
-	PageURL string // the page, for links in messages; "" when unknown
+	PageURL string       // the page, for links in messages; "" when unknown
+	Client  *http.Client // for Pangolin's API; nil: a default client
 	// EnvProtectHosts: the host names of PROTECT; the page adds its own
 	EnvProtectHosts []string
 	// Mail: the mail providers' networks, allowed only while 25/tcp is a service
@@ -135,6 +137,7 @@ type Engine struct {
 	// Checks: per source name, how to check that the program writing its log runs
 	Checks   map[string]Check
 	loopAt   atomic.Int64 // when the 1 s loop last finished a step
+	pangolin pangolinWatch
 	kick     chan struct{}
 	kickOnce sync.Once
 }
@@ -672,6 +675,7 @@ func (e *Engine) summary(since int64, save bool) alerts.Summary {
 // problems are what is wrong right now, one sentence each, for the summary.
 func (e *Engine) problems() []string {
 	var out []string
+	out = append(out, e.pangolinProblems()...)
 	if e.Off() {
 		out = append(out, "bouncer is turned off: nothing is banned.")
 	}
@@ -900,6 +904,9 @@ func (e *Engine) step(ctx context.Context, i int) {
 	e.addFailed = false
 	if i%300 == 0 {
 		e.Detect(ctx)
+	}
+	if i%pangolinEvery == 0 {
+		e.readPangolinSoon(ctx)
 	}
 	n, err := e.collect(ctx)
 	if err != nil {

@@ -287,7 +287,7 @@ func run(log *slog.Logger) error {
 	bl := &blocklist.Manager{St: st, Client: client, UA: ua, Now: now, Log: log}
 	eng = &engine.Engine{St: st, Sources: sources, Home: res, Alerts: al, Lists: bl.Lists,
 		LogGroup: uint16(group), Log: log, Now: now, Listening: listening, Countries: g.Networks, Country: g.Country,
-		EnvProtectHosts: hosts, PageURL: pageURL(listen), Sites: sites, Served: served, Paths: paths,
+		EnvProtectHosts: hosts, PageURL: pageURL(listen), Sites: sites, Served: served, Paths: paths, Client: client,
 		SourcePorts: sourcePorts(sshPort, webPort), OffLogGroup: uint16(offGroup)}
 	if group == 0 && offGroup > 0 { // its own reader
 		eng.OffLog = &readers.NFLog{Group: uint16(offGroup), Log: log}

@@ -191,6 +191,8 @@ footer { padding: 1rem 2rem 2rem; color: var(--ink-2); font-size: .85rem; }
 .notice ul.learn { list-style: none; padding-left: 0; }
 .learn li { margin: .4rem 0; }
 .learn li button { margin-left: .5rem; }
+ul.pangolin { list-style: none; padding-left: 0; margin: .3rem 0 0; columns: 2 20rem; }
+ul.pangolin li { margin: .15rem 0; break-inside: avoid; }
 a.button { display: inline-block; text-decoration: none; border-radius: 4px; padding: .4rem .85rem; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
 .settings label { display: block; margin: .5rem 0; }
 .settings p.off { color: var(--ink-2); }

@@ -236,6 +236,27 @@ logins, a scanner tool), the countries they came from, and the active bans,
 those that ended and the packets dropped. Nothing to say, no message. *Send
 summary to Discord* (or ntfy) under Alerts sends it right away.
 
+### Pangolin's API
+
+Optional: without a key bouncer never contacts Pangolin and works as before.
+With Pangolin's Integration API bouncer reads your resources and sites every 5
+minutes, with GET requests only: every resource name counts as one of your
+sites (also when it is switched off), and an offline site or a resource
+Pangolin finds unhealthy is reported in an alert and in the morning summary.
+Settings → Pangolin shows them.
+
+1. In Pangolin's `config/config.yml`: `flags: enable_integration_api: true`.
+2. Publish the API port on the VPS itself only, in Pangolin's
+   `docker-compose.yml` under the `pangolin` service:
+   `ports: ["127.0.0.1:3003:3003"]`. bouncer runs on the host network and
+   reaches it at `http://127.0.0.1:3003/v1`; nothing else can.
+3. `docker compose up -d pangolin`.
+4. In Pangolin, Organization → API Keys: create a key that may only list
+   resources and sites. A server-wide (root) key works too, but can change
+   everything.
+5. In bouncer, Settings → Pangolin: paste the key, *Save Pangolin*. The key is
+   kept in bouncer's database and never shown again; *Disconnect* deletes it.
+
 ### Logs and their rotation
 
 The Logs tab shows each log bouncer reads as it is written: the last 200 lines,
@@ -616,8 +637,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.15.0` | exactly that release |
-| `0.15` | patch releases of 0.15 (recommended while bouncer is 0.x) |
+| `0.16.0` | exactly that release |
+| `0.16` | patch releases of 0.16 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

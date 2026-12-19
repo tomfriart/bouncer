@@ -99,7 +99,7 @@ function showTab(name, push = false) {
   if (name === "activity") loadActivity();
   if (name === "allow") { loadAllow(); loadMail(); }
   if (name === "services") loadServices();
-  if (name === "settings") { loadSettings(); loadEnvProtect(); loadNotify(); }
+  if (name === "settings") { loadSettings(); loadEnvProtect(); loadNotify(); loadPangolin(); }
   if (name === "blocklists") { loadBlocklists(); loadCountries(); }
   if (name === "bans") loadBans();
   if (name === "logs") loadLogs();
@@ -1507,3 +1507,56 @@ function nth(n) {
   const s = n % 100 >= 11 && n % 100 <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th");
   return n + s;
 }
+
+// Pangolin: the connection and what the last read found
+function showPangolin(p) {
+  const f = $("#pangolin"), st = p.state || {}, snap = st.snapshot || {};
+  f.url.value = p.url || "";
+  f.org.value = p.org || "";
+  const res = snap.resources || [], sites = snap.sites || [];
+  let line;
+  if (!p.keySet) line = "Not connected.";
+  else if (!snap.at && !st.error) line = "Connected; not read yet.";
+  else {
+    const off = res.filter((r) => !r.enabled).length, down = sites.filter((s) => !s.online).length;
+    line = snap.at ? `Read ${fmtTime(snap.at)}: ${res.length} resource${res.length === 1 ? "" : "s"}${off ? ` (${off} switched off)` : ""}, ${sites.length} site${sites.length === 1 ? "" : "s"}${down ? ` (${down} offline)` : sites.length ? ", all online" : ""}${snap.org ? `, organization ${snap.org}` : ""}.` : "";
+    if (st.error) line += ` Last read failed: ${st.error}.`;
+  }
+  $("#pangolinState").textContent = line;
+  const ul = $("#pangolinList");
+  ul.replaceChildren();
+  for (const r of res) {
+    const li = document.createElement("li");
+    const bad = r.enabled && (r.health === "offline" || r.health === "degraded");
+    li.textContent = `${r.name}${r.domain ? ` · ${r.domain}` : ""} · ${r.enabled ? (r.health || "on") : "switched off"}`;
+    if (bad) li.className = "bad";
+    if (!r.enabled) li.className = "muted";
+    ul.append(li);
+  }
+}
+async function loadPangolin() {
+  try { showPangolin(await api("GET", "/api/v1/pangolin")); } catch (e) { toast(e.message, true); }
+}
+$("#pangolin").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target, body = { url: f.url.value.trim(), org: f.org.value.trim() };
+  if (f.key.value.trim()) body.key = f.key.value.trim();
+  try {
+    await api("PUT", "/api/v1/pangolin", body);
+    f.key.value = "";
+    showPangolin(await api("POST", "/api/v1/pangolin/test", {}));
+    toast("Saved; Pangolin was read.");
+  } catch (e) { toast(e.message, true); loadPangolin(); }
+});
+$("#pangolin").addEventListener("click", async (ev) => {
+  const a = ev.target.dataset.pg;
+  if (!a) return;
+  try {
+    if (a === "test") { const p = await api("POST", "/api/v1/pangolin/test", {}); showPangolin(p); toast(p.state && p.state.error ? "Pangolin can't be read." : "Pangolin was read.", !!(p.state && p.state.error)); }
+    if (a === "remove") {
+      if (!confirm("Disconnect Pangolin? The key is deleted from bouncer.")) return;
+      showPangolin(await api("PUT", "/api/v1/pangolin", { url: "", key: "", org: "" }));
+      toast("Disconnected.");
+    }
+  } catch (e) { toast(e.message, true); }
+});
