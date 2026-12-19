@@ -110,7 +110,7 @@ func listening() ([]services.Port, error) {
 // install knows the owner's sites before a Pangolin restart can make their
 // visitors look like name guessers, and who is using a site before their odd
 // 404 can look like a scan.
-func learnSites(st *store.Store, path string, sites *engine.Sites, served *engine.Served) {
+func learnSites(st *store.Store, path string, sites *engine.Sites, served *engine.Served, paths *engine.Paths) {
 	s, err := st.Settings()
 	if err != nil {
 		return
@@ -119,7 +119,7 @@ func learnSites(st *store.Store, path string, sites *engine.Sites, served *engin
 	if err != nil {
 		return
 	}
-	r := readers.WebRules{CatchAll: s.CatchAll, Routed: sites.Saw, Served: served.Saw}
+	r := readers.WebRules{CatchAll: s.CatchAll, Ignore: s.WebIgnore, Routed: sites.Saw, Served: served.Saw, Answered: paths.Saw}
 	for _, l := range lines {
 		readers.ParseTraefik(l, r)
 	}
@@ -248,11 +248,12 @@ func run(log *slog.Logger) error {
 	// the owner's site names: Traefik's routed requests (see engine.Sites)
 	sites := &engine.Sites{Now: now}
 	served := &engine.Served{Now: now}
+	paths := &engine.Paths{}
 	if err := sites.Load(st); err != nil {
 		log.Warn("read site names", "err", err)
 	}
 	if p := env("TRAEFIK_LOG", "/host/traefik/access.log"); p != "" {
-		learnSites(st, p, sites, served)
+		learnSites(st, p, sites, served, paths)
 		rules := &webRules{st: st}
 		logs = append(logs, web.LogFile{Name: "traefik", Path: p, Kind: kindOf(func(l string) (event.Event, bool) {
 			return readers.ParseTraefik(l, rules.get()) // without Routed: the page's view teaches no site names
@@ -263,7 +264,7 @@ func run(log *slog.Logger) error {
 			}
 			r := rules.get()
 			r.Routed = sites.Saw
-			r.Served = served.Saw
+			r.Served, r.Answered = served.Saw, paths.Saw
 			return readers.ParseTraefik(l, r)
 		}))
 	}
@@ -286,7 +287,7 @@ func run(log *slog.Logger) error {
 	bl := &blocklist.Manager{St: st, Client: client, UA: ua, Now: now, Log: log}
 	eng = &engine.Engine{St: st, Sources: sources, Home: res, Alerts: al, Lists: bl.Lists,
 		LogGroup: uint16(group), Log: log, Now: now, Listening: listening, Countries: g.Networks, Country: g.Country,
-		EnvProtectHosts: hosts, PageURL: pageURL(listen), Sites: sites, Served: served,
+		EnvProtectHosts: hosts, PageURL: pageURL(listen), Sites: sites, Served: served, Paths: paths,
 		SourcePorts: sourcePorts(sshPort, webPort), OffLogGroup: uint16(offGroup)}
 	if group == 0 && offGroup > 0 { // its own reader
 		eng.OffLog = &readers.NFLog{Group: uint16(offGroup), Log: log}

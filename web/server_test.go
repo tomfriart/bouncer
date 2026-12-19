@@ -482,6 +482,9 @@ func TestSettingsValidation(t *testing.T) {
 		`{"escalate":true,"secondDays":4000}`,
 		`{"probePaths":["/a b"]}`,
 		`{"rulesOff":["nope"]}`,
+		`{"burst":{"count":1,"seconds":2}}`, // one refusal is not a burst
+		`{"burst":{"count":8,"seconds":0}}`,
+		`{"burst":{"count":8,"seconds":61}}`,
 	} {
 		if w := v.do("PUT", "/api/v1/settings", bad, lan, nil); w.Code != 400 {
 			t.Errorf("%s got %d", bad, w.Code)

@@ -110,7 +110,10 @@ type Engine struct {
 	pending      []store.Decision
 	protected    []store.Decision // protected hits of the latest run
 	newestEvent  int64            // the newest event id the rules have seen
-	offHits      []OffHit         // what the latest run would ban but for services with bouncer off
+	Paths        *Paths           // answered paths: learned patterns never cover them
+	suggestions  []Suggestion     // suggested probe patterns of the latest learning
+	learnedAt    int64
+	offHits      []OffHit // what the latest run would ban but for services with bouncer off
 	lastCheck    int64
 	lastNew      int
 	lastRest     [32]byte       // the last full write, without its bans
@@ -776,6 +779,9 @@ func (e *Engine) step(ctx context.Context, i int) {
 		if err := e.Reconcile(ctx); err != nil {
 			e.Log.Warn("reconcile", "err", err)
 		}
+	}
+	if err := e.Learn(); err != nil {
+		e.Log.Warn("learning probe patterns", "err", err)
 	}
 	if full {
 		if e.Alerts != nil {

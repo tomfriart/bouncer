@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bouncer/engine"
 	"bouncer/event"
 	"bouncer/firewall"
 	"bouncer/readers"
@@ -172,5 +173,22 @@ func TestWebRulesTrapNamesOff(t *testing.T) {
 		if !ok || ev.Kind != event.Probe {
 			t.Fatalf("%v %+v", ok, ev)
 		}
+	}
+}
+
+// At start the answered paths are read back from the end of Traefik's log, so
+// a learned probe pattern can't cover them after a restart.
+func TestLearnSitesFillsPaths(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	log := filepath.Join(t.TempDir(), "access.log")
+	os.WriteFile(log, []byte(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":200,"RequestPath":"/api/health","StartUTC":"2026-12-18T20:24:05Z"}`+"\n"), 0o644)
+	paths := &engine.Paths{}
+	learnSites(st, log, &engine.Sites{}, &engine.Served{}, paths)
+	if !paths.Snapshot().Covers("/api/health") {
+		t.Fatal("not filled")
 	}
 }

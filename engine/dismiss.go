@@ -99,3 +99,6 @@ func (e *Engine) undismissed(hits []store.Decision, evs []detect.Stored) []store
 	}
 	return out
 }
+
+// ErrNotSuggested: the pattern is not among the suggestions.
+var ErrNotSuggested = errors.New("not suggested")

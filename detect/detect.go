@@ -22,6 +22,12 @@ type Threshold struct {
 	Minutes int `json:"minutes"`
 }
 
+// Burst is a count within seconds: refused web requests fired at once.
+type Burst struct {
+	Count   int `json:"count"`
+	Seconds int `json:"seconds"`
+}
+
 type Settings struct {
 	DryRun     bool      `json:"dryRun"`
 	ScanPorts  Threshold `json:"scanPorts"`  // distinct closed ports
@@ -49,7 +55,9 @@ type Settings struct {
 	NoHostOwn  Threshold `json:"nohostOwn"`
 	CatchAll   []string  `json:"catchAll"`  // Traefik router names that mean "no site matched"
 	TrapName   Threshold `json:"trapName"`  // requests for trap names
+	Burst      Burst     `json:"burst"`     // refused web requests within seconds
 	TrapNames  []string  `json:"trapNames"` // host names nobody has a reason to ask for; "*.x" covers every name under x
+	LearnAuto  bool      `json:"learnAuto"` // add suggested probe patterns by themselves
 	Exploit    Threshold `json:"exploit"`
 	Exploits   []string  `json:"exploits"`
 	Agent      Threshold `json:"agent"`
@@ -71,7 +79,7 @@ type Settings struct {
 
 // RuleKeys: the rules that can be switched off, by setting name
 var RuleKeys = []string{"scanPorts", "scanEvents", "trap", "ssh", "sshUser", "probe", "exploit", "agent", "nohost", "nohostOwn",
-	"web", "login", "multi", "range", "trapName"}
+	"web", "login", "multi", "range", "trapName", "burst"}
 
 // Off reports whether the rule with this setting name is switched off.
 func (s Settings) Off(key string) bool {
@@ -95,7 +103,7 @@ var DefaultSettings = Settings{DryRun: true,
 	ProbePaths: readers.DefaultProbePaths, WebIgnore: readers.DefaultIgnore,
 	Trap: Threshold{1, 60}, TrapPorts: DefaultTrapPorts, NoHost: Threshold{2, 60}, CatchAll: []string{}, OwnDomains: []string{}, NoHostOwn: Threshold{10, 10},
 	Exploit: Threshold{1, 60}, Exploits: readers.DefaultExploits, Agent: Threshold{1, 60}, Agents: readers.DefaultAgents,
-	SSHUser: Threshold{1, 60}, SSHUsers: DefaultSSHUsers, Multi: Threshold{2, 60}, TrapName: Threshold{1, 60}, TrapNames: []string{},
+	SSHUser: Threshold{1, 60}, SSHUsers: DefaultSSHUsers, Multi: Threshold{2, 60}, TrapName: Threshold{1, 60}, TrapNames: []string{}, Burst: Burst{10, 2},
 	WebCodes: readers.DefaultCodes, ScanRate: 10, ScanBurst: 20, Protect: []string{}, Countries: []string{}, CountryMode: "block", RulesOff: []string{}}
 
 // Stored is an event with its database id.
@@ -363,6 +371,25 @@ func Evaluate(in Input) []Decision {
 		})
 		return out
 	}
+	// refused web requests of any kind, for the burst rule; unknown names
+	// only while routing works
+	refused := func(k netip.Prefix) []Stored {
+		var out []Stored
+		for _, kind := range []event.Kind{event.Web, event.Probe, event.Exploit, event.Agent, event.NoHost, event.TrapName} {
+			for _, s := range byKind[kind][k] {
+				if kind != event.NoHost || unknown(s) {
+					out = append(out, s)
+				}
+			}
+		}
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].Time != out[j].Time {
+				return out[i].Time < out[j].Time
+			}
+			return out[i].ID < out[j].ID
+		})
+		return out
+	}
 	rules := []rule{
 		{"scan", "%d connections to %d closed ports within %d minutes", of(event.Scan), st.ScanPorts, detail, true, nil, "scanPorts"},
 		{"scan", "%d connections to closed ports within %d minutes", of(event.Scan), st.ScanEvents, nil, false, nil, "scanEvents"},
@@ -411,6 +438,13 @@ func Evaluate(in Input) []Decision {
 				reason += ": " + strings.Join(names, ", ")
 			}
 			e.add(k, r.name, reason, w)
+		}
+		if b := st.Burst; b.Count > 0 && b.Seconds > 0 && !st.Off("burst") {
+			win := int64(b.Seconds)
+			accept := func(w []Stored) bool { return refusedOver(in.Served, 2)(k, w, win) } // a page with missing images loads others too
+			if w, n := window(refused(k), win, b.Count, nil, accept); w != nil {
+				e.add(k, "burst", singular(fmt.Sprintf("%d refused web requests within %d seconds", n, b.Seconds)), w)
+			}
 		}
 	}
 	return e.out
@@ -569,11 +603,17 @@ func ownDomain(host string, domains []string) bool {
 // (a Plex TV asking for something it may not have) gets the odd 404 among many
 // answers; a scanner gets almost nothing but refusals.
 func mostlyRefused(served func(netip.Prefix, int64, int64) int) func(netip.Prefix, []Stored, int64) bool {
+	return refusedOver(served, 1)
+}
+
+// refusedOver: the refused requests are more than times the answered ones of
+// the address in the same stretch.
+func refusedOver(served func(netip.Prefix, int64, int64) int, times int) func(netip.Prefix, []Stored, int64) bool {
 	return func(k netip.Prefix, w []Stored, win int64) bool {
 		if served == nil {
 			return true
 		}
 		last := w[len(w)-1].Time
-		return len(w) > served(k, last-win+1, last)
+		return len(w) > times*served(k, last-win+1, last)
 	}
 }

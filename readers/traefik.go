@@ -28,6 +28,9 @@ type WebRules struct {
 	// Served, when set, hears the address of each request a site answered
 	// (below 400): someone using the site, whatever else they ask for
 	Served func(ip string, at int64)
+	// Answered: a path (lower case, no query) a site answered with a status
+	// below 400; learned probe patterns never cover one
+	Answered func(path string, at int64)
 }
 
 // SiteName is a request's host name as sites are compared: lower case, no port.
@@ -156,6 +159,7 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 		ClientHost       string
 		RequestPath      string
 		RequestHost      string
+		RequestMethod    string
 		RouterName       string
 		DownstreamStatus int
 		StartUTC         string
@@ -185,6 +189,9 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	if !noSite && answered && in.DownstreamStatus < 400 && r.Served != nil {
 		r.Served(ev.IP, ev.Time)
 	}
+	if !noSite && answered && in.DownstreamStatus < 400 && r.Answered != nil && !ignoredPath(path, r.Ignore) {
+		r.Answered(strings.ToLower(path), ev.Time)
+	}
 	decoded := full
 	if d, err := url.PathUnescape(full); err == nil {
 		decoded = strings.ToValidUTF8(d, "�")
@@ -203,6 +210,11 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	}
 	if _, ok := firstIn(strings.ToLower(in.UserAgent), r.Agents); ok {
 		ev.Kind, ev.Detail = event.Agent, cut(strings.ToValidUTF8(in.UserAgent, "�"), maxDetail)
+		return ev, true
+	}
+	// a made-up method that is refused: no browser or app sends one
+	if m := strings.ToUpper(in.RequestMethod); m != "" && !knownMethods[m] && (noSite || slices.Contains(methodRefused, in.DownstreamStatus)) {
+		ev.Kind, ev.Detail = event.Probe, cut("method "+m, maxDetail)
 		return ev, true
 	}
 	ignored := false
@@ -243,6 +255,36 @@ func IsTrapName(host string, names []string) bool {
 				return true
 			}
 		} else if n != "" && host == n {
+			return true
+		}
+	}
+	return false
+}
+
+// knownMethods: HTTP's own methods, and those of WebDAV, CalDAV, CardDAV and
+// HTTP/2's connection preface. Anything else that a server refuses is a probe.
+var knownMethods = map[string]bool{
+	"GET": true, "HEAD": true, "POST": true, "PUT": true, "DELETE": true, "PATCH": true,
+	"OPTIONS": true, "CONNECT": true, "TRACE": true, "PRI": true, "QUERY": true,
+	"PROPFIND": true, "PROPPATCH": true, "MKCOL": true, "COPY": true, "MOVE": true,
+	"LOCK": true, "UNLOCK": true, "REPORT": true, "SEARCH": true, "MKCALENDAR": true,
+	"MKACTIVITY": true, "CHECKOUT": true, "MERGE": true, "ACL": true, "BIND": true,
+	"UNBIND": true, "REBIND": true, "ORDERPATCH": true, "MKREDIRECTREF": true,
+	"UPDATEREDIRECTREF": true, "VERSION-CONTROL": true, "UPDATE": true, "LABEL": true,
+	"MKWORKSPACE": true, "BASELINE-CONTROL": true, "CHECKIN": true, "UNCHECKOUT": true,
+	"PURGE": true, "BAN": true, "LINK": true, "UNLINK": true, "SUBSCRIBE": true, "UNSUBSCRIBE": true,
+	"NOTIFY": true, "M-SEARCH": true, "MKADDRESSBOOK": true,
+}
+
+// methodRefused: the answers that show a server didn't know a method or path.
+// A 401 (a login that ran out) or a server error says nothing about it.
+var methodRefused = []int{400, 403, 404, 405, 501}
+
+// ignoredPath reports whether path starts with one of the ignore prefixes.
+func ignoredPath(path string, ignore []string) bool {
+	p := strings.ToLower(path)
+	for _, ig := range ignore {
+		if ig = strings.TrimSpace(ig); ig != "" && strings.HasPrefix(p, strings.ToLower(ig)) {
 			return true
 		}
 	}

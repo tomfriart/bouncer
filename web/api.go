@@ -905,6 +905,9 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 			return fmt.Errorf("%s: the window must be between 1 minute and 7 days", t.name)
 		}
 	}
+	if b := st.Burst; b.Count < 0 || b.Count == 1 || b.Count > 1000 || (b.Count > 0 && (b.Seconds < 1 || b.Seconds > 60)) {
+		return fmt.Errorf("burst: give a count of 0 (off) or 2 to 1000, within 1 to 60 seconds")
+	}
 	if st.RangeIPs < 0 || st.RangeIPs == 1 || st.RangeIPs > 256 {
 		return fmt.Errorf("range: the number of banned addresses must be 0 (off) or between 2 and 256")
 	}

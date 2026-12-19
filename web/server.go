@@ -65,6 +65,8 @@ func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, g *geo.
 	mux.HandleFunc("POST /api/v1/bans/unban", s.unbanMany)
 	mux.HandleFunc("GET /api/v1/bans/export", s.exportBans)
 	mux.HandleFunc("POST /api/v1/bans/import", s.importBans)
+	mux.HandleFunc("GET /api/v1/suggestions", s.suggestions)
+	mux.HandleFunc("POST /api/v1/suggestions", s.actOnSuggestion)
 	mux.HandleFunc("GET /api/v1/allow", s.listAllow)
 	mux.HandleFunc("POST /api/v1/allow", s.addAllow)
 	mux.HandleFunc("DELETE /api/v1/allow", s.delAllow)

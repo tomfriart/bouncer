@@ -152,6 +152,14 @@ entries, 8 MB per import). New bans are manual, reason `imported: …`, note `im
 note cut to 200 and 500 characters); an end more than 10 years ahead becomes 10 years. An address banned already
 keeps the later end. Applying is one transaction: all of it or nothing.
 
+### `GET /api/v1/suggestions`, `POST /api/v1/suggestions`
+
+`{"suggestions": [{"pattern": "/env.js", "addresses": 7, "networks": 6, "examples": ["/env.js"], "last": 1797600000}],
+"learned": [{"pattern": "/x/", "time": 1797600000, "addresses": 4}]}`: probe patterns learned from banned scanners
+(worked out every 10 minutes), and the last ones added by themselves (`learnAuto`). POST
+`{"pattern": "/env.js", "action": "add"}` puts a suggestion on the probe list; `"action": "never"` keeps it from being
+suggested again. 404 when it isn't suggested.
+
 ## Allowlist
 
 ### `GET /api/v1/allow`
@@ -221,10 +229,10 @@ exempt them from country blocking?". `exempt: false` keeps country blocking on t
 
 All rule settings. Each rule is `{"count": n, "minutes": m}`; count 0 turns it off:
 `scanPorts`, `scanEvents`, `ssh`, `probe`, `web`, `login`, `trap`, `nohost`, `exploit`,
-`agent`, `sshUser`, `multi`, `nohostOwn` (unknown names under `ownDomains`), `trapName` (requests for `trapNames`). Lists: `ownDomains`, `trapNames` (names or `*.name`), `probePaths`, `webIgnore`, `trapPorts`, `catchAll`,
+`agent`, `sshUser`, `multi`, `nohostOwn` (unknown names under `ownDomains`), `trapName` (requests for `trapNames`). `burst` is `{"count": 10, "seconds": 2}` (2–1000 within 1–60 seconds, 0 off). `learnAuto` (false): add suggested probe patterns by themselves. Lists: `ownDomains`, `trapNames` (names or `*.name`), `probePaths`, `webIgnore`, `trapPorts`, `catchAll`,
 `exploits`, `agents`, `sshUsers`, `webCodes`, `protect`, `countries`. `countryMode`: `block` (drop the countries) or `allow` (drop every other country). Others: `dryRun`,
 `rangeIPs`, `rangeDays`, `escalate`, `firstDays`, `secondDays`, `scanRate`, `scanBurst`. `rulesOff`: the rules switched off,
-by setting name (`scanPorts` … `trapName`, and `range`); they keep their numbers.
+by setting name (`scanPorts` … `trapName`, `burst` and `range`); they keep their numbers.
 
 ### `GET /api/v1/settings/defaults`
 

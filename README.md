@@ -86,6 +86,23 @@ and servers can make mistakes:
   bans it adds and makes longer, and what it skips: protected addresses, ended
   bans and addresses already banned for at least as long. Imported bans count
   as added by hand, keep their end date, and never shorten a ban.
+- **Learning probe patterns:** every 10 minutes bouncer looks at the "not
+  found" paths of the last 30 days. A path becomes a suggestion (Settings, top)
+  when addresses banned by a clear rule (probe, exploit string, scanner tool,
+  trap port or name, SSH, port scan) asked for it from at least 3 different
+  networks. A probe pattern matches every path that starts with it, so a
+  suggestion must not start any path a user asked for or any of your sites
+  answered (bouncer remembers answered paths since it started, and reads back
+  the end of Traefik's log at start). Only files (`/env.js`) and hidden or
+  deeper folders (`/.config/gcloud/`, `/app/assets/`) are suggested, never a
+  bare word like `/api`. *Add* puts one on the probe list, *Never suggest*
+  drops it for good. With *Add suggested probe patterns by themselves* on (off
+  by default), bouncer adds up to 5 per run itself, only those that look like
+  scanner targets (hidden files and folders, `.env`, `.sql`, `.bak`, `.zip`,
+  `.php` and the like), and lists the last few under the probe list; the rest
+  waits for you. Bans by the weaker rules (web errors, unknown names, bursts,
+  ranges), and probe bans only learned patterns explain, never teach it, so it
+  can't feed on its own results.
 - **Remembered choices:** the Statistics period, the Activity filter and the log
   last opened are kept by bouncer, so every browser opens on them.
 - **Probe patterns that match a file ending** (`*.php`, `*.zip`) count only when the
@@ -472,9 +489,10 @@ reached in. These defaults apply until you change them.
 
 | Setting | Default | |
 |---|---|---|
-| Probe paths | 1 within 60 minutes | requests for paths on the probe list |
+| Probe paths | 1 within 60 minutes | requests for paths on the probe list, and requests with a made-up HTTP method (such as `ODGF`; WebDAV and CalDAV methods are real) answered 400, 403, 404, 405 or 501, also on ignored paths |
 | Exploit strings | 1 within 60 minutes | requests with a string from the list in the path or query, after decoding |
 | Scanner tools | 1 within 60 minutes | requests whose User-Agent contains a name from the list |
+| Burst | 10 within 2 seconds | refused web requests of any kind (errors, probes, unknown names…) fired at once, when they are more than twice the answered requests of that address in that time. Scanners send a dozen in a second; people don't |
 | Unknown sites | 2 within 60 minutes | requests no router took, or a catch-all router took |
 | Unknown names under your domains | 10 within 10 minutes | the same, for names under *Your domains* |
 | Your domains | none | domains of yours, such as `example.com`; covers every name under them |
@@ -593,8 +611,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.12.1` | exactly that release |
-| `0.12` | patch releases of 0.12 (recommended while bouncer is 0.x) |
+| `0.13.0` | exactly that release |
+| `0.13` | patch releases of 0.13 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

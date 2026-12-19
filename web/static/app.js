@@ -19,7 +19,7 @@ const KIND_NAMES = { scan: "port scan", ssh: "SSH login", probe: "probe", web: "
 const slot = (k) => { const i = KIND_ORDER.indexOf(k); return "s" + (i < 0 ? 8 : i + 1); };
 const kindName = (k) => KIND_NAMES[k] || k;
 const RULE_NAMES = { scan: "port scan", ssh: "SSH", probe: "probe", web: "web errors", login: "Pangolin login", range: "bad range",
-  trap: "trap port", nohost: "no matching site", exploit: "exploit string", agent: "scanner tool", sshuser: "unused user name", multi: "several kinds", owndomain: "unknown name under your domains", trapname: "trap name" };
+  trap: "trap port", nohost: "no matching site", exploit: "exploit string", agent: "scanner tool", sshuser: "unused user name", multi: "several kinds", owndomain: "unknown name under your domains", trapname: "trap name", burst: "burst" };
 const ruleName = (r) => RULE_NAMES[r] || r;
 
 const state = { bans: [], summary: null, tab: "activity" };
@@ -830,6 +830,7 @@ async function checkDefaults() {
   try {
     const [s, d] = await Promise.all([api("GET", "/api/v1/settings"), api("GET", "/api/v1/settings/defaults").catch(() => null)]);
     offerDefaults(s, d);
+    loadSuggestions();
   } catch { /* the Settings tab shows errors */ }
 }
 $("#useDefaults").addEventListener("click", async () => {
@@ -864,17 +865,51 @@ function ruleState(p, on) {
   for (const i of $$("input:not(.rule-on)", p)) i.disabled = !on;
 }
 
+// suggested probe patterns, learned from banned scanners
+async function loadSuggestions() {
+  try {
+    const g = await api("GET", "/api/v1/suggestions");
+    $("#learnBox").hidden = !g.suggestions.length;
+    $("#learnList").innerHTML = g.suggestions.map((s) => {
+      const ex = s.examples.length > 1 || s.examples[0] !== s.pattern ? ` <span class="muted">(${esc(s.examples.join(", "))}${s.examples.length < 3 ? "" : ", …"})</span>` : "";
+      return `<li><code>${esc(s.pattern)}</code>${ex} <span class="muted">asked by ${fmtN(s.addresses)} banned scanners from ${fmtN(s.networks)} networks, last ${esc(fmtTime(s.last))}</span>
+        <button class="small" type="button" data-learn="add" data-pattern="${esc(s.pattern)}">Add</button><button class="small" type="button" data-learn="never" data-pattern="${esc(s.pattern)}">Never suggest</button></li>`;
+    }).join("");
+    const recent = g.learned.slice(-5).reverse();
+    $("#learnedLine").hidden = !recent.length;
+    $("#learnedLine").textContent = recent.length ? "Added by themselves lately: " + recent.map((x) => `${x.pattern} (${fmtTime(x.time)})`).join(", ") : "";
+  } catch (e) { toast(e.message, true); }
+}
+$("#learnList").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button[data-learn]");
+  if (!b) return;
+  try {
+    await api("POST", "/api/v1/suggestions", { pattern: b.dataset.pattern, action: b.dataset.learn });
+    if (b.dataset.learn === "add") {
+      // keep the form in step, so saving it doesn't drop the new pattern
+      const t = $("#settings").probePaths;
+      t.value = (t.value.trimEnd() ? t.value.trimEnd() + "\n" : "") + b.dataset.pattern;
+      toast(`${b.dataset.pattern} is on the probe list.`);
+    } else toast(`${b.dataset.pattern} won't be suggested again.`);
+    b.closest("li").remove();
+    $("#learnBox").hidden = !$("#learnList li");
+  } catch (e) { toast(e.message, true); }
+});
+
 async function loadSettings() {
   try {
     const [s, d] = await Promise.all([api("GET", "/api/v1/settings"), api("GET", "/api/v1/settings/defaults").catch(() => null)]);
     offerDefaults(s, d);
+    loadSuggestions();
     const f = $("#settings");
     for (const k of THRESHOLDS) { f[k + ".count"].value = s[k].count; f[k + ".minutes"].value = s[k].minutes; }
     for (const k of NUMBERS) f[k].value = s[k];
+    f["burst.count"].value = s.burst.count; f["burst.seconds"].value = s.burst.seconds;
     for (const k of LISTS) f[k].value = (s[k] || []).join("\n");
     f.webCodes.value = (s.webCodes || []).join(", ");
     f.dryRun.checked = s.dryRun;
     f.escalate.checked = s.escalate;
+    f.learnAuto.checked = !!s.learnAuto;
     const off = new Set(s.rulesOff || []);
     for (const cb of $$("#settings .rule-on")) {
       cb.checked = !off.has(cb.dataset.rule);
@@ -885,11 +920,12 @@ async function loadSettings() {
 $("#settings").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = ev.target;
-  const body = { dryRun: f.dryRun.checked, escalate: f.escalate.checked,
+  const body = { dryRun: f.dryRun.checked, escalate: f.escalate.checked, learnAuto: f.learnAuto.checked,
     webCodes: f.webCodes.value.split(",").map((x) => x.trim()).filter(Boolean).map(Number) };
   for (const k of LISTS) body[k] = f[k].value.split("\n").filter((x) => x.trim());
   for (const k of THRESHOLDS) body[k] = { count: Number(f[k + ".count"].value), minutes: Number(f[k + ".minutes"].value) };
   for (const k of NUMBERS) body[k] = Number(f[k].value);
+  body.burst = { count: Number(f["burst.count"].value), seconds: Number(f["burst.seconds"].value) };
   body.rulesOff = $$("#settings .rule-on").filter((cb) => !cb.checked).map((cb) => cb.dataset.rule);
   if (state.summary?.dryRun && !body.dryRun && !confirm("Turn off dry run? The rules will start blocking addresses right away.")) return;
   try {

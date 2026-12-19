@@ -2,10 +2,12 @@ package web
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"bouncer/event"
 	"bouncer/store"
 )
 
@@ -172,5 +174,44 @@ func TestImportOddFiles(t *testing.T) {
 	a = importBans(t, v, map[string]any{"name": "l.csv", "text": "\uFEFF203.0.113.40,first\n203.0.113.41;second\n", "apply": true})
 	if a.Added != 2 {
 		t.Fatalf("csv: %+v", a)
+	}
+}
+
+func TestSuggestionsAPI(t *testing.T) {
+	v := setup(t)
+	var evs []event.Event
+	for _, ip := range []string{"203.0.113.1", "198.51.100.1", "192.0.2.1"} {
+		v.st.PutBan(&store.Ban{Network: ip + "/32", Source: "rule", Rule: "probe", Created: now(), Active: true})
+		evs = append(evs, event.Event{Time: now() - 60, Kind: event.Web, IP: ip, Detail: "404 /env.js", Source: "traefik"})
+	}
+	v.st.AddEvents("traefik", "1", evs)
+	if err := v.eng.Learn(); err != nil {
+		t.Fatal(err)
+	}
+	var g struct {
+		Suggestions []struct {
+			Pattern   string `json:"pattern"`
+			Addresses int    `json:"addresses"`
+		} `json:"suggestions"`
+		Learned []any `json:"learned"`
+	}
+	v.get(t, "/api/v1/suggestions", &g)
+	if len(g.Suggestions) != 1 || g.Suggestions[0].Pattern != "/env.js" || g.Suggestions[0].Addresses != 3 || g.Learned == nil {
+		t.Fatalf("%+v", g)
+	}
+	for _, c := range []struct {
+		body string
+		code int
+	}{
+		{`{"pattern":"/other.js","action":"add"}`, 404},
+		{`{"pattern":"/env.js","action":"eat"}`, 400},
+		{`{"pattern":"/env.js","action":"add"}`, 200},
+	} {
+		if w := v.do("POST", "/api/v1/suggestions", c.body, lan, nil); w.Code != c.code {
+			t.Fatalf("%s: %d %s", c.body, w.Code, w.Body)
+		}
+	}
+	if s, _ := v.st.Settings(); !slices.Contains(s.ProbePaths, "/env.js") {
+		t.Fatal("not added")
 	}
 }

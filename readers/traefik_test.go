@@ -362,3 +362,62 @@ func TestTraefikTrapName(t *testing.T) {
 		}
 	}
 }
+
+// A made-up HTTP method that gets refused is a probe: no browser or app
+// sends one. Methods of WebDAV, CalDAV and CardDAV (Nextcloud) are real.
+func TestTraefikOddMethod(t *testing.T) {
+	line := func(method, router string, status int) string {
+		return fmt.Sprintf(`{"ClientAddr":"203.0.113.5:1","RequestHost":"x.example.com","RouterName":%q,"DownstreamStatus":%d,"RequestMethod":%q,"RequestPath":"/"}`, router, status, method)
+	}
+	for _, c := range []struct {
+		method, router string
+		status         int
+		want           event.Kind // "" for no event
+	}{
+		{"ODGF", "", 404, event.Probe},
+		{"odgf", "site@http", 405, event.Probe},
+		{"FOO", "site@http", 501, event.Probe},
+		{"ODGF", "site@http", 200, ""}, // answered: the site knows it
+		{"GET", "", 404, event.NoHost},
+		{"PROPFIND", "cloud@http", 404, event.Web},
+		{"MKCALENDAR", "cloud@http", 405, ""},
+		{"PRI", "", 404, event.NoHost},
+		{"FOO", "site@http", 401, ""},           // a login answer: not a probe
+		{"FOO", "site@http", 502, ""},           // the backend broke: not a probe
+		{"PURGE", "cache@http", 404, event.Web}, // real verbs
+		{"M-SEARCH", "", 404, event.NoHost},
+	} {
+		ev, ok := ParseTraefik(line(c.method, c.router, c.status), WebRules{})
+		if got := map[bool]event.Kind{true: ev.Kind}[ok]; got != c.want {
+			t.Errorf("%s %s %d: got %q, want %q", c.method, c.router, c.status, got, c.want)
+		}
+		if c.want == event.Probe && ev.Detail != "method "+strings.ToUpper(c.method) {
+			t.Errorf("%s: detail %q", c.method, ev.Detail)
+		}
+	}
+}
+
+// Answered paths (lower case, no query) are reported like answered requests:
+// learned probe patterns must never cover them.
+func TestTraefikAnswered(t *testing.T) {
+	var got []string
+	r := WebRules{Answered: func(p string, at int64) { got = append(got, p) }}
+	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":200,"RequestPath":"/API/Health?x=1"}`, r)
+	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":404,"RequestPath":"/missing"}`, r)
+	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"b.example.com","RouterName":"","DownstreamStatus":200,"RequestPath":"/nosite"}`, r)
+	if strings.Join(got, ",") != "/api/health" {
+		t.Fatalf("%q", got)
+	}
+}
+
+// Paths on the ignore list (Nextcloud's file paths and the like) aren't
+// recorded as answered: there are too many and they would push out the rest.
+func TestTraefikAnsweredSkipsIgnored(t *testing.T) {
+	var got []string
+	r := WebRules{Ignore: []string{"/remote.php"}, Answered: func(p string, at int64) { got = append(got, p) }}
+	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":207,"RequestPath":"/remote.php/dav/files/x"}`, r)
+	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":200,"RequestPath":"/index.php"}`, r)
+	if strings.Join(got, ",") != "/index.php" {
+		t.Fatalf("%q", got)
+	}
+}

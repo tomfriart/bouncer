@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -11,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"bouncer/detect"
+	"bouncer/engine"
 	"bouncer/store"
 )
 
@@ -252,4 +254,38 @@ func (s *Server) importBans(w http.ResponseWriter, r *http.Request) {
 		out["warning"] = s.reconcile(r)
 	}
 	writeJSON(w, 200, out)
+}
+
+// suggestions lists the probe patterns bouncer learned from banned scanners,
+// and those it added by itself.
+func (s *Server) suggestions(w http.ResponseWriter, r *http.Request) {
+	learned := s.eng.Learned()
+	if learned == nil {
+		learned = []engine.Learned{}
+	}
+	writeJSON(w, 200, map[string]any{"suggestions": s.eng.Suggestions(), "learned": learned})
+}
+
+// actOnSuggestion adds a suggestion to the probe list, or never suggests it
+// again.
+func (s *Server) actOnSuggestion(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Pattern string `json:"pattern"`
+		Action  string `json:"action"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.Action != "add" && in.Action != "never" {
+		writeErr(w, 400, "action: add or never")
+		return
+	}
+	if err := s.eng.ActOnSuggestion(in.Pattern, in.Action); errors.Is(err, engine.ErrNotSuggested) {
+		writeErr(w, 404, err.Error())
+		return
+	} else if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"pattern": in.Pattern, "action": in.Action})
 }

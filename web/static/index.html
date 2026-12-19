@@ -132,7 +132,7 @@
 
   <div class="bar filters">
     <label>Source <select id="fSource"><option value="">any</option><option value="rule">rule</option><option value="manual">by hand</option></select></label>
-    <label>Rule <select id="fRule"><option value="">any</option><option>scan</option><option>ssh</option><option>probe</option><option>web</option><option>login</option><option>trap</option><option>nohost</option><option>owndomain</option><option>exploit</option><option>agent</option><option>sshuser</option><option>multi</option><option>range</option><option>trapname</option></select></label>
+    <label>Rule <select id="fRule"><option value="">any</option><option>scan</option><option>ssh</option><option>probe</option><option>web</option><option>login</option><option>trap</option><option>nohost</option><option>owndomain</option><option>exploit</option><option>agent</option><option>sshuser</option><option>multi</option><option>range</option><option>trapname</option><option>burst</option></select></label>
     <label>Banned <select id="fAge"><option value="">any time</option><option value="3600">last hour</option><option value="86400">last 24 hours</option><option value="604800">last 7 days</option><option value="2592000">last 30 days</option></select></label>
     <label class="grow">Search <input id="fText" type="search" placeholder="address, country, reason or note"></label>
     <span id="banCount" class="muted"></span>
@@ -308,6 +308,13 @@
       <button id="useDefaults" class="primary">Use the new values</button>
     </div>
   </section>
+  <section id="learnBox" class="notice" hidden>
+    <div>
+      <h2>Suggested probe patterns</h2>
+      <p>Paths that banned scanners from at least 3 networks asked for, that none of your users asked for and none of your sites answered. Add one to ban the next scanner that asks for it at once.</p>
+      <ul id="learnList" class="learn"></ul>
+    </div>
+  </section>
   <form id="settings" class="settings">
     <fieldset>
       <legend>Port scans</legend>
@@ -337,11 +344,13 @@
       <p data-rule="nohost">Ban after <input name="nohost.count" type="number" min="0" max="100000"> requests for sites this server doesn't have within <input name="nohost.minutes" type="number" min="1" max="10080"> minutes.</p>
       <p data-rule="nohostOwn">Ban after <input name="nohostOwn.count" type="number" min="0" max="100000"> requests for unknown names under your domains within <input name="nohostOwn.minutes" type="number" min="1" max="10080"> minutes. Mail servers and phones ask for names like <code>mta-sts.</code> or <code>autodiscover.</code> on their own, so this bar is higher.</p>
       <p data-rule="web">Ban after <input name="web.count" type="number" min="0" max="100000"> error answers within <input name="web.minutes" type="number" min="1" max="10080"> minutes, when they are more than the answered requests of that address. Error answers: <input name="webCodes" class="codes" placeholder="400, 401, 403, 404" autocomplete="off"></p>
+      <p data-rule="burst">Ban after <input name="burst.count" type="number" min="0" max="1000"> refused web requests of any kind within <input name="burst.seconds" type="number" min="1" max="60"> seconds, when they are more than twice the answered requests of that address.</p>
       <p data-rule="login">Ban after <input name="login.count" type="number" min="0" max="100000"> failed Pangolin logins within <input name="login.minutes" type="number" min="1" max="10080"> minutes.</p>
       <p data-rule="trapName">Ban after <input name="trapName.count" type="number" min="0" max="100000"> requests for a trap name within <input name="trapName.minutes" type="number" min="1" max="10080"> minutes.</p>
       <div class="lists">
         <label>Probe paths, one per line <textarea name="probePaths" rows="8" spellcheck="false"></textarea>
-          <span class="muted small">/path matches the start, *.ext the end, anything else matches anywhere.</span></label>
+          <span class="muted small">/path matches the start, *.ext the end, anything else matches anywhere.</span>
+          <span id="learnedLine" class="muted small" hidden></span></label>
         <label>Paths that never count as web errors or probes <textarea name="webIgnore" rows="8" spellcheck="false"></textarea></label>
         <label>Exploit strings, one per line <textarea name="exploits" rows="8" spellcheck="false"></textarea>
           <span class="muted small">Matched anywhere in the path and query, after decoding.</span></label>
@@ -354,6 +363,7 @@
         <label>Catch-all routers, one per line <textarea name="catchAll" rows="3" spellcheck="false"></textarea>
           <span class="muted small">Traefik router names that answer requests for unknown sites. A request no router took always counts.</span></label>
       </div>
+      <label class="check"><input name="learnAuto" type="checkbox"> Add suggested probe patterns by themselves: only hidden files and scanner targets such as .env or .sql, 5 at a time</label>
     </fieldset>
     <fieldset>
       <legend>Several kinds</legend>

@@ -359,7 +359,7 @@ func TestRulesOff(t *testing.T) {
 			t.Fatal("empty key")
 		}
 	}
-	if len(RuleKeys) != 15 {
+	if len(RuleKeys) != 16 {
 		t.Fatalf("keys %q", RuleKeys)
 	}
 }
@@ -381,6 +381,39 @@ func TestTrapName(t *testing.T) {
 		t.Fatalf("reason %q", d.Reason)
 	}
 	if ds := eval(t, b.evs, nil, func(s *Settings) { s.RulesOff = []string{"trapName"} }); len(ds) != 0 {
+		t.Fatalf("off: %+v", ds)
+	}
+}
+
+// A burst of refused web requests bans at once: scanners fire a dozen in a
+// second, people don't. Answers in the same stretch still protect a user.
+func TestBurst(t *testing.T) {
+	high := func(s *Settings) { s.NoHost = Threshold{50, 60} }
+	var b evb
+	b.burst(5, 0, event.NoHost, "203.0.113.20", same("192.0.2.1"))
+	b.burst(5, 0, event.Web, "203.0.113.20", same("404 /x"))
+	d := one(t, eval(t, b.evs, nil, high), "203.0.113.20/32", "burst")
+	if d.Reason != "10 refused web requests within 2 seconds" {
+		t.Fatalf("reason %q", d.Reason)
+	}
+	// 9 is not enough, and 10 spread over 30 seconds isn't a burst
+	b = evb{}
+	b.burst(9, 0, event.NoHost, "203.0.113.21", same("192.0.2.1"))
+	b.burst(10, 3, event.NoHost, "203.0.113.22", same("192.0.2.1"))
+	if ds := eval(t, b.evs, nil, high); len(ds) != 0 {
+		t.Fatalf("%+v", ds)
+	}
+	// a page loading many missing images: 12 refused, 6 answered (more
+	// refused, but not twice as many)
+	b = evb{}
+	b.burst(12, 0, event.Web, "203.0.113.23", same("404 /img.png"))
+	if ds := evalServed(b.evs, servedAt(map[string][]int64{"203.0.113.23/32": {now, now, now, now, now, now}})); len(ds) != 0 {
+		t.Fatalf("user banned: %+v", ds)
+	}
+	// switched off
+	b = evb{}
+	b.burst(10, 0, event.NoHost, "203.0.113.24", same("192.0.2.1"))
+	if ds := eval(t, b.evs, nil, func(s *Settings) { s.RulesOff = []string{"burst"}; high(s) }); len(ds) != 0 {
 		t.Fatalf("off: %+v", ds)
 	}
 }
