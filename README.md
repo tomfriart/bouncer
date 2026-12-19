@@ -228,8 +228,12 @@ Bans that could hit a legitimate person or server are reported right away,
 with the reason, the country, how long, and a link to the page to lift them:
 failed Pangolin logins, web errors, unknown names under your domains and bad
 ranges. Bans for clear attacks (probes, exploit strings, scanner tools, trap
-ports, port scans, SSH) only appear in the summary: every morning at 8 it
-sends the bans of the last 24 hours.
+ports, port scans, SSH) only appear in the summary, sent every morning at 8
+for the last 24 hours. It starts with what needs you (protected addresses that
+set off a rule, problems, dry run, suggested probe patterns), then groups the
+new bans by what they were after (`/wp-…` WordPress, `/boaform/…` router
+logins, a scanner tool), the countries they came from, and the active bans,
+those that ended and the packets dropped. Nothing to say, no message.
 
 ### Logs and their rotation
 
@@ -611,8 +615,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.13.0` | exactly that release |
-| `0.13` | patch releases of 0.13 (recommended while bouncer is 0.x) |
+| `0.14.0` | exactly that release |
+| `0.14` | patch releases of 0.14 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

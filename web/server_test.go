@@ -313,21 +313,22 @@ func TestUnbanResetsSteps(t *testing.T) {
 
 func TestBanEvidence(t *testing.T) {
 	v := setup(t)
+	t0 := now()
 	evs := []event.Event{
-		{Time: now() - 20, Kind: event.SSH, IP: "203.0.113.5", Detail: "root", Source: "sshd", Raw: "Failed password for root from 203.0.113.5"},
-		{Time: now() - 10, Kind: event.Scan, IP: "203.0.113.5", Detail: "tcp/3389", Source: "nflog"},
+		{Time: t0 - 20, Kind: event.SSH, IP: "203.0.113.5", Detail: "root", Source: "sshd", Raw: "Failed password for root from 203.0.113.5"},
+		{Time: t0 - 10, Kind: event.Scan, IP: "203.0.113.5", Detail: "tcp/3389", Source: "nflog"},
 	}
 	v.st.AddEvents("sshd", "1", evs)
 	stored, _ := v.st.Events(store.EventQuery{})
 	ids := []int64{stored[0].ID, stored[1].ID}
-	v.st.PutBan(&store.Ban{Network: "203.0.113.5/32", Source: "rule", Rule: "ssh", Created: now(), Active: true, EvidenceIDs: ids})
+	v.st.PutBan(&store.Ban{Network: "203.0.113.5/32", Source: "rule", Rule: "ssh", Created: t0, Active: true, EvidenceIDs: ids})
 	var rows []struct {
 		Network  string `json:"network"`
 		Events   int    `json:"events"`
 		LastSeen int64  `json:"lastSeen"`
 	}
 	v.get(t, "/api/v1/bans", &rows)
-	if len(rows) != 1 || rows[0].Events != 2 || rows[0].LastSeen != now()-10 {
+	if len(rows) != 1 || rows[0].Events != 2 || rows[0].LastSeen != t0-10 {
 		t.Fatalf("rows %+v", rows)
 	}
 	var d struct {

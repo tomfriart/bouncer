@@ -534,28 +534,152 @@ func (e *Engine) ListCount() int {
 	return e.listCount
 }
 
+// droppedKey keeps the dropped-packet total at the last summary: "time total".
+const droppedKey = "summary:dropped"
+
 // Summary is the daily alert's content.
 func (e *Engine) Summary(since int64) alerts.Summary {
-	var s alerts.Summary
+	now := e.now()
+	st, _ := e.St.Settings()
+	s := alerts.Summary{DryRun: st.DryRun, PageURL: e.PageURL, Suggested: len(e.Suggestions())}
+	country := func(n string) string {
+		if e.Country == nil {
+			return ""
+		}
+		return e.Country(strings.SplitN(n, "/", 2)[0])
+	}
+
+	// what each ban asked for: the first of its evidence of its own kind
 	bans, _ := e.St.AllBans()
+	ds, _ := e.St.DecisionsSince(since)
+	var ids []int64
+	first := func(ev []int64) []int64 { return ev[:min(len(ev), 20)] }
 	for _, b := range bans {
 		if b.Source == "rule" && b.Created >= since {
-			s.Bans = append(s.Bans, alerts.SummaryBan{Network: b.Network, Rule: b.Rule, Reason: b.Reason})
+			ids = append(ids, first(b.EvidenceIDs)...)
+		}
+	}
+	for _, d := range ds {
+		ids = append(ids, first(d.EvidenceIDs)...)
+	}
+	evs, _ := e.St.EventsByID(ids)
+	byID := map[int64]detect.Stored{}
+	for _, ev := range evs {
+		byID[ev.ID] = ev
+	}
+	what := func(rule string, ev []int64) string {
+		kind := map[string]string{"owndomain": "nohost", "sshuser": "ssh"}[rule]
+		if kind == "" {
+			kind = rule
+		}
+		var any, path string
+		for _, id := range first(ev) {
+			x, ok := byID[id]
+			if !ok {
+				continue
+			}
+			if string(x.Kind) == kind {
+				return x.Detail
+			}
+			if any == "" {
+				any = x.Detail
+			}
+			if path == "" && strings.Contains(x.Detail, "/") {
+				path = x.Detail
+			}
+		}
+		if path != "" {
+			return path
+		}
+		return any
+	}
+
+	for _, b := range bans {
+		if b.Source == "rule" && b.Created >= since {
+			s.Bans = append(s.Bans, alerts.SummaryBan{Network: b.Network, Rule: b.Rule, Reason: b.Reason,
+				What: what(b.Rule, b.EvidenceIDs), Country: country(b.Network)})
+		}
+		if b.Active {
+			s.Active++
+		}
+		if b.Unbanned != nil && *b.Unbanned >= since || b.Unbanned == nil && b.Expires != nil && *b.Expires >= since && *b.Expires <= now {
+			s.Ended++
 		}
 	}
 	sort.Slice(s.Bans, func(i, j int) bool { return s.Bans[i].Network < s.Bans[j].Network })
-	ds, _ := e.St.DecisionsSince(since)
+
+	protected := map[string]int{} // network → index in s.Protected
 	for _, d := range ds {
-		sb := alerts.SummaryBan{Network: d.Network, Rule: d.Rule, Reason: d.Reason}
+		sb := alerts.SummaryBan{Network: d.Network, Rule: d.Rule, Reason: d.Reason, What: what(d.Rule, d.EvidenceIDs),
+			Country: country(d.Network), Times: len(d.EvidenceIDs)}
 		switch {
 		case d.Protected != "":
 			sb.Reason = d.Protected
+			if i, ok := protected[d.Network]; ok {
+				s.Protected[i].Times = max(s.Protected[i].Times, sb.Times)
+				continue
+			}
+			protected[d.Network] = len(s.Protected)
 			s.Protected = append(s.Protected, sb)
 		case !d.Applied:
 			s.WouldBan = append(s.WouldBan, sb)
 		}
 	}
+
+	s.Problems = e.problems()
+
+	// packets dropped since the last summary, when it was about a day ago
+	var total uint64
+	for _, k := range []string{"ban", "country"} {
+		if v, _ := e.St.Get("dropped:" + k); v != "" {
+			var n uint64
+			fmt.Sscan(v, &n)
+			total += n
+		}
+	}
+	if e.Table != nil {
+		if c, err := e.Table.Counters(); err == nil {
+			total += c["ban"] + c["country"]
+		}
+	}
+	if v, _ := e.St.Get(droppedKey); v != "" {
+		var at int64
+		var prev uint64
+		if n, _ := fmt.Sscan(v, &at, &prev); n == 2 && now-at >= 20*3600 && now-at <= 30*3600 && total >= prev {
+			s.Dropped = total - prev
+		}
+	}
+	e.St.Put(droppedKey, fmt.Sprint(now, " ", total))
 	return s
+}
+
+// problems are what is wrong right now, one sentence each, for the summary.
+func (e *Engine) problems() []string {
+	var out []string
+	if e.Off() {
+		out = append(out, "bouncer is turned off: nothing is banned.")
+	}
+	for _, h := range e.Health() {
+		switch {
+		case h.Error != "":
+			out = append(out, fmt.Sprintf("The %s log can't be read: %s.", h.Name, h.Error))
+		case h.Check == "down":
+			out = append(out, fmt.Sprintf("%s isn't running.", h.Name))
+		}
+	}
+	if e.Table != nil {
+		if err, _ := e.Table.LastError(); err != "" {
+			out = append(out, "The firewall table can't be written: "+err+".")
+		}
+	}
+	if e.Home != nil {
+		for _, h := range e.Home.Status() {
+			if h.Error != "" {
+				out = append(out, fmt.Sprintf("%s can't be looked up: %s.", h.Name, h.Error))
+			}
+		}
+	}
+	return out
 }
 
 // Run calls step every second until ctx ends.

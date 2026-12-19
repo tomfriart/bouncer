@@ -415,11 +415,27 @@ func TestEscalationOffKeepsBansForGood(t *testing.T) {
 
 func TestDailySummary(t *testing.T) {
 	v := setup(t, false)
+	v.e.Country = func(ip string) string { return map[string]string{"203.0.113.5": "NL"}[ip] }
+	v.e.PageURL = "http://192.0.2.1:47233/"
+	v.st.Put("dropped:ban", "100")
+	v.e.Summary(v.now - days) // the first summary only notes the packet count
+	v.now += 86400
 	v.ssh("203.0.113.5", 5)
 	v.round(t)
+	v.st.Put("dropped:ban", "350")
 	sum := v.e.Summary(v.now - days)
-	if len(sum.Bans) != 1 || sum.Bans[0].Network != "203.0.113.5/32" {
+	if len(sum.Bans) != 1 || sum.Bans[0].Network != "203.0.113.5/32" || sum.Bans[0].What != "root" || sum.Bans[0].Country != "NL" {
 		t.Fatalf("summary %+v", sum)
+	}
+	if sum.Active != 1 || sum.Dropped != 250 || sum.PageURL != v.e.PageURL {
+		t.Fatalf("summary %+v", sum)
+	}
+	// the next day: the ban was lifted, nothing new
+	v.st.Unban("203.0.113.5/32", v.now+600)
+	v.now += 86400 + 120
+	sum = v.e.Summary(v.now - days)
+	if len(sum.Bans) != 0 || sum.Active != 0 || sum.Ended != 1 {
+		t.Fatalf("next day %+v", sum)
 	}
 }
 
