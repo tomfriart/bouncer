@@ -35,6 +35,7 @@ import (
 	"bouncer/services"
 	"bouncer/spf"
 	"bouncer/store"
+	"bouncer/update"
 	"bouncer/web"
 )
 
@@ -322,6 +323,17 @@ func run(log *slog.Logger) error {
 	al.Start(ctx) // alerts go out in the background from here on
 	go eng.Run(ctx)
 	go every(ctx, 5*time.Second, time.Minute, func() { eng.RunChecks(ctx) })
+
+	upd := &update.Checker{Current: version, UA: ua, KV: st, Alert: func(title, text string) {
+		al.Notify(context.Background(), "bouncer: "+strings.TrimPrefix(title, "bouncer "), text)
+	}}
+	go every(ctx, 2*time.Minute, time.Hour, func() { // a newer release? 4 times a day, unless switched off
+		if s, err := st.Settings(); err == nil && !s.NoUpdateCheck && upd.Due() {
+			if err := upd.Check(ctx); err != nil {
+				log.Info("update check failed", "err", err)
+			}
+		}
+	})
 	for _, r := range []*readers.NFLog{nfl, eng.OffLog} {
 		if r == nil {
 			continue
@@ -351,7 +363,7 @@ func run(log *slog.Logger) error {
 	}
 	srv := &http.Server{
 		Addr: listen,
-		Handler: web.NewServer(web.Info{Version: version}, web.Extras{Blocklists: bl, NFLogDropped: dropped, Client: client, MailProviders: mail, Logs: logs,
+		Handler: web.NewServer(web.Info{Version: version}, web.Extras{Blocklists: bl, Update: upd, NFLogDropped: dropped, Client: client, MailProviders: mail, Logs: logs,
 			TraefikNoAgent: func() bool { return traefikLines.Load() >= 100 && traefikAgents.Load() == 0 }},
 			st, eng, g, allowNets, list(os.Getenv("ALLOWED_HOSTS")), token),
 		ReadHeaderTimeout: 10 * time.Second,

@@ -87,6 +87,10 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 		"firewall": map[string]any{"error": fwErr, "errorAt": fwErrAt, "applied": s.eng.Table.Applied(), "listEntries": s.eng.ListCount()},
 		"dropped":  s.dropped(),
 	}
+	if s.x.Update != nil && !st.NoUpdateCheck {
+		u := s.x.Update.State()
+		out["update"] = u
+	}
 	if s.eng.Home != nil {
 		names := s.eng.AllowNames()
 		homes := []home.NameStatus{} // the allowlist's names are shown there, not as home

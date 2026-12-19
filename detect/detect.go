@@ -39,9 +39,11 @@ type Settings struct {
 	RangeIPs   int       `json:"rangeIPs"`
 	RangeDays  int       `json:"rangeDays"`
 	// Escalate: rule bans last FirstDays, then SecondDays when the address comes back, then for good
-	Escalate   bool `json:"escalate"`
-	FirstDays  int  `json:"firstDays"`
-	SecondDays int  `json:"secondDays"`
+	Escalate bool `json:"escalate"`
+	// NoUpdateCheck: don't ask GitHub once a day for a newer release
+	NoUpdateCheck bool `json:"noUpdateCheck"`
+	FirstDays     int  `json:"firstDays"`
+	SecondDays    int  `json:"secondDays"`
 	// HomeFirstDays, HomeSecondDays: the same for home and mobile networks (and
 	// ranges), whose addresses change hands: never for good
 	HomeFirstDays  int      `json:"homeFirstDays"`

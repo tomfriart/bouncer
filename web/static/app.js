@@ -205,6 +205,12 @@ async function loadSummary() {
     state.lastSeenCheck = s.lastCheck;
     renderHealth(s);
     $("#noAgent").hidden = !s.traefikNoAgent;
+    const u = s.update;
+    $("#updateBanner").hidden = !u?.available;
+    if (u?.available) {
+      $("#updateTitle").textContent = `bouncer ${u.latest} is available`;
+      $("#updateText").innerHTML = `You run ${esc(s.version)}. Update the container when it suits you.` + (u.url ? ` <a href="${esc(u.url)}" rel="noreferrer" target="_blank">What changed</a>` : "");
+    }
     loadNewPorts();
     const fw = s.firewall || {};
     $("#fwBanner").hidden = !fw.error;
@@ -912,6 +918,7 @@ async function loadSettings() {
     f.webCodes.value = (s.webCodes || []).join(", ");
     f.dryRun.checked = s.dryRun;
     f.escalate.checked = s.escalate;
+    f.updateCheck.checked = !s.noUpdateCheck;
     f.learnAuto.checked = !!s.learnAuto;
     const off = new Set(s.rulesOff || []);
     for (const cb of $$("#settings .rule-on")) {
@@ -923,7 +930,7 @@ async function loadSettings() {
 $("#settings").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = ev.target;
-  const body = { dryRun: f.dryRun.checked, escalate: f.escalate.checked, learnAuto: f.learnAuto.checked,
+  const body = { dryRun: f.dryRun.checked, escalate: f.escalate.checked, learnAuto: f.learnAuto.checked, noUpdateCheck: !f.updateCheck.checked,
     webCodes: f.webCodes.value.split(",").map((x) => x.trim()).filter(Boolean).map(Number) };
   for (const k of LISTS) body[k] = f[k].value.split("\n").filter((x) => x.trim());
   for (const k of THRESHOLDS) body[k] = { count: Number(f[k + ".count"].value), minutes: Number(f[k + ".minutes"].value) };

@@ -82,6 +82,13 @@
   </div>
 </section>
 
+<section id="updateBanner" class="notice" hidden>
+  <div>
+    <h2 id="updateTitle"></h2>
+    <p id="updateText"></p>
+  </div>
+</section>
+
 <section class="counters" aria-label="Summary">
   <div><b id="cBans">–</b><span>bans</span></div>
   <div><b id="cNew">–</b><span>new bans in 24 h</span></div>
@@ -399,6 +406,7 @@
       <legend>Enforcement</legend>
       <label class="check"><input name="dryRun" type="checkbox"> Dry run: rules only list what they would ban</label>
       <p class="muted">Bans you add by hand and the blocklists always take effect.</p>
+      <label class="check"><input name="updateCheck" type="checkbox"> Tell me when a newer bouncer is out (asks GitHub 4 times a day)</label>
     </fieldset>
     <p class="muted">Untick a rule to switch it off; its numbers are kept. A count of 0 also turns a rule off.</p>
     <button class="primary">Save settings</button>

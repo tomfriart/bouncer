@@ -359,8 +359,9 @@ To remove it by hand: `nft delete table inet bouncer`.
 
 Outside your server bouncer connects only to: the blocklist URLs, db-ip.com
 (country and network-owner data, monthly), crt.sh when you ask it for trap
-names, and the ntfy or Discord address if you set one. It
-sends nothing about your server.
+names, GitHub 4 times a day to see whether a newer release is out (Settings →
+Enforcement turns it off), and the ntfy or Discord address if you set one. It
+sends nothing about your server but its version, in the User-Agent.
 
 ## Install
 
@@ -664,13 +665,15 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.17.0` | exactly that release |
-| `0.17` | patch releases of 0.17 (recommended while bouncer is 0.x) |
+| `0.18.0` | exactly that release |
+| `0.18` | patch releases of 0.18 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor
 version can change settings; read the release notes before updating. The
-running version is shown at the bottom of the page.
+running version is shown at the bottom of the page. When a newer release is out,
+the page says so at the top with a link to what changed, and you get one alert
+for it. bouncer never updates itself.
 
 ## Develop
 
