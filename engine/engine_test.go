@@ -459,3 +459,19 @@ func TestListsErrorKeepsPrevious(t *testing.T) {
 		t.Fatalf("list dropped: %s", v.fw.last())
 	}
 }
+
+// A protected address counts all its requests of the rule's kind in the day,
+// not only those the rule needed; a summary sent by hand leaves the
+// packet count of the morning one alone.
+func TestDailySummaryProtectedTimes(t *testing.T) {
+	v := setup(t, false)
+	v.ssh("192.0.2.77", 8) // the home address: protected
+	v.round(t)
+	sum := v.e.SummaryNow()
+	if len(sum.Protected) != 1 || sum.Protected[0].Times != 8 || sum.Protected[0].What != "root" {
+		t.Fatalf("protected %+v", sum.Protected)
+	}
+	if v, _ := v.st.Get(droppedKey); v != "" {
+		t.Fatalf("by hand saved %q", v)
+	}
+}

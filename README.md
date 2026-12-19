@@ -233,7 +233,8 @@ for the last 24 hours. It starts with what needs you (protected addresses that
 set off a rule, problems, dry run, suggested probe patterns), then groups the
 new bans by what they were after (`/wp-…` WordPress, `/boaform/…` router
 logins, a scanner tool), the countries they came from, and the active bans,
-those that ended and the packets dropped. Nothing to say, no message.
+those that ended and the packets dropped. Nothing to say, no message. *Send
+summary to Discord* (or ntfy) under Alerts sends it right away.
 
 ### Logs and their rotation
 
@@ -615,8 +616,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.14.0` | exactly that release |
-| `0.14` | patch releases of 0.14 (recommended while bouncer is 0.x) |
+| `0.15.0` | exactly that release |
+| `0.15` | patch releases of 0.15 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bouncer/alerts"
 	"context"
 	"net/http"
 	"net/url"
@@ -208,6 +209,24 @@ func (s *Server) putNotify(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) testNotify(w http.ResponseWriter, r *http.Request) {
+	s.sendTo(w, r, func() notify.Message {
+		return notify.Message{Title: "bouncer test alert", Text: "Alerts from bouncer arrive here."}
+	})
+}
+
+// summaryNow sends the summary of the last 24 hours to one channel, now.
+func (s *Server) summaryNow(w http.ResponseWriter, r *http.Request) {
+	s.sendTo(w, r, func() notify.Message {
+		title, text := alerts.FormatSummary(s.eng.SummaryNow())
+		if title == "" {
+			title, text = "bouncer: no new bans · nothing to look at", "Nothing happened in the last 24 hours."
+		}
+		return notify.Message{Title: title, Text: text}
+	})
+}
+
+// sendTo sends one message to the channel the request names.
+func (s *Server) sendTo(w http.ResponseWriter, r *http.Request, msg func() notify.Message) {
 	var req struct{ Channel string }
 	if !decode(w, r, &req) {
 		return
@@ -223,7 +242,7 @@ func (s *Server) testNotify(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	if err := notify.Send(ctx, cl, one, notify.Message{Title: "bouncer test alert", Text: "Alerts from bouncer arrive here."}); err != nil {
+	if err := notify.Send(ctx, cl, one, msg()); err != nil {
 		writeErr(w, 502, err.Error())
 		return
 	}

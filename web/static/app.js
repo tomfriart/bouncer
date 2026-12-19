@@ -1252,9 +1252,10 @@ $("#notify").addEventListener("submit", async (ev) => {
   catch (e) { toast(e.message, true); }
 });
 $("#notify").addEventListener("click", async (ev) => {
-  const t = ev.target.dataset.test, c = ev.target.dataset.clear;
+  const t = ev.target.dataset.test, c = ev.target.dataset.clear, sm = ev.target.dataset.summary;
   try {
     if (t) { await api("POST", "/api/v1/notify/test", { channel: t }); toast(`Sent a test alert to ${t === "ntfy" ? "ntfy" : "Discord"}.`); }
+    if (sm) { await api("POST", "/api/v1/notify/summary", { channel: sm }); toast(`Sent the summary of the last 24 hours to ${sm === "ntfy" ? "ntfy" : "Discord"}.`); }
     if (c) {
       if (!confirm(`Remove the ${c === "ntfy" ? "ntfy" : "Discord"} alert address?`)) return;
       await api("PUT", "/api/v1/notify", c === "ntfy" ? { ntfyURL: "", ntfyToken: "" } : { discordURL: "" });

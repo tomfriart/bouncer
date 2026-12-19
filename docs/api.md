@@ -275,3 +275,4 @@ restart, until `{"on": true}`. Logs are still read. Answers `{"off": bool}`.
 - `GET /api/v1/notify`: `{"ntfy": bool, "ntfyHost": "...", "ntfyToken": bool, "discord": bool}`. Secrets are never sent back.
 - `PUT /api/v1/notify`: `{"ntfyURL": "...", "ntfyToken": "...", "discordURL": "..."}`; a field left out keeps its value, `""` clears it.
 - `POST /api/v1/notify/test`: sends "bouncer test alert" to every channel.
+- `POST /api/v1/notify/summary` `{"channel": "ntfy"|"discord"}`: sends the summary of the last 24 hours to that channel now. The morning summary still goes out as usual.

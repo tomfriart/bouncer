@@ -84,6 +84,7 @@ func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, g *geo.
 	mux.HandleFunc("GET /api/v1/notify", s.getNotify)
 	mux.HandleFunc("PUT /api/v1/notify", s.putNotify)
 	mux.HandleFunc("POST /api/v1/notify/test", s.testNotify)
+	mux.HandleFunc("POST /api/v1/notify/summary", s.summaryNow)
 	mux.HandleFunc("GET /api/v1/info", s.apiInfo)
 	mux.HandleFunc("GET /api/v1/services", s.listServices)
 	mux.HandleFunc("POST /api/v1/services", s.addService)

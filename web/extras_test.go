@@ -110,6 +110,12 @@ func TestNotifyAPI(t *testing.T) {
 	if w := v.do("POST", "/api/v1/notify/test", `{"channel":"discord"}`, lan, nil); w.Code != 400 {
 		t.Fatalf("unset discord got %d", w.Code)
 	}
+	if w := v.do("POST", "/api/v1/notify/summary", `{"channel":"ntfy"}`, lan, nil); w.Code != 200 || len(pushes) != 2 || !strings.Contains(pushes[1], "bouncer: ") {
+		t.Fatalf("summary got %d %s, pushes %v", w.Code, w.Body, pushes)
+	}
+	if w := v.do("POST", "/api/v1/notify/summary", `{"channel":"discord"}`, lan, nil); w.Code != 400 {
+		t.Fatalf("unset discord summary got %d", w.Code)
+	}
 	v.do("PUT", "/api/v1/notify", `{"discordURL":""}`, lan, nil)
 	if c := notify.Load(v.st); c.NtfyToken != "tk_secret" {
 		t.Fatalf("config %+v", c)

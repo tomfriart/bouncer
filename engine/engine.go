@@ -538,7 +538,21 @@ func (e *Engine) ListCount() int {
 const droppedKey = "summary:dropped"
 
 // Summary is the daily alert's content.
-func (e *Engine) Summary(since int64) alerts.Summary {
+func (e *Engine) Summary(since int64) alerts.Summary { return e.summary(since, true) }
+
+// SummaryNow is the summary of the last 24 hours, sent by hand: it leaves the
+// packet count the morning summary counts from alone.
+func (e *Engine) SummaryNow() alerts.Summary { return e.summary(e.now()-86400, false) }
+
+// ruleKind is the event kind a rule counts.
+func ruleKind(rule string) string {
+	if k := map[string]string{"owndomain": "nohost", "sshuser": "ssh"}[rule]; k != "" {
+		return k
+	}
+	return rule
+}
+
+func (e *Engine) summary(since int64, save bool) alerts.Summary {
 	now := e.now()
 	st, _ := e.St.Settings()
 	s := alerts.Summary{DryRun: st.DryRun, PageURL: e.PageURL, Suggested: len(e.Suggestions())}
@@ -568,10 +582,7 @@ func (e *Engine) Summary(since int64) alerts.Summary {
 		byID[ev.ID] = ev
 	}
 	what := func(rule string, ev []int64) string {
-		kind := map[string]string{"owndomain": "nohost", "sshuser": "ssh"}[rule]
-		if kind == "" {
-			kind = rule
-		}
+		kind := ruleKind(rule)
 		var any, path string
 		for _, id := range first(ev) {
 			x, ok := byID[id]
@@ -619,6 +630,9 @@ func (e *Engine) Summary(since int64) alerts.Summary {
 				s.Protected[i].Times = max(s.Protected[i].Times, sb.Times)
 				continue
 			}
+			if evs, err := e.St.Events(store.EventQuery{Network: d.Network, Since: since, Kind: event.Kind(ruleKind(d.Rule)), NoRaw: true}); err == nil && len(evs) > sb.Times {
+				sb.Times = len(evs)
+			}
 			protected[d.Network] = len(s.Protected)
 			s.Protected = append(s.Protected, sb)
 		case !d.Applied:
@@ -649,7 +663,9 @@ func (e *Engine) Summary(since int64) alerts.Summary {
 			s.Dropped = total - prev
 		}
 	}
-	e.St.Put(droppedKey, fmt.Sprint(now, " ", total))
+	if save {
+		e.St.Put(droppedKey, fmt.Sprint(now, " ", total))
+	}
 	return s
 }
 
