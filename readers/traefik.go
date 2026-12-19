@@ -30,7 +30,7 @@ type WebRules struct {
 	Served func(ip string, at int64)
 	// Answered: a path (lower case, no query) a site answered with a status
 	// below 400; learned probe patterns never cover one
-	Answered func(path string, at int64)
+	Answered func(path, ip string, at int64)
 }
 
 // SiteName is a request's host name as sites are compared: lower case, no port.
@@ -190,7 +190,7 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 		r.Served(ev.IP, ev.Time)
 	}
 	if !noSite && answered && in.DownstreamStatus < 400 && r.Answered != nil && !ignoredPath(path, r.Ignore) {
-		r.Answered(strings.ToLower(path), ev.Time)
+		r.Answered(strings.ToLower(path), ev.IP, ev.Time)
 	}
 	decoded := full
 	if d, err := url.PathUnescape(full); err == nil {
@@ -215,6 +215,10 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	// a made-up method that is refused: no browser or app sends one
 	if m := strings.ToUpper(in.RequestMethod); m != "" && !knownMethods[m] && (noSite || slices.Contains(methodRefused, in.DownstreamStatus)) {
 		ev.Kind, ev.Detail = event.Probe, cut("method "+m, maxDetail)
+		return ev, true
+	}
+	if app, ok := appLogin(in.RequestMethod, path, in.DownstreamStatus); ok && !noSite {
+		ev.Kind, ev.Detail = event.Login, app+": wrong password"
 		return ev, true
 	}
 	ignored := false
@@ -289,4 +293,34 @@ func ignoredPath(path string, ignore []string) bool {
 		}
 	}
 	return false
+}
+
+// appLogins are the apps' own logins and the answer each gives to a wrong
+// password. Only a POST to that exact path counts: an app whose session
+// expired gets refused elsewhere, and isn't a login.
+var appLogins = []struct {
+	app, path string
+	status    int
+}{
+	{"Vaultwarden", "/identity/connect/token", 400},
+	{"Immich", "/api/auth/login", 401},
+	{"Jellyfin", "/users/authenticatebyname", 401},
+	{"Overseerr", "/api/v1/auth/local", 403},
+	{"Paperless", "/api/token/", 400},
+	{"Paperless", "/accounts/login/", 200}, // a refused login shows the form again; a good one redirects
+	{"SOGo", "/sogo/connect", 403},
+}
+
+// appLogin says which app refused a password, if the request was one.
+func appLogin(method, path string, status int) (string, bool) {
+	if !strings.EqualFold(method, "POST") {
+		return "", false
+	}
+	p := strings.ToLower(path)
+	for _, l := range appLogins {
+		if p == l.path && status == l.status {
+			return l.app, true
+		}
+	}
+	return "", false
 }

@@ -247,6 +247,14 @@ Send the fields to change; the others keep their value. Checked: `ssh`, `web`, `
 networks or host names; `countries` ISO codes (`NL`); `countryMode` `block` or `allow`; `rulesOff` known rule names only. Answers
 `{"settings": {...}, "banned": n, "warning": "..."}`.
 
+### `POST /api/v1/traps/suggest`
+
+Asks crt.sh for the names under the saved `ownDomains` and answers `{"names": [{"name", "until",
+"expired", "suggest", "why"}]}`. `suggest` is true only for a name whose certificates all expired, not
+served by Traefik within 30 days, and not a trap, a protected host name, one of the domains or `www.`;
+else `why` says which: `trap`, `home connection`, `served`, `valid certificate`, `your domain`. 400
+without domains; 502 when crt.sh fails. Can take a minute.
+
 ### Mail providers
 
 - `GET /api/v1/mailproviders`: `{"active": bool, "providers": [{"id", "name", "on", "networks", "updated", "error"}]}`. `active`: this server receives mail (25/tcp is a service), so the networks of the providers that are on are allowed.
@@ -276,9 +284,3 @@ restart, until `{"on": true}`. Logs are still read. Answers `{"off": bool}`.
 - `PUT /api/v1/notify`: `{"ntfyURL": "...", "ntfyToken": "...", "discordURL": "..."}`; a field left out keeps its value, `""` clears it.
 - `POST /api/v1/notify/test`: sends "bouncer test alert" to every channel.
 - `POST /api/v1/notify/summary` `{"channel": "ntfy"|"discord"}`: sends the summary of the last 24 hours to that channel now. The morning summary still goes out as usual.
-
-### Pangolin
-
-- `GET /api/v1/pangolin`: `{"url", "org", "keySet", "state"}`. The key is never returned. `state`: `configured`, `checked`, `error`, `errorSince` and `snapshot` (the last good read: `at`, `org`, `resources[]` with `id`, `name`, `domain`, `enabled`, `health`, `sites[]`, and `sites[]` with `id`, `name`, `online`).
-- `PUT /api/v1/pangolin` `{"url", "key", "org"}`: saves the connection. A key left out is kept; an empty key disconnects.
-- `POST /api/v1/pangolin/test`: reads Pangolin now and answers like GET.

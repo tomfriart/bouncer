@@ -313,6 +313,7 @@ func TestUnbanResetsSteps(t *testing.T) {
 
 func TestBanEvidence(t *testing.T) {
 	v := setup(t)
+	v.eng.Owner = func(ip string) string { return map[string]string{"203.0.113.5": "Example Cloud"}[ip] }
 	t0 := now()
 	evs := []event.Event{
 		{Time: t0 - 20, Kind: event.SSH, IP: "203.0.113.5", Detail: "root", Source: "sshd", Raw: "Failed password for root from 203.0.113.5"},
@@ -322,21 +323,25 @@ func TestBanEvidence(t *testing.T) {
 	stored, _ := v.st.Events(store.EventQuery{})
 	ids := []int64{stored[0].ID, stored[1].ID}
 	v.st.PutBan(&store.Ban{Network: "203.0.113.5/32", Source: "rule", Rule: "ssh", Created: t0, Active: true, EvidenceIDs: ids})
+	v.eng.SaveBanHits([]firewall.BanHit{{From: netip.MustParseAddr("203.0.113.5"), To: netip.MustParseAddr("203.0.113.5"), Packets: 7}})
 	var rows []struct {
 		Network  string `json:"network"`
 		Events   int    `json:"events"`
 		LastSeen int64  `json:"lastSeen"`
+		Owner    string `json:"owner"`
+		Blocked  uint64 `json:"blocked"`
 	}
 	v.get(t, "/api/v1/bans", &rows)
-	if len(rows) != 1 || rows[0].Events != 2 || rows[0].LastSeen != t0-10 {
+	if len(rows) != 1 || rows[0].Events != 2 || rows[0].LastSeen != t0-10 || rows[0].Owner != "Example Cloud" || rows[0].Blocked != 7 {
 		t.Fatalf("rows %+v", rows)
 	}
 	var d struct {
 		Evidence []detect.Stored `json:"evidence"`
 		Events   []detect.Stored `json:"events"`
+		Owner    string          `json:"owner"`
 	}
 	v.get(t, "/api/v1/bans/detail?network=203.0.113.5/32", &d)
-	if len(d.Evidence) != 2 || len(d.Events) != 2 {
+	if len(d.Evidence) != 2 || len(d.Events) != 2 || d.Owner != "Example Cloud" {
 		t.Fatalf("detail %+v", d)
 	}
 	var sawRaw, sawScan bool
@@ -521,6 +526,7 @@ func TestEnforceAppliesImmediately(t *testing.T) {
 
 func TestBanLengthSettings(t *testing.T) {
 	v := setup(t)
+	v.eng.Hosting = func(string) bool { return true }
 	created := now()
 	v.st.PutBan(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "ssh", Created: created, Started: created, Active: true, Strikes: 1})
 	if w := v.do("PUT", "/api/v1/settings", `{"escalate":true,"firstDays":30,"secondDays":180}`, lan, nil); w.Code != 200 {
@@ -800,5 +806,21 @@ func TestDismissProtectedHit(t *testing.T) {
 	v.get(t, "/api/v1/pending", &p)
 	if len(p.Protected) != 0 {
 		t.Fatalf("still listed: %+v", p.Protected)
+	}
+}
+
+// The home-network ban lengths are checked and move current bans' end dates.
+func TestHomeBanLengthSettings(t *testing.T) {
+	v := setup(t)
+	created := now()
+	v.st.PutBan(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "ssh", Created: created, Started: created, Active: true, Strikes: 1})
+	if w := v.do("PUT", "/api/v1/settings", `{"homeFirstDays":10,"homeSecondDays":5}`, lan, nil); w.Code != 400 {
+		t.Fatalf("second shorter than first: %d %s", w.Code, w.Body)
+	}
+	if w := v.do("PUT", "/api/v1/settings", `{"homeFirstDays":7,"homeSecondDays":60}`, lan, nil); w.Code != 200 {
+		t.Fatalf("got %d %s", w.Code, w.Body)
+	}
+	if b, _ := v.st.BanByNetwork("203.0.113.42/32"); b.Expires == nil || *b.Expires != created+7*86400 {
+		t.Fatalf("end date not moved: %+v", b)
 	}
 }

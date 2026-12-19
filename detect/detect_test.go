@@ -121,7 +121,7 @@ func TestWeb(t *testing.T) {
 func TestLogin(t *testing.T) {
 	var b evb
 	b.burst(10, 60, event.Login, "203.0.113.9", same("Username or password incorrect.")) // default since 0.5: 10
-	if d := one(t, eval(t, b.evs, nil, nil), "203.0.113.9/32", "login"); d.Reason != "10 failed Pangolin logins within 15 minutes" {
+	if d := one(t, eval(t, b.evs, nil, nil), "203.0.113.9/32", "login"); d.Reason != "10 failed logins within 15 minutes" {
 		t.Fatalf("reason %q", d.Reason)
 	}
 	var below evb
@@ -415,5 +415,52 @@ func TestBurst(t *testing.T) {
 	b.burst(10, 0, event.NoHost, "203.0.113.24", same("192.0.2.1"))
 	if ds := eval(t, b.evs, nil, func(s *Settings) { s.RulesOff = []string{"burst"}; high(s) }); len(ds) != 0 {
 		t.Fatalf("off: %+v", ds)
+	}
+}
+
+// The range rule bans only ranges of hosting providers.
+func TestRangeHostingOnly(t *testing.T) {
+	var bans []BanInfo
+	for i := 1; i <= 5; i++ {
+		bans = append(bans, BanInfo{Network: fmt.Sprintf("198.51.100.%d/32", i), Source: "rule", Created: now - 86400, Active: true})
+	}
+	in := Input{Now: now, Bans: bans, Settings: DefaultSettings, Hosting: func(p netip.Prefix) bool { return false }}
+	if ds := Evaluate(in); len(ds) != 0 {
+		t.Fatalf("home range banned: %+v", ds)
+	}
+	in.Hosting = func(p netip.Prefix) bool { return p.Contains(netip.MustParseAddr("198.51.100.1")) }
+	if ds := Evaluate(in); len(ds) != 1 || ds[0].Network != "198.51.100.0/24" {
+		t.Fatalf("hosting range: %+v", ds)
+	}
+}
+
+// A probe path your sites answer for other visitors is no probe: the site has
+// it. Hidden files (/.env) count whatever happens.
+func TestProbeUsedPath(t *testing.T) {
+	var b evb
+	b.burst(1, 0, event.Probe, "203.0.113.5", same("/admin/login"))
+	b.burst(1, 0, event.Probe, "203.0.113.6", same("/.env"))
+	in := Input{Now: now, Events: b.evs, Settings: DefaultSettings,
+		UsedPath: func(path, ip string) bool { return path == "/admin/login" || path == "/.env" }}
+	ds := Evaluate(in)
+	if len(ds) != 1 || ds[0].Network != "203.0.113.6/32" {
+		t.Fatalf("decisions %+v", ds)
+	}
+}
+
+// A regular visitor is not banned by the rules a real person can set off by
+// mistake, only by those that show a scanner.
+func TestRegularVisitor(t *testing.T) {
+	var b evb
+	b.burst(3, 60, event.NoHost, "203.0.113.5", same("old.example.org"))
+	b.burst(1, 0, event.Probe, "203.0.113.6", same("/.env"))
+	in := Input{Now: now, Events: b.evs, Settings: DefaultSettings,
+		Regular: func(k netip.Prefix) (string, bool) { return "regular visitor (answered on 5 days)", true }}
+	got := map[string]string{}
+	for _, d := range Evaluate(in) {
+		got[d.Network+" "+d.Rule] = d.Protected
+	}
+	if got["203.0.113.5/32 nohost"] != "regular visitor (answered on 5 days)" || got["203.0.113.6/32 probe"] != "" {
+		t.Fatalf("decisions %q", got)
 	}
 }

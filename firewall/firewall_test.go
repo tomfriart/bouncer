@@ -89,7 +89,9 @@ func TestScriptSyntax(t *testing.T) {
 	allow.CountryAllow = true
 	offAllow := withOff
 	offAllow.CountryAllow = true
-	for _, sp := range []Spec{full, allow, withOff, offAllow} {
+	counted := full
+	counted.BanCounters = true
+	for _, sp := range []Spec{full, allow, withOff, offAllow, counted} {
 		cmd := exec.Command(nft, "-c", "-f", "-")
 		cmd.Stdin = strings.NewReader(Script(sp))
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -102,6 +104,8 @@ func TestScriptSyntax(t *testing.T) {
 }
 
 type fakeRunner struct {
+	refuse             string // Apply fails for scripts holding this
+	tries              int
 	deleted            int
 	checkErr, applyErr error
 	applied            []string
@@ -110,6 +114,10 @@ type fakeRunner struct {
 
 func (f *fakeRunner) Check(s string) error { return f.checkErr }
 func (f *fakeRunner) Apply(s string) error {
+	f.tries++
+	if f.refuse != "" && strings.Contains(s, f.refuse) {
+		return errors.New("Error: Could not process rule: Operation not supported")
+	}
 	if f.applyErr != nil {
 		return f.applyErr
 	}
@@ -541,5 +549,100 @@ func TestCompactMapped(t *testing.T) {
 	}
 	if strings.Join(s, " ") != "192.0.2.7/32 198.51.100.0/24 203.0.113.0/24" {
 		t.Fatalf("got %v", s)
+	}
+}
+
+// The ban sets count packets per element, so each ban shows what it blocked.
+func TestBanSetsCount(t *testing.T) {
+	s := Script(Spec{Bans: []netip.Prefix{netip.MustParsePrefix("203.0.113.5/32")}, BanCounters: true})
+	for _, set := range []string{"ban4", "ban6"} {
+		if !strings.Contains(s, "set "+set+" { type ") || !strings.Contains(s[strings.Index(s, "set "+set):], "auto-merge; counter;") {
+			t.Fatalf("%s without counter:\n%s", set, s)
+		}
+	}
+	if s := Script(Spec{}); strings.Contains(s, "counter;") {
+		t.Fatalf("counter without BanCounters:\n%s", s)
+	}
+}
+
+// A kernel without counters per element gets the table without them.
+func TestApplyWithoutBanCounters(t *testing.T) {
+	f := &fakeRunner{}
+	f.refuse = "counter;"
+	tb := &Table{R: f}
+	if err := tb.Apply(Spec{Bans: []netip.Prefix{netip.MustParsePrefix("203.0.113.5/32")}}); err != nil {
+		t.Fatal(err)
+	}
+	if f.tries != 2 || len(f.applied) != 1 || strings.Contains(f.applied[0], "counter;") {
+		t.Fatalf("tries %d, applied %d", f.tries, len(f.applied))
+	}
+	f.tries = 0
+	if err := tb.Apply(Spec{}); err != nil || f.tries != 1 { // known now: without at once
+		t.Fatalf("%v, %d tries", err, f.tries)
+	}
+}
+
+func TestParseBanHits(t *testing.T) {
+	js := `{"nftables": [{"metainfo": {"version": "1.1.7"}}, {"set": {"family": "inet", "name": "ban4", "table": "bouncer", "type": "ipv4_addr", "elem": [{"elem": {"val": "192.0.2.7", "counter": {"packets": 3, "bytes": 0}}}, {"elem": {"val": {"prefix": {"addr": "198.51.100.0", "len": 24}}, "counter": {"packets": 0, "bytes": 0}}}, {"elem": {"val": {"range": ["203.0.113.5", "203.0.113.6"]}, "counter": {"packets": 9, "bytes": 0}}}]}},
+	{"set": {"family": "inet", "name": "ban6", "table": "bouncer", "elem": [{"elem": {"val": {"prefix": {"addr": "2001:db8::", "len": 64}}, "counter": {"packets": 2}}}]}},
+	{"set": {"family": "inet", "name": "l1v4", "table": "bouncer", "elem": [{"elem": {"val": "192.0.2.99", "counter": {"packets": 5}}}]}}]}`
+	hits, err := ParseBanHits([]byte(js))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]uint64{}
+	for _, h := range hits {
+		got[h.From.String()+"-"+h.To.String()] = h.Packets
+	}
+	want := map[string]uint64{"192.0.2.7-192.0.2.7": 3, "198.51.100.0-198.51.100.255": 0, "203.0.113.5-203.0.113.6": 9,
+		"2001:db8::-2001:db8::ffff:ffff:ffff:ffff": 2}
+	if len(got) != len(want) {
+		t.Fatalf("got %v", got)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s: %d, want %d (all %v)", k, got[k], v, got)
+		}
+	}
+}
+
+// Before the table is rewritten, the ban sets' counts are handed over.
+func TestApplyHandsOverBanHits(t *testing.T) {
+	f := &fakeRunner{json: `{"nftables": [{"set": {"name": "ban4", "elem": [{"elem": {"val": "192.0.2.7", "counter": {"packets": 3}}}]}}]}`}
+	var got []BanHit
+	tb := &Table{R: f, OnResetHits: func(h []BanHit) { got = h }}
+	if err := tb.Apply(Spec{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Packets != 3 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// With real nft: the ban sets count per element, also for bans added later.
+func TestBanHitsRealNft(t *testing.T) {
+	if os.Getenv("REAL_NFT") == "" {
+		t.Skip("set REAL_NFT=1, in a container of its own")
+	}
+	tb := &Table{R: NFT{}}
+	if err := tb.Apply(full); err != nil {
+		t.Fatal(err)
+	}
+	if tb.noCount {
+		t.Fatal("this kernel refused counters per ban")
+	}
+	if err := tb.AddBans([]netip.Prefix{netip.MustParsePrefix("192.0.2.200/32")}); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := tb.BanHits()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var added bool
+	for _, h := range hits {
+		added = added || h.From == netip.MustParseAddr("192.0.2.200")
+	}
+	if len(hits) < 2 || !added {
+		t.Fatalf("hits %+v", hits)
 	}
 }

@@ -315,6 +315,9 @@ func topMap(m map[string]int, n int, s *Server) []kv {
 type banRow struct {
 	store.Ban
 	Country   string         `json:"country"`
+	Owner     string         `json:"owner,omitempty"`       // who runs the network
+	Blocked   uint64         `json:"blocked"`               // packets this ban dropped
+	LastBlock int64          `json:"lastBlocked,omitempty"` // when it last did
 	FirstSeen int64          `json:"firstSeen"`
 	LastSeen  int64          `json:"lastSeen"`
 	Events    int            `json:"events"`
@@ -350,7 +353,8 @@ func (s *Server) listBans(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []banRow{}
 	for _, b := range act {
-		row := banRow{Ban: b, Country: s.geo.Country(b.Network), Kinds: map[string]int{}}
+		hit := s.eng.BanHit(b.Network)
+		row := banRow{Ban: b, Country: s.geo.Country(b.Network), Owner: s.owner(b.Network), Blocked: hit.Packets, LastBlock: hit.Last, Kinds: map[string]int{}}
 		if p, err := detect.ParsePrefix(b.Network); err == nil {
 			for _, o := range ranges {
 				if o.Bits() < p.Bits() && o.Contains(p.Addr()) {
@@ -416,7 +420,15 @@ func (s *Server) banDetail(w http.ResponseWriter, r *http.Request) {
 	allow, _ := s.eng.AllowStrings()
 	why, _ := detect.Protected(n, allow)
 	writeJSON(w, 200, map[string]any{"network": n, "ban": b, "evidence": evidence, "events": evs, "decisions": decisions,
-		"country": s.geo.Country(n), "protected": why})
+		"country": s.geo.Country(n), "owner": s.owner(n), "protected": why, "blocked": s.eng.BanHit(n)})
+}
+
+// owner says who runs a network, "" when unknown.
+func (s *Server) owner(n string) string {
+	if s.eng == nil || s.eng.Owner == nil {
+		return ""
+	}
+	return s.eng.Owner(strings.SplitN(n, "/", 2)[0])
 }
 
 type banReq struct {
@@ -917,6 +929,9 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 	if st.Escalate && (st.FirstDays < 1 || st.SecondDays < st.FirstDays || st.SecondDays > 3650) {
 		return fmt.Errorf("ban lengths: the first must be at least 1 day, the second at least as long as the first, and at most 3650 days")
 	}
+	if st.Escalate && (st.HomeFirstDays < 1 || st.HomeSecondDays < st.HomeFirstDays || st.HomeSecondDays > 3650) {
+		return fmt.Errorf("home network ban lengths: the first must be at least 1 day, the second at least as long as the first, and at most 3650 days")
+	}
 	var err error
 	if st.ProbePaths, err = cleanList("probe paths", st.ProbePaths); err != nil {
 		return err
@@ -1068,7 +1083,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if old.Escalate != st.Escalate || old.FirstDays != st.FirstDays || old.SecondDays != st.SecondDays {
+	if old.Escalate != st.Escalate || old.FirstDays != st.FirstDays || old.SecondDays != st.SecondDays ||
+		old.HomeFirstDays != st.HomeFirstDays || old.HomeSecondDays != st.HomeSecondDays {
 		if err := s.eng.ApplyBanLengths(); err != nil {
 			writeErr(w, 500, err.Error())
 			return

@@ -24,6 +24,7 @@ type Served struct {
 
 	mu     sync.Mutex
 	m      map[netip.Prefix]map[int64]int32 // group -> minute -> answers
+	days   map[netip.Prefix][]int64         // group -> days (unix/86400) with answers, RegularKeep at most
 	pruned int64
 }
 
@@ -41,12 +42,16 @@ func (s *Served) Saw(ip string, at int64) {
 		return
 	}
 	now := s.now()
-	if at < now-ServedDays*86400 {
+	if at < now-RegularKeep*86400 {
 		return
 	}
 	k := detect.Key(a)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.sawDay(k, at/86400)
+	if at < now-ServedDays*86400 {
+		return
+	}
 	if s.m == nil {
 		s.m = map[netip.Prefix]map[int64]int32{}
 	}

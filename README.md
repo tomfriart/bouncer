@@ -27,22 +27,49 @@ any Linux server with nftables.
 | **Scanner tool** | 1 request from zgrab, masscan, nuclei, sqlmap and the like, by User-Agent | Traefik's access log |
 | **No matching site** | 2 requests within 60 minutes for a site this server doesn't have (the bare IP, someone else's domain); unknown names under *your domains*: 10 within 10 minutes | Traefik's access log |
 | **Web errors** | 40 answers 400, 403 or 404 within 10 minutes, when they are more than the requests the sites answered for that address in that time | Traefik's access log |
-| **Pangolin login** | 10 failed logins within 15 minutes | Pangolin's log |
+| **Failed logins** | 10 failed logins within 15 minutes: Pangolin's, and a wrong password at Vaultwarden, Immich, Jellyfin, Overseerr, Paperless or SOGo (see below) | Pangolin's log, Traefik's access log |
 | **Trap name** | 1 request for a name on your *trap names* list (`test.example.com`, or `*.test.example.com` for every name under it) | Traefik's access log |
 | **Several kinds** | 2 different kinds of attack within 60 minutes (scans, SSH, probes, exploit strings, scanner tools, unknown sites) | all of the above |
-| **Bad range** | 5 banned addresses in one /24 within 30 days → the whole /24 | bouncer's bans |
+| **Bad range** | 5 banned addresses in one /24 within 30 days → the whole /24, only at hosting providers | bouncer's bans |
+
+A failed app login is a POST to the app's own login address that gets its
+answer for a wrong password. Other refused requests from an app (an expired
+session, say) never count as a login.
+
+| App | Login address | Wrong password |
+|---|---|---|
+| Vaultwarden | `/identity/connect/token` | 400 |
+| Immich | `/api/auth/login` | 401 |
+| Jellyfin | `/Users/AuthenticateByName` | 401 |
+| Overseerr, Jellyseerr | `/api/v1/auth/local` | 403 |
+| Paperless | `/api/token/` | 400 |
+| Paperless | `/accounts/login/` | 200 (the form again; a good password redirects) |
+| SOGo (mailcow) | `/SOGo/connect` | 403 |
 
 IPv6 addresses are counted and banned per /64. One web request counts once, as
 the first that fits: trap name, exploit string, scanner tool, probe, no matching site, web error.
 
-Rule bans get longer each time an address comes back: the first lasts 30 days,
-the second a year, the third is for good. The first is short because addresses
-get reassigned; repeat offenders still end up banned for good. A banned /24 starts at a year. Bans
-you add by hand never end unless you give them an end date.
+Rule bans get longer each time an address comes back. How long depends on who
+runs the network (DB-IP's network-owner data):
+
+- **Hosting providers** (Google, Amazon, DigitalOcean, OVH, Hetzner and the
+  like: machines, not people): 30 days, then a year, then for good.
+- **Home and mobile networks, and unknown owners:** 3 days, then 30 days each
+  time, never for good. Their addresses go to someone else within days, and a
+  long ban would land on that person.
+
+Each ban counts the packets it drops (the Ban list shows "blocked 12 packets,
+last 2 h ago"), so you can see which bans matter. Neighbouring bans merged into
+one range share their count. On a kernel that can't count per ban the table is
+written without, and nothing is shown.
+
+A /24 is banned only at a hosting provider, and gets the short lengths: many
+people can share a range. Bans you add by hand never end unless you give them
+an end date.
 
 Every number and list can be changed on the page (Settings), and each rule has a
 switch in front of it: a rule switched off keeps its numbers for when you switch
-it on again. A count of 0 also turns a rule off. SSH, web errors, Pangolin logins and several kinds need at least 2.
+it on again. A count of 0 also turns a rule off. SSH, web errors, failed logins and several kinds need at least 2.
 bouncer starts in **dry run**: the rules only list what they would ban until you
 press *Start enforcing*.
 
@@ -119,6 +146,23 @@ and servers can make mistakes:
   certificate are never published, so nobody comes.
   A `*.` trap name that covers one of your sites is refused (its visitors would
   be banned); list a decoy site on its own if it only exists to be a trap.
+  *Find unused names in the certificate logs* (under the list) asks crt.sh
+  which names under *your domains* had certificates. It suggests only names
+  whose certificates all expired and that Traefik hasn't served within 30 days,
+  never a trap, a home-connection name or `www.`: scanners still know them, and
+  nobody else uses them. *Add* puts one in the list; save to use it. crt.sh is
+  asked only when you click.
+- **Regular visitors aren't banned by mistake:** an address your sites
+  answered on 3 different days within 30 days (an IPv6 /64 counts as one) is
+  not banned for refused requests, bursts, failed logins, unknown names or
+  several kinds of attack; an alert says so, and you can ban it by hand. Probes,
+  exploit strings, scanner tools, traps, SSH and port scans still ban it. The
+  days are kept in bouncer's database.
+- **A probe path your site really has doesn't ban:** when your sites answered a
+  path for at least two other addresses (an app's own `/admin/`, say), asking
+  for it is no probe. Hidden files (`/.env`, `/.git`) always count. bouncer
+  learns the answered paths from the end of Traefik's log at start, and as
+  they come.
 - **Someone using a site isn't banned for its errors:** web errors ban only
   when they outnumber the requests your sites answered for that address in the
   same stretch. A Plex TV asks for things the server may not have, but among
@@ -226,36 +270,17 @@ SSH from an address that hasn't in 90 days (your home connection excepted).
 
 Bans that could hit a legitimate person or server are reported right away,
 with the reason, the country, how long, and a link to the page to lift them:
-failed Pangolin logins, web errors, unknown names under your domains and bad
+failed logins, web errors, unknown names under your domains and bad
 ranges. Bans for clear attacks (probes, exploit strings, scanner tools, trap
 ports, port scans, SSH) only appear in the summary, sent every morning at 8
 for the last 24 hours. It starts with what needs you (protected addresses that
 set off a rule, problems, dry run, suggested probe patterns), then groups the
 new bans by what they were after (`/wp-…` WordPress, `/boaform/…` router
-logins, a scanner tool), the countries they came from, and the active bans,
-those that ended and the packets dropped. Nothing to say, no message. *Send
+logins, a scanner tool), the countries and networks they came from (Google,
+DigitalOcean: DB-IP's network-owner data), and the active bans,
+those that ended, how many bans blocked traffic and the packets dropped.
+Nothing to say, no message. *Send
 summary to Discord* (or ntfy) under Alerts sends it right away.
-
-### Pangolin's API
-
-Optional: without a key bouncer never contacts Pangolin and works as before.
-With Pangolin's Integration API bouncer reads your resources and sites every 5
-minutes, with GET requests only: every resource name counts as one of your
-sites (also when it is switched off), and an offline site or a resource
-Pangolin finds unhealthy is reported in an alert and in the morning summary.
-Settings → Pangolin shows them.
-
-1. In Pangolin's `config/config.yml`: `flags: enable_integration_api: true`.
-2. Publish the API port on the VPS itself only, in Pangolin's
-   `docker-compose.yml` under the `pangolin` service:
-   `ports: ["127.0.0.1:3003:3003"]`. bouncer runs on the host network and
-   reaches it at `http://127.0.0.1:3003/v1`; nothing else can.
-3. `docker compose up -d pangolin`.
-4. In Pangolin, Organization → API Keys: create a key that may only list
-   resources and sites. A server-wide (root) key works too, but can change
-   everything.
-5. In bouncer, Settings → Pangolin: paste the key, *Save Pangolin*. The key is
-   kept in bouncer's database and never shown again; *Disconnect* deletes it.
 
 ### Logs and their rotation
 
@@ -333,7 +358,8 @@ start and every 10 minutes. If bouncer stops, the last table stays in place.
 To remove it by hand: `nft delete table inet bouncer`.
 
 Outside your server bouncer connects only to: the blocklist URLs, db-ip.com
-(country data, monthly), and the ntfy or Discord address if you set one. It
+(country and network-owner data, monthly), crt.sh when you ask it for trap
+names, and the ntfy or Discord address if you set one. It
 sends nothing about your server.
 
 ## Install
@@ -388,7 +414,7 @@ nothing.
      maxAge: 3
      compress: true
    ```
-3. **Pangolin log files (required for the Pangolin login rule).** In
+3. **Pangolin log files (required for Pangolin's failed logins).** In
    `config/config.yml` add both lines to the `app:` block:
    ```yaml
    app:
@@ -427,7 +453,7 @@ Some log formats can't be checked without a live server. After a few days:
   Activity as *no matching site*. If Pangolin answers those with a router of its
   own, put that router's name under Settings, Web, *Catch-all routers*.
 - **Scanner tools:** the page warns when Traefik logs no User-Agent (step 2).
-- **Pangolin logins:** a failed login should show in Activity as *Pangolin login*.
+- **Failed logins:** a wrong password on Pangolin, or on one of the apps below, should show in Activity as *failed login*.
 
 ## Configuration
 
@@ -452,7 +478,7 @@ log paths that turns that reader off.
 | `OPEN_PORTS` | none | Only for updates from 0.1. bouncer finds the ports in use by itself now. If set, such as `22/tcp,443/tcp,8000-8010/tcp`, it becomes one service, "From OPEN_PORTS", on the first start. It's never added again, even after you remove that service on the page. A wrong value stops the start. |
 | `SSH_LOG` | `/host/log/auth.log` | sshd's log inside the container. Empty turns the SSH reader off. |
 | `TRAEFIK_LOG` | `/host/traefik/access.log` | Traefik's JSON access log inside the container. Empty turns the web rules off. |
-| `PANGOLIN_LOG` | `/host/pangolin/pangolin.log` | Pangolin's log inside the container. A glob such as `/host/pangolin/*.log` follows the newest matching file. Empty turns the Pangolin login rule off. |
+| `PANGOLIN_LOG` | `/host/pangolin/pangolin.log` | Pangolin's log inside the container. A glob such as `/host/pangolin/*.log` follows the newest matching file. Empty: only app logins count as failed logins. |
 | `UFW_LOG` | `/host/log/ufw.log` | UFW's log: blocked connections are scans. Empty turns this reader off. |
 | `SSH_PORT` | `22` | The port sshd listens on. bouncer checks that something listens there, to show the sshd dot green. |
 | `TRAEFIK_PORT` | `443` | The port Traefik answers HTTPS on. bouncer opens a secure connection there once a minute, without sending a request, to show the Traefik dot green. |
@@ -526,7 +552,7 @@ reached in. These defaults apply until you change them.
 | Trap names list | none | names nobody has a reason to ask for; `*.x` covers every name under x |
 | Error answers | 40 within 10 minutes | answers with one of the error codes, when they outnumber the answered requests of that address in that time |
 | Error codes | `400, 403, 404` | comma separated, 100–599 |
-| Pangolin logins | 10 within 15 minutes | failed logins on Pangolin |
+| Failed logins | 10 within 15 minutes | failed logins on Pangolin and the apps below |
 | Probe paths list | about 150: secret files (`/.env`, `/.git`, `/.ssh`, `/.aws`, `/id_rsa`, `/wp-config`), tool settings, backups and dumps (`*.sql`, `*.zip`), `*.php` and more | `/path` matches the start, `*.ext` the end (only when the answer is 404), anything else matches anywhere |
 | Never web errors | `/favicon.ico`, `/robots.txt`, `/_next/`, Nextcloud's WebDAV and share paths and more | paths whose errors are never counted, and that never count as probes |
 | Exploit string list | `${jndi:`, `../`, `/etc/passwd`, `union select` and more | spaces count |
@@ -538,15 +564,16 @@ reached in. These defaults apply until you change them.
 | Setting | Default | |
 |---|---|---|
 | Several kinds | 2 within 60 minutes | different kinds of attack from one address: scans, SSH, probes, exploit strings, scanner tools, unknown sites |
-| Bad range | 5 banned addresses in one /24 within 30 days | bans the whole /24 (IPv6: /48) |
+| Bad range | 5 banned addresses in one /24 within 30 days | bans the whole /24, only at hosting providers |
 
 **Bans**
 
 | Setting | Default | |
 |---|---|---|
 | Dry run | on | the rules only list what they would ban; press *Start enforcing* to turn it off |
-| Ban lengths that grow | on | first ban 90 days, second 365 days, third for good; off: every rule ban is for good |
-| First and second ban length | 30 and 365 days | |
+| Ban lengths that grow | on | off: every rule ban is for good |
+| Hosting providers: first and second ban | 30 and 365 days | the third is for good |
+| Home and mobile networks: first and later bans | 3 and 30 days | never for good |
 
 **Protection**: extra addresses, networks and host names that are never
 banned, one per line, on top of `PROTECT`.
@@ -637,8 +664,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.16.0` | exactly that release |
-| `0.16` | patch releases of 0.16 (recommended while bouncer is 0.x) |
+| `0.17.0` | exactly that release |
+| `0.17` | patch releases of 0.17 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor
@@ -659,5 +686,6 @@ Based on [cowguard](https://github.com/tomfriart/cowguard).
 
 ## License
 
-MIT. Country data: [IP Geolocation by DB-IP](https://db-ip.com), CC BY 4.0,
-downloaded on first start and refreshed monthly.
+MIT. Country and network-owner data: [IP Geolocation by
+DB-IP](https://db-ip.com), CC BY 4.0, downloaded on first start and
+refreshed monthly.

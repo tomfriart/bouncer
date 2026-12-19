@@ -14,11 +14,11 @@ const fmtNets = (s) => String(s ?? "").replace(/\b(\d{1,3}(?:\.\d{1,3}){3})\/32\
 // fixed kind → colour slot order (never cycled)
 // new kinds are appended, so the colours of the older ones stay
 const KIND_ORDER = ["scan", "ssh", "probe", "web", "login", "exploit", "agent", "nohost", "trapname"];
-const KIND_NAMES = { scan: "port scan", ssh: "SSH login", probe: "probe", web: "web error", login: "Pangolin login",
+const KIND_NAMES = { scan: "port scan", ssh: "SSH login", probe: "probe", web: "web error", login: "failed login",
   exploit: "exploit string", agent: "scanner tool", nohost: "no matching site", trapname: "trap name", wouldblock: "let through, bouncer off" };
 const slot = (k) => { const i = KIND_ORDER.indexOf(k); return "s" + (i < 0 ? 8 : i + 1); };
 const kindName = (k) => KIND_NAMES[k] || k;
-const RULE_NAMES = { scan: "port scan", ssh: "SSH", probe: "probe", web: "web errors", login: "Pangolin login", range: "bad range",
+const RULE_NAMES = { scan: "port scan", ssh: "SSH", probe: "probe", web: "web errors", login: "failed login", range: "bad range",
   trap: "trap port", nohost: "no matching site", exploit: "exploit string", agent: "scanner tool", sshuser: "unused user name", multi: "several kinds", owndomain: "unknown name under your domains", trapname: "trap name", burst: "burst" };
 const ruleName = (r) => RULE_NAMES[r] || r;
 
@@ -99,7 +99,7 @@ function showTab(name, push = false) {
   if (name === "activity") loadActivity();
   if (name === "allow") { loadAllow(); loadMail(); }
   if (name === "services") loadServices();
-  if (name === "settings") { loadSettings(); loadEnvProtect(); loadNotify(); loadPangolin(); }
+  if (name === "settings") { loadSettings(); loadEnvProtect(); loadNotify(); }
   if (name === "blocklists") { loadBlocklists(); loadCountries(); }
   if (name === "bans") loadBans();
   if (name === "logs") loadLogs();
@@ -285,7 +285,7 @@ function renderBans() {
   const age = Number($("#fAge").value), since = Date.now() / 1000 - age;
   const rows = state.bans.filter((b) =>
     (!src || b.source === src) && (!rule || b.rule === rule) && (!age || b.created >= since) &&
-    (!q || [b.network, b.country, b.reason, b.note].join(" ").toLowerCase().includes(q)));
+    (!q || [b.network, b.country, b.owner, b.reason, b.note].join(" ").toLowerCase().includes(q)));
   state.shown = rows;
   $("#banCount").textContent = `${fmtN(rows.length)} of ${fmtN(state.bans.length)}`;
   // lifting everything at once only once a filter narrows the list
@@ -302,9 +302,10 @@ function renderBans() {
     const step = b.strikes ? `<div class="muted">${esc(nth(b.strikes))} ban</div>` : "";
     const cov = b.coveredBy ? `<div class="muted">inside ${esc(b.coveredBy)}</div>` : "";
     const prot = b.protected ? `<div class="bad">not applied: ${esc(fmtNets(b.protected))}</div>` : "";
+    const blk = `<div class="muted small">${b.blocked ? `blocked ${fmtN(b.blocked)} packet${b.blocked === 1 ? "" : "s"}, last ${esc(ago(b.lastBlocked))}` : "blocked nothing yet"}</div>`;
     return `<tr data-net="${esc(b.network)}" class="${b.coveredBy ? "covered" : ""}">
-      <td>${stamp(b.country)}<span class="net">${esc(fmtNet(b.network))}</span>${sourceLabel(b)}</td>
-      <td>${esc(b.reason)}${cov}${prot}</td>
+      <td>${stamp(b.country)}<span class="net">${esc(fmtNet(b.network))}</span>${sourceLabel(b)}${b.owner ? `<div class="muted small">${esc(b.owner)}</div>` : ""}</td>
+      <td>${esc(b.reason)}${cov}${prot}${blk}</td>
       <td class="num">${fmtN(b.events)}</td>
       <td class="small">${esc(kindsText(b.kinds))}</td>
       <td title="${esc(fmtTime(b.lastSeen, true))}">${esc(ago(b.lastSeen))}</td>
@@ -470,6 +471,8 @@ async function openDetail(net) {
     evs.forEach((e) => (kinds[e.kind] = (kinds[e.kind] || 0) + 1));
     let html = `<dl>
       <dt>Country</dt><dd>${stamp(d.country)}</dd>
+      ${d.owner ? `<dt>Network</dt><dd>${esc(d.owner)}</dd>` : ""}
+      ${d.ban && d.ban.active ? `<dt>Blocked</dt><dd>${d.blocked && d.blocked.packets ? `${fmtN(d.blocked.packets)} packets, last ${esc(fmtTime(d.blocked.last, true))}` : "nothing yet"}</dd>` : ""}
       <dt>Status</dt><dd>${b ? (b.expires ? "banned until " + esc(fmtTime(b.expires, true)) : "banned for good") + (b.strikes ? ` (${nth(b.strikes)} ban)` : "") : "not banned"}${d.protected ? ` <span class="bad">protected: ${esc(fmtNets(d.protected))}</span>` : ""}</dd>
       ${b ? `<dt>Why</dt><dd>${esc(b.reason)}</dd><dt>Banned by</dt><dd>${esc(b.source === "rule" ? "the " + ruleName(b.rule) + " rule" : "you, by hand")} on ${esc(fmtTime(b.created, true))}</dd>` : ""}
       ${b && b.note ? `<dt>Note</dt><dd>${esc(b.note)}</dd>` : ""}
@@ -775,7 +778,7 @@ $("#allowTable").addEventListener("click", async (ev) => {
 
 // ---- settings
 const THRESHOLDS = ["scanPorts", "scanEvents", "ssh", "probe", "web", "login", "trap", "sshUser", "exploit", "agent", "nohost", "nohostOwn", "multi", "trapName"];
-const NUMBERS = ["rangeIPs", "rangeDays", "firstDays", "secondDays", "scanRate", "scanBurst"];
+const NUMBERS = ["rangeIPs", "rangeDays", "firstDays", "secondDays", "homeFirstDays", "homeSecondDays", "scanRate", "scanBurst"];
 // textareas, one entry per line; exploit strings keep their spaces (";cat ")
 const LISTS = ["probePaths", "webIgnore", "trapPorts", "sshUsers", "agents", "catchAll", "ownDomains", "protect", "exploits", "trapNames"];
 // ---- newer defaults, offered while the saved settings hold the old values.
@@ -783,7 +786,7 @@ const LISTS = ["probePaths", "webIgnore", "trapPorts", "sshUsers", "agents", "ca
 // version's changes are still offered.
 const OLD_DEFAULTS = [ // 0.5 (dismissed all at once before 0.8.3: "bouncer.keepDefaults")
   { id: "login10", old: (s) => s.login.count === 5 && s.login.minutes === 15, set: () => ({ login: { count: 10, minutes: 15 } }),
-    text: () => "Pangolin logins: 5 → 10 failures within 15 minutes" },
+    text: () => "Failed logins: 5 → 10 within 15 minutes" },
   { id: "no401", old: (s) => (s.webCodes || []).join() === "400,401,403,404", set: () => ({ webCodes: [400, 403, 404] }),
     text: () => "Web errors: 401 no longer counts (apps with an expired login retry it)" },
   { id: "range5", old: (s) => s.rangeIPs === 3, set: () => ({ rangeIPs: 5 }), text: () => "Bad range: 3 → 5 banned addresses in one /24" },
@@ -1508,55 +1511,40 @@ function nth(n) {
   return n + s;
 }
 
-// Pangolin: the connection and what the last read found
-function showPangolin(p) {
-  const f = $("#pangolin"), st = p.state || {}, snap = st.snapshot || {};
-  f.url.value = p.url || "";
-  f.org.value = p.org || "";
-  const res = snap.resources || [], sites = snap.sites || [];
-  let line;
-  if (!p.keySet) line = "Not connected.";
-  else if (!snap.at && !st.error) line = "Connected; not read yet.";
-  else {
-    const off = res.filter((r) => !r.enabled).length, down = sites.filter((s) => !s.online).length;
-    line = snap.at ? `Read ${fmtTime(snap.at)}: ${res.length} resource${res.length === 1 ? "" : "s"}${off ? ` (${off} switched off)` : ""}, ${sites.length} site${sites.length === 1 ? "" : "s"}${down ? ` (${down} offline)` : sites.length ? ", all online" : ""}${snap.org ? `, organization ${snap.org}` : ""}.` : "";
-    if (st.error) line += ` Last read failed: ${st.error}.`;
-  }
-  $("#pangolinState").textContent = line;
-  const ul = $("#pangolinList");
-  ul.replaceChildren();
-  for (const r of res) {
-    const li = document.createElement("li");
-    const bad = r.enabled && (r.health === "offline" || r.health === "degraded");
-    li.textContent = `${r.name}${r.domain ? ` · ${r.domain}` : ""} · ${r.enabled ? (r.health || "on") : "switched off"}`;
-    if (bad) li.className = "bad";
-    if (!r.enabled) li.className = "muted";
-    ul.append(li);
-  }
-}
-async function loadPangolin() {
-  try { showPangolin(await api("GET", "/api/v1/pangolin")); } catch (e) { toast(e.message, true); }
-}
-$("#pangolin").addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  const f = ev.target, body = { url: f.url.value.trim(), org: f.org.value.trim() };
-  if (f.key.value.trim()) body.key = f.key.value.trim();
+
+// Trap names: names scanners know from the certificate logs that nobody uses
+$("#trapFind").addEventListener("click", async (ev) => {
+  const btn = ev.target, ul = $("#trapFound");
+  btn.disabled = true;
+  btn.textContent = "Searching crt.sh… (can take a minute)";
   try {
-    await api("PUT", "/api/v1/pangolin", body);
-    f.key.value = "";
-    showPangolin(await api("POST", "/api/v1/pangolin/test", {}));
-    toast("Saved; Pangolin was read.");
-  } catch (e) { toast(e.message, true); loadPangolin(); }
-});
-$("#pangolin").addEventListener("click", async (ev) => {
-  const a = ev.target.dataset.pg;
-  if (!a) return;
-  try {
-    if (a === "test") { const p = await api("POST", "/api/v1/pangolin/test", {}); showPangolin(p); toast(p.state && p.state.error ? "Pangolin can't be read." : "Pangolin was read.", !!(p.state && p.state.error)); }
-    if (a === "remove") {
-      if (!confirm("Disconnect Pangolin? The key is deleted from bouncer.")) return;
-      showPangolin(await api("PUT", "/api/v1/pangolin", { url: "", key: "", org: "" }));
-      toast("Disconnected.");
+    const { names } = await api("POST", "/api/v1/traps/suggest", {});
+    const ok = names.filter((n) => n.suggest);
+    const why = {};
+    names.filter((n) => !n.suggest).forEach((n) => (why[n.why] = (why[n.why] || 0) + 1));
+    ul.replaceChildren();
+    for (const n of ok) {
+      const li = document.createElement("li");
+      const add = document.createElement("button");
+      add.type = "button";
+      add.className = "small";
+      add.textContent = "Add";
+      add.addEventListener("click", () => {
+        const ta = $("#settings").trapNames, list = ta.value.split("\n").map((x) => x.trim()).filter(Boolean);
+        if (!list.includes(n.name)) ta.value = [...list, n.name].join("\n");
+        add.disabled = true;
+        add.textContent = "Added: save to use it";
+      });
+      li.append(`${n.name} (certificate expired ${fmtTime(n.until)}) `, add);
+      ul.append(li);
     }
+    const skipped = Object.entries(why).map(([w, c]) => `${c} ${w}`).join(", ");
+    const li = document.createElement("li");
+    li.className = "muted";
+    li.textContent = (ok.length ? "" : "No unused names found. ") + (skipped ? `Left out: ${skipped}.` : "");
+    if (li.textContent) ul.append(li);
+    ul.hidden = false;
   } catch (e) { toast(e.message, true); }
+  btn.disabled = false;
+  btn.textContent = "Find unused names in the certificate logs";
 });

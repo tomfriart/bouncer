@@ -45,7 +45,8 @@ func (f *fakeSource) Poll(ctx context.Context, cursor string) ([]event.Event, st
 
 type fakeRunner struct {
 	applyErr error
-	elemErr  error // only for element changes
+	json     string // what ListJSON answers; "": no table
+	elemErr  error  // only for element changes
 	deleted  int
 	applied  []string
 	checkErr error
@@ -66,6 +67,9 @@ func (f *fakeRunner) Apply(s string) error {
 }
 func (f *fakeRunner) Delete() error { f.deleted++; return nil }
 func (f *fakeRunner) ListJSON() ([]byte, error) {
+	if f.json != "" {
+		return []byte(f.json), nil
+	}
 	return nil, errors.New("no table")
 }
 func (f *fakeRunner) ListNAT() ([][]byte, error) { return f.nat, f.natErr }
@@ -76,7 +80,7 @@ func (f *fakeRunner) last() string {
 	return f.applied[len(f.applied)-1]
 }
 
-type sentMsg struct{ title string }
+type sentMsg struct{ title, text string }
 
 type env struct {
 	e    *Engine
@@ -112,7 +116,7 @@ func setup(t *testing.T, dryRun bool) *env {
 	t.Cleanup(func() { detect.SetHome(nil) })
 	al := &alerts.Alerter{KV: st, Now: clock, Channels: func() []alerts.Channel {
 		return []alerts.Channel{{Name: "test", Send: func(ctx context.Context, title, text string, urgent bool) error {
-			*v.sent = append(*v.sent, sentMsg{title})
+			*v.sent = append(*v.sent, sentMsg{title, text})
 			return nil
 		}}}
 	}}
@@ -166,6 +170,7 @@ func TestCollectAdvancesCursor(t *testing.T) {
 
 func TestEvaluateBansOutsideDryRun(t *testing.T) {
 	v := setup(t, false)
+	v.e.Hosting = func(string) bool { return true }
 	v.ssh("203.0.113.5", 5)
 	v.round(t)
 	b, _ := v.st.BanByNetwork("203.0.113.5/32")
@@ -363,6 +368,7 @@ func TestHomeLookupFailingAlert(t *testing.T) {
 
 func TestRuleBansEscalate(t *testing.T) {
 	v := setup(t, false)
+	v.e.Hosting = func(string) bool { return true } // a hosting network: the long steps
 	const ip, net = "203.0.113.42", "203.0.113.42/32"
 	v.ssh(ip, 5)
 	v.round(t)
@@ -389,15 +395,40 @@ func TestRuleBansEscalate(t *testing.T) {
 	}
 }
 
-func TestRangeBanStartsAtSecondStep(t *testing.T) {
+// A range is banned only at a hosting provider, and briefly: many people can
+// share it.
+func TestRangeBanHostingOnlyAndShort(t *testing.T) {
 	v := setup(t, false)
 	for _, ip := range []string{"198.51.100.1", "198.51.100.2", "198.51.100.3", "198.51.100.4", "198.51.100.5"} { // 5 since 0.5
 		v.st.PutBan(&store.Ban{Network: ip + "/32", Source: "rule", Rule: "ssh", Created: v.now - days, Active: true, Strikes: 1})
 	}
 	v.round(t)
+	if b, _ := v.st.BanByNetwork("198.51.100.0/24"); b != nil {
+		t.Fatalf("range of a home network banned: %+v", b)
+	}
+	v.e.Hosting = func(ip string) bool { return strings.HasPrefix(ip, "198.51.100.") }
+	v.round(t)
 	b, _ := v.st.BanByNetwork("198.51.100.0/24")
-	if b == nil || b.Strikes != 2 || b.Expires == nil || *b.Expires != v.now+365*days {
+	if b == nil || b.Strikes != 1 || b.Expires == nil || *b.Expires != v.now+3*days {
 		t.Fatalf("range ban %+v", b)
+	}
+}
+
+// Home and mobile addresses change hands: their bans are short and never for
+// good. Unknown owners count as home.
+func TestHomeNetworkBansShort(t *testing.T) {
+	v := setup(t, false)
+	const ip, net = "203.0.113.42", "203.0.113.42/32"
+	for i, want := range []int64{3, 30, 30} {
+		v.ssh(ip, 5)
+		v.round(t)
+		b, _ := v.st.BanByNetwork(net)
+		if b == nil || !b.Active || b.Strikes != i+1 || b.Expires == nil || *b.Expires != b.Created+want*days {
+			t.Fatalf("ban %d: %+v", i+1, b)
+		}
+		v.now = *b.Expires
+		v.round(t)
+		v.now += 100
 	}
 }
 
@@ -416,6 +447,7 @@ func TestEscalationOffKeepsBansForGood(t *testing.T) {
 func TestDailySummary(t *testing.T) {
 	v := setup(t, false)
 	v.e.Country = func(ip string) string { return map[string]string{"203.0.113.5": "NL"}[ip] }
+	v.e.Owner = func(ip string) string { return map[string]string{"203.0.113.5": "Example Cloud"}[ip] }
 	v.e.PageURL = "http://192.0.2.1:47233/"
 	v.st.Put("dropped:ban", "100")
 	v.e.Summary(v.now - days) // the first summary only notes the packet count
@@ -424,7 +456,7 @@ func TestDailySummary(t *testing.T) {
 	v.round(t)
 	v.st.Put("dropped:ban", "350")
 	sum := v.e.Summary(v.now - days)
-	if len(sum.Bans) != 1 || sum.Bans[0].Network != "203.0.113.5/32" || sum.Bans[0].What != "root" || sum.Bans[0].Country != "NL" {
+	if len(sum.Bans) != 1 || sum.Bans[0].Network != "203.0.113.5/32" || sum.Bans[0].What != "root" || sum.Bans[0].Country != "NL" || sum.Bans[0].Owner != "Example Cloud" {
 		t.Fatalf("summary %+v", sum)
 	}
 	if sum.Active != 1 || sum.Dropped != 250 || sum.PageURL != v.e.PageURL {
@@ -473,5 +505,24 @@ func TestDailySummaryProtectedTimes(t *testing.T) {
 	}
 	if v, _ := v.st.Get(droppedKey); v != "" {
 		t.Fatalf("by hand saved %q", v)
+	}
+}
+
+// A probe pattern on a path the sites answer for other visitors bans no one.
+func TestProbeOnUsedPathNoBan(t *testing.T) {
+	v := setup(t, false)
+	v.e.Paths = &Paths{}
+	v.e.Paths.Saw("/admin/", "198.51.100.1", v.now-60)
+	v.e.Paths.Saw("/admin/", "198.51.100.2", v.now-60)
+	v.st.AddEvents("traefik", "1", []event.Event{{Time: v.now - 10, Kind: event.Probe, IP: "203.0.113.5", Detail: "/admin/", Source: "traefik"},
+		{Time: v.now - 10, Kind: event.Probe, IP: "203.0.113.6", Detail: "/.env", Source: "traefik"}})
+	if _, err := v.e.Evaluate(v.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := v.st.BanByNetwork("203.0.113.5/32"); b != nil {
+		t.Fatalf("banned for a used path: %+v", b)
+	}
+	if b, _ := v.st.BanByNetwork("203.0.113.6/32"); b == nil {
+		t.Fatal("hidden file not banned")
 	}
 }

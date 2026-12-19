@@ -10,7 +10,7 @@ const (
 	SSH   Kind = "ssh"   // a failed SSH login or handshake
 	Probe Kind = "probe" // a web request for a known weak spot (/.env, /wp-login.php…)
 	Web   Kind = "web"   // a refused web request (400, 401, 403, 404)
-	Login Kind = "login" // a failed Pangolin login
+	Login Kind = "login" // a failed login: Pangolin's, or an app's (Traefik)
 
 	Exploit Kind = "exploit" // a web request carrying an exploit string (${jndi:, ../, /etc/passwd…)
 	Agent   Kind = "agent"   // a web request from a known scanner tool (by its User-Agent)

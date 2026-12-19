@@ -586,7 +586,7 @@ func TestStats24Hours(t *testing.T) {
 	v := setup(t)
 	n := now()
 	v.st.AddEvents("x", "1", []event.Event{
-		{Time: n - 30, Kind: event.Probe, IP: "203.0.113.5", Detail: "/.env", Source: "traefik"},
+		{Time: n, Kind: event.Probe, IP: "203.0.113.5", Detail: "/.env", Source: "traefik"},
 		{Time: n - 2*3600, Kind: event.Scan, IP: "203.0.113.6", Detail: "tcp/23", Source: "ufw"},
 		{Time: n - 3*86400, Kind: event.Probe, IP: "203.0.113.7", Detail: "/old", Source: "traefik"},
 	})

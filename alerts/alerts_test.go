@@ -244,3 +244,27 @@ func TestShowNet(t *testing.T) {
 		}
 	}
 }
+
+// The summary names who runs the banned networks, the five biggest.
+func TestFormatSummaryOwners(t *testing.T) {
+	var s Summary
+	for i, o := range []string{"Google", "Google", "Google", "DigitalOcean", "DigitalOcean", "Microsoft", "OVH", "Hetzner Online", "Contabo", "", ""} {
+		s.Bans = append(s.Bans, SummaryBan{Network: fmt.Sprintf("203.0.113.%d/32", i+1), Rule: "probe", What: "/.env", Owner: o})
+	}
+	_, text := FormatSummary(s)
+	if !strings.Contains(text, "Networks: Google 3, DigitalOcean 2, Contabo 1, Hetzner Online 1, Microsoft 1, and 1 other\n") {
+		t.Fatalf("no networks line in\n%s", text)
+	}
+	s.Bans = s.Bans[9:] // owners unknown: no line
+	if _, text = FormatSummary(s); strings.Contains(text, "Networks:") {
+		t.Fatalf("networks line without owners:\n%s", text)
+	}
+}
+
+// The summary says how many bans blocked something that day.
+func TestFormatSummaryBlocking(t *testing.T) {
+	s := Summary{Active: 200, Blocking: 57, Bans: []SummaryBan{{Network: "203.0.113.5/32", Rule: "probe", What: "/.env"}}}
+	if _, text := FormatSummary(s); !strings.Contains(text, "Now: 200 active bans (1 new, 0 ended) · 57 blocked traffic") {
+		t.Fatalf("text\n%s", text)
+	}
+}

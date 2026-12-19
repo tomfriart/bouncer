@@ -26,11 +26,13 @@ var downloadURL = "https://download.db-ip.com/free/dbip-country-lite-%s.mmdb.gz"
 var client = &http.Client{Timeout: 10 * time.Minute}
 
 type DB struct {
-	mu  sync.RWMutex
-	r   *maxminddb.Reader
-	gen int // counts database loads, for the caches
-	dir string
-	log *slog.Logger
+	file string // the database file in dir: country.mmdb or asn.mmdb
+	url  string // its monthly download (yyyy-mm); "": the country database's
+	mu   sync.RWMutex
+	r    *maxminddb.Reader
+	gen  int // counts database loads, for the caches
+	dir  string
+	log  *slog.Logger
 
 	cmu       sync.Mutex
 	countries []Country
@@ -46,14 +48,14 @@ const file = "country.mmdb"
 // missing or older than 35 days. It never fails: lookups return "??" until a
 // database is available.
 func Open(dir string, log *slog.Logger) *DB {
-	d := &DB{dir: dir, log: log}
+	d := &DB{dir: dir, log: log, file: file}
 	d.load()
 	go d.refreshLoop()
 	return d
 }
 
 func (d *DB) load() {
-	r, err := maxminddb.Open(filepath.Join(d.dir, file))
+	r, err := maxminddb.Open(filepath.Join(d.dir, d.file))
 	if err != nil {
 		return
 	}
@@ -69,13 +71,13 @@ func (d *DB) load() {
 
 func (d *DB) refreshLoop() {
 	for {
-		fi, err := os.Stat(filepath.Join(d.dir, file))
+		fi, err := os.Stat(filepath.Join(d.dir, d.file))
 		if err != nil || time.Since(fi.ModTime()) > 35*24*time.Hour {
 			if err := d.download(); err != nil {
-				d.log.Warn("country database download failed", "err", err)
+				d.log.Warn(d.what()+" download failed", "err", err)
 			} else {
 				d.load()
-				d.log.Info("country database updated")
+				d.log.Info(d.what() + " updated")
 			}
 		}
 		time.Sleep(24 * time.Hour)
@@ -85,8 +87,12 @@ func (d *DB) refreshLoop() {
 func (d *DB) download() error {
 	now := time.Now().UTC()
 	var last error
+	pattern := d.url
+	if pattern == "" {
+		pattern = downloadURL
+	}
 	for _, m := range []time.Time{now, now.AddDate(0, -1, 0)} {
-		url := fmt.Sprintf(downloadURL, m.Format("2006-01"))
+		url := fmt.Sprintf(pattern, m.Format("2006-01"))
 		resp, err := client.Get(url)
 		if err != nil {
 			last = err
@@ -109,7 +115,7 @@ func (d *DB) save(body io.Reader) error {
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(d.dir, file+".tmp")
+	tmp := filepath.Join(d.dir, d.file+".tmp")
 	f, err := os.Create(tmp)
 	if err != nil {
 		return err
@@ -129,7 +135,7 @@ func (d *DB) save(body io.Reader) error {
 	} else {
 		r.Close()
 	}
-	return os.Rename(tmp, filepath.Join(d.dir, file))
+	return os.Rename(tmp, filepath.Join(d.dir, d.file))
 }
 
 // Country returns the ISO code for an IP or CIDR, or "??".

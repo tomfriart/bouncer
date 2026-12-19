@@ -22,7 +22,7 @@ func TestDownloadTimesOut(t *testing.T) {
 	oldURL, oldClient := downloadURL, client
 	downloadURL, client = s.URL+"/%s.mmdb.gz", &http.Client{Timeout: 200 * time.Millisecond}
 	defer func() { downloadURL, client = oldURL, oldClient }()
-	d := &DB{dir: t.TempDir()}
+	d := &DB{dir: t.TempDir(), file: file}
 	done := make(chan error, 1)
 	go func() { done <- d.download() }()
 	select {

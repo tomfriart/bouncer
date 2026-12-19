@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"net/netip"
 	"slices"
 	"sort"
@@ -85,8 +84,13 @@ type Engine struct {
 	Countries func(codes []string) (v4, v6 []netip.Prefix, err error)
 	// Country returns an address's country code, for alerts (geo.DB.Country)
 	Country func(ip string) string
-	PageURL string       // the page, for links in messages; "" when unknown
-	Client  *http.Client // for Pangolin's API; nil: a default client
+	Owner   func(ip string) string // who runs the network ("Google"); nil or "": unknown
+	// Hosting says whether an address belongs to a hosting provider (long bans);
+	// nil or false: a home or mobile network (short bans, no range bans)
+	Hosting func(ip string) bool
+
+	hits    banHits // what each ban blocked
+	PageURL string  // the page, for links in messages; "" when unknown
 	// EnvProtectHosts: the host names of PROTECT; the page adds its own
 	EnvProtectHosts []string
 	// Mail: the mail providers' networks, allowed only while 25/tcp is a service
@@ -137,7 +141,6 @@ type Engine struct {
 	// Checks: per source name, how to check that the program writing its log runs
 	Checks   map[string]Check
 	loopAt   atomic.Int64 // when the 1 s loop last finished a step
-	pangolin pangolinWatch
 	kick     chan struct{}
 	kickOnce sync.Once
 }
@@ -181,10 +184,14 @@ func maxWindow(st store.Settings) int64 {
 // Evaluate runs the rules. New decisions are stored; outside dry run they become bans.
 // A decision on a protected network is stored once and never banned.
 func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
-	var notify []*store.Ban // sent after the lock is released (it waits on the network)
+	var regular []store.Decision // regular visitors spared: told after the lock too
+	var notify []*store.Ban      // sent after the lock is released (it waits on the network)
 	defer func() {
 		for _, b := range notify {
 			e.banAlert(ctx, b)
+		}
+		for _, d := range regular {
+			e.regularAlert(ctx, d)
 		}
 	}()
 	e.mu.Lock()
@@ -221,7 +228,8 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 		seen = e.Sites.Seen
 	}
 	e.routingDown.Store(detect.RoutingDown(evs, seen, now))
-	in := detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count}
+	hostingNet := func(p netip.Prefix) bool { return e.hosting(p.Addr().String()) }
+	in := detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count, Hosting: hostingNet, UsedPath: e.Paths.UsedByOthers, Regular: e.Served.Regular}
 	// traffic of services with bouncer off, or from before it was turned on
 	// again, never bans: the rules run without it, and what they would ban
 	// with it is listed
@@ -238,7 +246,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	ds := detect.Evaluate(in)
 	e.offHits = nil
 	if use != nil && len(in.Events) != len(evs) {
-		e.offHits = e.offOnly(detect.Evaluate(detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count}), ds, evs, use, svc)
+		e.offHits = e.offOnly(detect.Evaluate(detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count, Hosting: hostingNet, UsedPath: e.Paths.UsedByOthers, Regular: e.Served.Regular}), ds, evs, use, svc)
 	}
 	// turned off (or unsure): list what would be banned, as in dry run
 	off, oerr := e.offState()
@@ -253,6 +261,9 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 				continue
 			}
 			e.Log.Info("protected, not banned", "network", d.Network, "rule", d.Rule, "why", d.Protected)
+			if !listOnly && strings.HasPrefix(d.Protected, "regular visitor") {
+				regular = append(regular, d)
+			}
 		} else if listOnly {
 			e.pending = append(e.pending, d)
 			if seen, _ := e.St.HasDecision(d.Network, d.Reason, false); seen {
@@ -268,10 +279,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 					b.Strikes = old.Strikes + 1 // it came back after its last ban ended
 				}
 			}
-			if d.Rule == "range" {
-				b.Strikes = max(b.Strikes, 2) // a bad range is a stronger signal
-			}
-			b.Expires = banEnd(st, b)
+			b.Expires = banEnd(st, b, e.hosting(d.Network))
 			if err := e.St.PutBan(b); err != nil {
 				return out, err
 			}
@@ -565,6 +573,12 @@ func (e *Engine) summary(since int64, save bool) alerts.Summary {
 		}
 		return e.Country(strings.SplitN(n, "/", 2)[0])
 	}
+	owner := func(n string) string {
+		if e.Owner == nil {
+			return ""
+		}
+		return e.Owner(strings.SplitN(n, "/", 2)[0])
+	}
 
 	// what each ban asked for: the first of its evidence of its own kind
 	bans, _ := e.St.AllBans()
@@ -611,7 +625,7 @@ func (e *Engine) summary(since int64, save bool) alerts.Summary {
 	for _, b := range bans {
 		if b.Source == "rule" && b.Created >= since {
 			s.Bans = append(s.Bans, alerts.SummaryBan{Network: b.Network, Rule: b.Rule, Reason: b.Reason,
-				What: what(b.Rule, b.EvidenceIDs), Country: country(b.Network)})
+				What: what(b.Rule, b.EvidenceIDs), Country: country(b.Network), Owner: owner(b.Network)})
 		}
 		if b.Active {
 			s.Active++
@@ -621,11 +635,12 @@ func (e *Engine) summary(since int64, save bool) alerts.Summary {
 		}
 	}
 	sort.Slice(s.Bans, func(i, j int) bool { return s.Bans[i].Network < s.Bans[j].Network })
+	s.Blocking = e.BlockingSince(since)
 
 	protected := map[string]int{} // network → index in s.Protected
 	for _, d := range ds {
 		sb := alerts.SummaryBan{Network: d.Network, Rule: d.Rule, Reason: d.Reason, What: what(d.Rule, d.EvidenceIDs),
-			Country: country(d.Network), Times: len(d.EvidenceIDs)}
+			Country: country(d.Network), Owner: owner(d.Network), Times: len(d.EvidenceIDs)}
 		switch {
 		case d.Protected != "":
 			sb.Reason = d.Protected
@@ -675,7 +690,6 @@ func (e *Engine) summary(since int64, save bool) alerts.Summary {
 // problems are what is wrong right now, one sentence each, for the summary.
 func (e *Engine) problems() []string {
 	var out []string
-	out = append(out, e.pangolinProblems()...)
 	if e.Off() {
 		out = append(out, "bouncer is turned off: nothing is banned.")
 	}
@@ -770,18 +784,25 @@ func (e *Engine) Rewrite() {
 
 // banEnd returns when a rule ban on step b.Strikes ends, counted from when the step started:
 // nil for good (the third step, escalation off, or a ban that is not a rule ban).
-func banEnd(st store.Settings, b *store.Ban) *int64 {
+func banEnd(st store.Settings, b *store.Ban, hosting bool) *int64 {
 	if !st.Escalate || b.Source != "rule" {
 		return nil
 	}
 	var d int
-	switch b.Strikes {
-	case 1:
-		d = st.FirstDays
-	case 2:
-		d = st.SecondDays
-	default:
-		return nil
+	if b.Rule == "range" || !hosting { // addresses people use change hands: short, never for good
+		d = st.HomeSecondDays
+		if b.Strikes <= 1 {
+			d = st.HomeFirstDays
+		}
+	} else {
+		switch b.Strikes {
+		case 1:
+			d = st.FirstDays
+		case 2:
+			d = st.SecondDays
+		default:
+			return nil
+		}
 	}
 	start := b.Started
 	if start == 0 {
@@ -817,11 +838,8 @@ func (e *Engine) applyBanLengths(all bool) error {
 		if b.Strikes == 0 {
 			b.Started = e.now()
 			b.Strikes = 1
-			if b.Rule == "range" {
-				b.Strikes = 2
-			}
 		}
-		b.Expires = banEnd(st, &b)
+		b.Expires = banEnd(st, &b, e.hosting(b.Network))
 		if err := e.St.PutBan(&b); err != nil {
 			return err
 		}
@@ -877,6 +895,11 @@ func (e *Engine) banAlert(ctx context.Context, b *store.Ban) {
 			text += "\nCountry: " + c + "."
 		}
 	}
+	if e.Owner != nil {
+		if o := e.Owner(strings.SplitN(b.Network, "/", 2)[0]); o != "" {
+			text += "\nNetwork: " + o + "."
+		}
+	}
 	if b.Expires != nil {
 		text += "\nUntil: " + time.Unix(*b.Expires, 0).Format("2006-01-02") + "."
 	} else {
@@ -904,9 +927,6 @@ func (e *Engine) step(ctx context.Context, i int) {
 	e.addFailed = false
 	if i%300 == 0 {
 		e.Detect(ctx)
-	}
-	if i%pangolinEvery == 0 {
-		e.readPangolinSoon(ctx)
 	}
 	n, err := e.collect(ctx)
 	if err != nil {
@@ -938,6 +958,15 @@ func (e *Engine) step(ctx context.Context, i int) {
 			if err := e.Sites.Flush(e.St); err != nil {
 				e.Log.Warn("save site names", "err", err)
 			}
+		}
+		if e.Served != nil {
+			if err := e.Served.FlushDays(e.St); err != nil {
+				e.Log.Warn("save regular visitors", "err", err)
+			}
+		}
+		e.ReadBanHits()
+		if err := e.FlushBanHits(); err != nil {
+			e.Log.Warn("save what the bans blocked", "err", err)
 		}
 		if now := e.now(); now-e.lastPrune >= 86400 {
 			if n, err := e.St.PruneEvents(now - 90*86400); err != nil {
@@ -987,3 +1016,8 @@ func (e *Engine) addBans(ds []store.Decision) {
 type requeuer interface{ Requeue([]event.Event) }
 
 func (s nflogSource) Requeue(evs []event.Event) { s.n.Requeue(evs) }
+
+// hosting says whether a network (address or range) is at a hosting provider.
+func (e *Engine) hosting(network string) bool {
+	return e.Hosting != nil && e.Hosting(strings.SplitN(network, "/", 2)[0])
+}

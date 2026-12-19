@@ -201,6 +201,8 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	g := geo.Open(dataDir, log)
+	owners := geo.OpenOwners(dataDir, log)
+	hosting := func(ip string) bool { return geo.IsHosting(owners.Owner(ip)) }
 	var eng *engine.Engine // set below; the readers call it
 	bg := context.Background()
 	now := func() int64 { return time.Now().Unix() }
@@ -252,6 +254,9 @@ func run(log *slog.Logger) error {
 	if err := sites.Load(st); err != nil {
 		log.Warn("read site names", "err", err)
 	}
+	if err := served.LoadDays(st); err != nil {
+		log.Warn("read regular visitors", "err", err)
+	}
 	if p := env("TRAEFIK_LOG", "/host/traefik/access.log"); p != "" {
 		learnSites(st, p, sites, served, paths)
 		rules := &webRules{st: st}
@@ -286,14 +291,14 @@ func run(log *slog.Logger) error {
 
 	bl := &blocklist.Manager{St: st, Client: client, UA: ua, Now: now, Log: log}
 	eng = &engine.Engine{St: st, Sources: sources, Home: res, Alerts: al, Lists: bl.Lists,
-		LogGroup: uint16(group), Log: log, Now: now, Listening: listening, Countries: g.Networks, Country: g.Country,
-		EnvProtectHosts: hosts, PageURL: pageURL(listen), Sites: sites, Served: served, Paths: paths, Client: client,
+		LogGroup: uint16(group), Log: log, Now: now, Listening: listening, Countries: g.Networks, Country: g.Country, Owner: owners.Owner, Hosting: hosting,
+		EnvProtectHosts: hosts, PageURL: pageURL(listen), Sites: sites, Served: served, Paths: paths,
 		SourcePorts: sourcePorts(sshPort, webPort), OffLogGroup: uint16(offGroup)}
 	if group == 0 && offGroup > 0 { // its own reader
 		eng.OffLog = &readers.NFLog{Group: uint16(offGroup), Log: log}
 	}
 	nft := firewall.NFT{Bin: env("NFT_BIN", "nft")}
-	eng.Table = &firewall.Table{R: nft, Log: log, OnReset: eng.SaveDropped}
+	eng.Table = &firewall.Table{R: nft, Log: log, OnReset: eng.SaveDropped, OnResetHits: eng.SaveBanHits}
 	if eng.Checks, err = buildChecks(os.Getenv, listening, nft); err != nil {
 		return err
 	}

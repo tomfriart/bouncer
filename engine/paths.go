@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
+
+	"bouncer/detect"
 )
 
 // maxPaths bounds the answered paths kept; past it the oldest go.
@@ -14,7 +17,22 @@ const maxPaths = 200000
 // probe pattern never covers one of them.
 type Paths struct {
 	mu sync.Mutex
-	m  map[string]int64 // path → last answered
+	m  map[string]*pathUse // path → when and for whom it was answered
+}
+
+// pathUse: when a path was last answered, and for up to three address groups.
+type pathUse struct {
+	at  int64
+	who []netip.Prefix
+}
+
+// group is an address's group (IPv4 alone, IPv6 by its /64).
+func group(ip string) (netip.Prefix, bool) {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return netip.Prefix{}, false
+	}
+	return detect.Key(a), true
 }
 
 // keepParts: a deeper path is kept as its first parts, as a folder; one
@@ -33,8 +51,8 @@ func shorten(path string) string {
 	return path
 }
 
-// Saw notes an answered path. Safe on nil.
-func (p *Paths) Saw(path string, at int64) {
+// Saw notes a path answered for an address. Safe on nil.
+func (p *Paths) Saw(path, ip string, at int64) {
 	if p == nil {
 		return
 	}
@@ -42,9 +60,17 @@ func (p *Paths) Saw(path string, at int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.m == nil {
-		p.m = map[string]int64{}
+		p.m = map[string]*pathUse{}
 	}
-	p.m[path] = max(p.m[path], at)
+	u := p.m[path]
+	if u == nil {
+		u = &pathUse{}
+		p.m[path] = u
+	}
+	u.at = max(u.at, at)
+	if g, ok := group(ip); ok && len(u.who) < 3 && !slices.Contains(u.who, g) {
+		u.who = append(u.who, g)
+	}
 	if len(p.m) > maxPaths {
 		p.dropOldest()
 	}
@@ -53,13 +79,13 @@ func (p *Paths) Saw(path string, at int64) {
 // dropOldest removes the oldest tenth. Hold p.mu.
 func (p *Paths) dropOldest() {
 	times := make([]int64, 0, len(p.m))
-	for _, t := range p.m {
-		times = append(times, t)
+	for _, u := range p.m {
+		times = append(times, u.at)
 	}
 	slices.Sort(times)
 	cut := times[len(times)/10]
-	for k, t := range p.m {
-		if t < cut {
+	for k, u := range p.m {
+		if u.at < cut {
 			delete(p.m, k)
 		}
 	}
@@ -114,4 +140,26 @@ func (p *Paths) Len() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.m)
+}
+
+// UsedByOthers says whether sites answered a path (as Saw keeps it) for at
+// least two address groups other than ip's. Safe on nil.
+func (p *Paths) UsedByOthers(path, ip string) bool {
+	if p == nil {
+		return false
+	}
+	me, _ := group(ip)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	u := p.m[shorten(strings.ToLower(path))]
+	if u == nil {
+		return false
+	}
+	n := 0
+	for _, g := range u.who {
+		if g != me {
+			n++
+		}
+	}
+	return n >= 2
 }

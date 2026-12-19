@@ -106,6 +106,8 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// 0.16 could keep a Pangolin API key here; that connection is gone
+	db.Exec(`DELETE FROM kv WHERE key IN ('pangolin')`)
 	for _, b := range DefaultBlocklists {
 		db.Exec(`INSERT OR IGNORE INTO blocklists(name,url,on_,builtin) VALUES(?,?,?,1)`, b.Name, b.URL, b2i(b.On))
 	}

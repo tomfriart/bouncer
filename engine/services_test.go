@@ -331,6 +331,7 @@ func (v *env) logins(ip string, n int) {
 // once, so the owner can lift it; obvious attacks wait for the daily summary.
 func TestBanAlertMaybeMistake(t *testing.T) {
 	v := setup(t, false)
+	v.e.Owner = func(string) string { return "Example Cloud" }
 	v.logins("203.0.113.9", 10)
 	v.round(t)
 	var found bool
@@ -339,6 +340,9 @@ func TestBanAlertMaybeMistake(t *testing.T) {
 			found = true
 			if strings.Contains(m.title, "/32") {
 				t.Errorf("a single address shown as a range: %q", m.title)
+			}
+			if !strings.Contains(m.text, "\nNetwork: Example Cloud.") {
+				t.Errorf("no network owner in %q", m.text)
 			}
 		}
 	}

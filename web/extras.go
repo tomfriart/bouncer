@@ -2,6 +2,7 @@ package web
 
 import (
 	"bouncer/alerts"
+	"bouncer/ctlog"
 	"context"
 	"net/http"
 	"net/url"
@@ -24,6 +25,7 @@ type Extras struct {
 	MailProviders  *spf.Providers // mail providers whose networks may be allowed
 	Sync           bool           // run background work before answering (tests)
 	Logs           []LogFile      // the logs bouncer reads, for the Logs tab
+	CTLog          *ctlog.Client  // the certificate logs, for trap suggestions; nil: crt.sh
 }
 
 // background runs work that may take a while (fetching lists) after the answer.

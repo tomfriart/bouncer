@@ -401,7 +401,7 @@ func TestTraefikOddMethod(t *testing.T) {
 // learned probe patterns must never cover them.
 func TestTraefikAnswered(t *testing.T) {
 	var got []string
-	r := WebRules{Answered: func(p string, at int64) { got = append(got, p) }}
+	r := WebRules{Answered: func(p, ip string, at int64) { got = append(got, p) }}
 	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":200,"RequestPath":"/API/Health?x=1"}`, r)
 	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":404,"RequestPath":"/missing"}`, r)
 	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"b.example.com","RouterName":"","DownstreamStatus":200,"RequestPath":"/nosite"}`, r)
@@ -414,10 +414,50 @@ func TestTraefikAnswered(t *testing.T) {
 // recorded as answered: there are too many and they would push out the rest.
 func TestTraefikAnsweredSkipsIgnored(t *testing.T) {
 	var got []string
-	r := WebRules{Ignore: []string{"/remote.php"}, Answered: func(p string, at int64) { got = append(got, p) }}
+	r := WebRules{Ignore: []string{"/remote.php"}, Answered: func(p, ip string, at int64) { got = append(got, p) }}
 	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":207,"RequestPath":"/remote.php/dav/files/x"}`, r)
 	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":200,"RequestPath":"/index.php"}`, r)
 	if strings.Join(got, ",") != "/index.php" {
 		t.Fatalf("%q", got)
+	}
+}
+
+// A wrong password at an app's own login is a failed login; the same address
+// answered otherwise, or with GET, or elsewhere, is not.
+func TestAppLogin(t *testing.T) {
+	login := func(method, path string, status int) map[string]any {
+		return map[string]any{"RequestMethod": method, "RequestPath": path, "RouterName": "app@docker", "RequestHost": "app.example.com", "DownstreamStatus": status}
+	}
+	for _, c := range []struct {
+		line map[string]any
+		app  string
+	}{
+		{login("POST", "/identity/connect/token", 400), "Vaultwarden"},
+		{login("POST", "/api/auth/login", 401), "Immich"},
+		{login("POST", "/Users/AuthenticateByName", 401), "Jellyfin"},
+		{login("POST", "/users/authenticatebyname?x=1", 401), "Jellyfin"},
+		{login("POST", "/api/v1/auth/local", 403), "Overseerr"},
+		{login("POST", "/api/token/", 400), "Paperless"},
+		{login("POST", "/accounts/login/", 200), "Paperless"},
+		{login("POST", "/SOGo/connect", 403), "SOGo"},
+	} {
+		ev, ok := parse02(t, jline(c.line), rules02)
+		if !ok || ev.Kind != event.Login || ev.Detail != c.app+": wrong password" {
+			t.Errorf("%v: %+v %v", c.line, ev, ok)
+		}
+	}
+	for _, l := range []map[string]any{
+		login("POST", "/identity/connect/token", 200), // logged in
+		login("POST", "/accounts/login/", 302),        // logged in
+		login("GET", "/accounts/login/", 200),         // the form
+		login("GET", "/api/auth/login", 401),
+		login("POST", "/api/assets", 401),                                                    // an expired session: no login
+		login("POST", "/api/v1/auth/local", 500),                                             // the app is broken
+		login("POST", "/api/auth/login/x", 401),                                              // not the login
+		{"RequestMethod": "POST", "RequestPath": "/api/auth/login", "DownstreamStatus": 401}, // no site: no app
+	} {
+		if ev, ok := parse02(t, jline(l), rules02); ok && ev.Kind == event.Login {
+			t.Errorf("%v counted: %+v", l, ev)
+		}
 	}
 }

@@ -188,7 +188,7 @@
 <section id="tab-activity" class="tab">
   <div class="bar">
     <label>Show <select id="aKind"><option value="">everything</option><option value="decision">rule decisions</option>
-      <option value="scan">port scans</option><option value="ssh">SSH</option><option value="probe">probes</option><option value="exploit">exploit strings</option><option value="agent">scanner tools</option><option value="nohost">no matching site</option><option value="trapname">trap names</option><option value="web">web errors</option><option value="login">Pangolin logins</option><option value="wouldblock">let through, bouncer off</option></select></label>
+      <option value="scan">port scans</option><option value="ssh">SSH</option><option value="probe">probes</option><option value="exploit">exploit strings</option><option value="agent">scanner tools</option><option value="nohost">no matching site</option><option value="trapname">trap names</option><option value="web">web errors</option><option value="login">failed logins</option><option value="wouldblock">let through, bouncer off</option></select></label>
     <button id="actPlain" type="button" aria-pressed="true" title="Each event as a short sentence; click one for the raw line">Plain</button>
     <span class="muted">Refreshes every 10 seconds</span>
   </div>
@@ -317,10 +317,31 @@
   </section>
   <form id="settings" class="settings">
     <fieldset>
-      <legend>Port scans</legend>
+      <legend>One is enough</legend>
+      <p class="muted">These show a scanner: nobody does them by accident.</p>
+      <p data-rule="probe">Ban after <input name="probe.count" type="number" min="0" max="100000"> requests for probe paths within <input name="probe.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p data-rule="exploit">Ban after <input name="exploit.count" type="number" min="0" max="100000"> requests with exploit strings within <input name="exploit.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p data-rule="agent">Ban after <input name="agent.count" type="number" min="0" max="100000"> requests from scanner tools within <input name="agent.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p data-rule="trap">Ban after <input name="trap.count" type="number" min="0" max="100000"> connections to trap ports within <input name="trap.minutes" type="number" min="1" max="10080"> minutes. A trap port that is one of your services never counts.</p>
+      <p data-rule="trapName">Ban after <input name="trapName.count" type="number" min="0" max="100000"> requests for a trap name within <input name="trapName.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p data-rule="sshUser">Ban after <input name="sshUser.count" type="number" min="0" max="100000"> logins as an unused user name within <input name="sshUser.minutes" type="number" min="1" max="10080"> minutes.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Needs a count</legend>
+      <p class="muted">A real person can set these off by mistake. An address your sites answered on 3 different days within 30 days isn't banned for failed logins, unknown names, error answers, refused requests or several kinds: you get an alert instead.</p>
+      <p data-rule="ssh">Ban after <input name="ssh.count" type="number" min="0" max="100000"> failed SSH logins within <input name="ssh.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p data-rule="login">Ban after <input name="login.count" type="number" min="0" max="100000"> failed logins (Pangolin and your apps) within <input name="login.minutes" type="number" min="1" max="10080"> minutes.</p>
       <p data-rule="scanPorts">Ban an address that tries <input name="scanPorts.count" type="number" min="0" max="100000"> different closed ports within <input name="scanPorts.minutes" type="number" min="1" max="10080"> minutes.</p>
       <p data-rule="scanEvents">Ban an address that connects to closed ports <input name="scanEvents.count" type="number" min="0" max="100000"> times within <input name="scanEvents.minutes" type="number" min="1" max="10080"> minutes.</p>
-      <p data-rule="trap">Ban after <input name="trap.count" type="number" min="0" max="100000"> connections to trap ports within <input name="trap.minutes" type="number" min="1" max="10080"> minutes. A trap port that is one of your services never counts.</p>
+      <p data-rule="nohost">Ban after <input name="nohost.count" type="number" min="0" max="100000"> requests for sites this server doesn't have within <input name="nohost.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p data-rule="nohostOwn">Ban after <input name="nohostOwn.count" type="number" min="0" max="100000"> requests for unknown names under your domains within <input name="nohostOwn.minutes" type="number" min="1" max="10080"> minutes. Mail servers and phones ask for names like <code>mta-sts.</code> or <code>autodiscover.</code> on their own, so this bar is higher.</p>
+      <p data-rule="web">Ban after <input name="web.count" type="number" min="0" max="100000"> error answers within <input name="web.minutes" type="number" min="1" max="10080"> minutes, when they are more than the answered requests of that address. Error answers: <input name="webCodes" class="codes" placeholder="400, 401, 403, 404" autocomplete="off"></p>
+      <p data-rule="burst">Ban after <input name="burst.count" type="number" min="0" max="1000"> refused web requests of any kind within <input name="burst.seconds" type="number" min="1" max="60"> seconds, when they are more than twice the answered requests of that address.</p>
+      <p data-rule="multi">Ban an address that tries <input name="multi.count" type="number" min="0" max="100000"> different kinds of attack within <input name="multi.minutes" type="number" min="1" max="10080"> minutes: port scans, SSH, probes, exploit strings, scanner tools and requests for unknown sites. They count here even when their own rule is off.</p>
+      <p data-rule="range">Ban a hosting provider's whole /24 when <input name="rangeIPs" type="number" min="0" max="256"> addresses in it were banned by the rules within <input name="rangeDays" type="number" min="1" max="365"> days.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Port scans</legend>
       <p>Log at most <input name="scanRate" type="number" min="1" max="1000"> connections a minute per address, in bursts of up to <input name="scanBurst" type="number" min="1" max="5000">.</p>
       <div class="lists">
         <label>Trap ports, one per line <textarea name="trapPorts" rows="6" spellcheck="false"></textarea>
@@ -329,8 +350,6 @@
     </fieldset>
     <fieldset>
       <legend>SSH</legend>
-      <p data-rule="ssh">Ban after <input name="ssh.count" type="number" min="0" max="100000"> failed SSH logins within <input name="ssh.minutes" type="number" min="1" max="10080"> minutes.</p>
-      <p data-rule="sshUser">Ban after <input name="sshUser.count" type="number" min="0" max="100000"> logins as an unused user name within <input name="sshUser.minutes" type="number" min="1" max="10080"> minutes.</p>
       <div class="lists">
         <label>Unused user names, one per line <textarea name="sshUsers" rows="6" spellcheck="false"></textarea>
           <span class="muted small">Only counts when the user doesn't exist on this server.</span></label>
@@ -338,15 +357,6 @@
     </fieldset>
     <fieldset>
       <legend>Web</legend>
-      <p data-rule="probe">Ban after <input name="probe.count" type="number" min="0" max="100000"> requests for probe paths within <input name="probe.minutes" type="number" min="1" max="10080"> minutes.</p>
-      <p data-rule="exploit">Ban after <input name="exploit.count" type="number" min="0" max="100000"> requests with exploit strings within <input name="exploit.minutes" type="number" min="1" max="10080"> minutes.</p>
-      <p data-rule="agent">Ban after <input name="agent.count" type="number" min="0" max="100000"> requests from scanner tools within <input name="agent.minutes" type="number" min="1" max="10080"> minutes.</p>
-      <p data-rule="nohost">Ban after <input name="nohost.count" type="number" min="0" max="100000"> requests for sites this server doesn't have within <input name="nohost.minutes" type="number" min="1" max="10080"> minutes.</p>
-      <p data-rule="nohostOwn">Ban after <input name="nohostOwn.count" type="number" min="0" max="100000"> requests for unknown names under your domains within <input name="nohostOwn.minutes" type="number" min="1" max="10080"> minutes. Mail servers and phones ask for names like <code>mta-sts.</code> or <code>autodiscover.</code> on their own, so this bar is higher.</p>
-      <p data-rule="web">Ban after <input name="web.count" type="number" min="0" max="100000"> error answers within <input name="web.minutes" type="number" min="1" max="10080"> minutes, when they are more than the answered requests of that address. Error answers: <input name="webCodes" class="codes" placeholder="400, 401, 403, 404" autocomplete="off"></p>
-      <p data-rule="burst">Ban after <input name="burst.count" type="number" min="0" max="1000"> refused web requests of any kind within <input name="burst.seconds" type="number" min="1" max="60"> seconds, when they are more than twice the answered requests of that address.</p>
-      <p data-rule="login">Ban after <input name="login.count" type="number" min="0" max="100000"> failed Pangolin logins within <input name="login.minutes" type="number" min="1" max="10080"> minutes.</p>
-      <p data-rule="trapName">Ban after <input name="trapName.count" type="number" min="0" max="100000"> requests for a trap name within <input name="trapName.minutes" type="number" min="1" max="10080"> minutes.</p>
       <div class="lists">
         <label>Probe paths, one per line <textarea name="probePaths" rows="8" spellcheck="false"></textarea>
           <span class="muted small">/path matches the start, *.ext the end, anything else matches anywhere.</span>
@@ -358,25 +368,22 @@
           <span class="muted small">Matched anywhere in the User-Agent.</span></label>
         <label>Your domains, one per line <textarea name="ownDomains" rows="3" spellcheck="false" placeholder="example.com"></textarea>
           <span class="muted small">Unknown names under these count at the bar above, not as other sites. Covers every name under them.</span></label>
-        <label>Trap names, one per line <textarea name="trapNames" rows="3" spellcheck="false" placeholder="test.example.com"></textarea>
+        <div>
+          <label>Trap names, one per line <textarea name="trapNames" rows="3" spellcheck="false" placeholder="test.example.com"></textarea>
           <span class="muted small">Names nobody has a reason to ask for. *.test.example.com covers every name under it. To catch bots, the name needs DNS pointing here and a certificate of its own: bots read new certificates.</span></label>
+          <p class="small"><button type="button" class="link" id="trapFind">Find unused names in the certificate logs</button></p>
+          <ul id="trapFound" class="small" hidden></ul>
+        </div>
         <label>Catch-all routers, one per line <textarea name="catchAll" rows="3" spellcheck="false"></textarea>
           <span class="muted small">Traefik router names that answer requests for unknown sites. A request no router took always counts.</span></label>
       </div>
       <label class="check"><input name="learnAuto" type="checkbox"> Add suggested probe patterns by themselves: only hidden files and scanner targets such as .env or .sql, 5 at a time</label>
     </fieldset>
     <fieldset>
-      <legend>Several kinds</legend>
-      <p data-rule="multi">Ban an address that tries <input name="multi.count" type="number" min="0" max="100000"> different kinds of attack within <input name="multi.minutes" type="number" min="1" max="10080"> minutes: port scans, SSH, probes, exploit strings, scanner tools and requests for unknown sites. They count here even when their own rule is off.</p>
-    </fieldset>
-    <fieldset>
-      <legend>Bad range</legend>
-      <p data-rule="range">Ban a whole /24 when <input name="rangeIPs" type="number" min="0" max="256"> addresses in it were banned by the rules within <input name="rangeDays" type="number" min="1" max="365"> days.</p>
-    </fieldset>
-    <fieldset>
       <legend>Ban length</legend>
       <label class="check"><input name="escalate" type="checkbox"> Rule bans end, and last longer each time an address comes back</label>
-      <p>The first ban lasts <input name="firstDays" type="number" min="1" max="3650"> days, the second <input name="secondDays" type="number" min="1" max="3650"> days, and the third is for good. A banned /24 starts at the second length.</p>
+      <p>At hosting providers (Google, DigitalOcean, OVH…), the first ban lasts <input name="firstDays" type="number" min="1" max="3650"> days, the second <input name="secondDays" type="number" min="1" max="3650"> days, and the third is for good.</p>
+      <p>Home and mobile networks, unknown owners and banned /24s: the first ban lasts <input name="homeFirstDays" type="number" min="1" max="3650"> days, later ones <input name="homeSecondDays" type="number" min="1" max="3650"> days, never for good. Their addresses go to someone else.</p>
       <p class="muted">Bans you add by hand never end unless you give them an end date. Changing these lengths moves the end dates of current rule bans. Unbanning an address starts its count over.</p>
     </fieldset>
     <fieldset>
@@ -399,7 +406,7 @@
   <form id="notify" class="settings">
     <fieldset>
       <legend>Alerts</legend>
-      <p class="muted">bouncer sends a message when a log can't be read, the firewall table can't be written or your home name stops resolving, right away when it bans an address that could be legitimate (failed Pangolin logins, web errors, unknown names under your domains, a whole range), and a summary every morning. Saved addresses are not shown again; leave a field empty to keep it.</p>
+      <p class="muted">bouncer sends a message when a log can't be read, the firewall table can't be written or your home name stops resolving, right away when it bans an address that could be legitimate (failed logins, web errors, unknown names under your domains, a whole range), and a summary every morning. Saved addresses are not shown again; leave a field empty to keep it.</p>
       <label>ntfy topic URL <input name="ntfyURL" type="url" placeholder="https://ntfy.sh/your-topic" autocomplete="off"></label>
       <label>ntfy access token (optional) <input name="ntfyToken" type="password" autocomplete="off"></label>
       <p id="ntfyState" class="muted"></p>
@@ -414,22 +421,6 @@
       <button type="button" data-summary="discord">Send summary to Discord</button>
       <button type="button" data-clear="ntfy" class="danger">Remove ntfy</button>
       <button type="button" data-clear="discord" class="danger">Remove Discord</button>
-    </div>
-  </form>
-  <form id="pangolin" class="settings">
-    <fieldset>
-      <legend>Pangolin</legend>
-      <p class="muted">Optional: without a key bouncer never contacts Pangolin. With an Integration API key bouncer reads your Pangolin resources and sites every 5 minutes, only reading. Their names count as your sites, and an offline site or unhealthy resource is reported. Pangolin must publish its API port on the VPS itself only (127.0.0.1:3003). The key is not shown again; leave it empty to keep it.</p>
-      <label>API address <input name="url" type="url" placeholder="http://127.0.0.1:3003/v1" autocomplete="off"></label>
-      <label>Organization id (optional) <input name="org" autocomplete="off"></label>
-      <label>API key <input name="key" type="password" autocomplete="off"></label>
-      <p id="pangolinState" class="muted"></p>
-      <ul id="pangolinList" class="pangolin"></ul>
-    </fieldset>
-    <div class="bar">
-      <button class="primary">Save Pangolin</button>
-      <button type="button" data-pg="test">Read now</button>
-      <button type="button" data-pg="remove" class="danger">Disconnect</button>
     </div>
   </form>
   <div id="remove" class="settings">

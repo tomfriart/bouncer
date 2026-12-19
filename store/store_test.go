@@ -333,3 +333,25 @@ func TestLiftMany(t *testing.T) {
 		t.Fatalf("an ended ban changed: %+v", b)
 	}
 }
+
+// 0.16 could keep a Pangolin API key; the connection is gone, so is the key.
+func TestOpenDeletesPangolinKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "b.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Put("pangolin", `{"url":"http://127.0.0.1:3003/v1","key":"k.secret"}`)
+	s.Put("other", "kept")
+	s.Close()
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var n int
+	s.DB().QueryRow(`SELECT count(*) FROM kv WHERE key='pangolin'`).Scan(&n)
+	if v, _ := s.Get("other"); n != 0 || v != "kept" {
+		t.Fatalf("pangolin rows %d, other %q", n, v)
+	}
+}

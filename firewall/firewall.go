@@ -56,6 +56,9 @@ type Spec struct {
 	Off                 []PortRange
 	OffLog              uint16
 	ScanRate, ScanBurst int // scan log limit per source and minute; 0: 10 and 20
+	// BanCounters: the ban sets count packets per element (Table sets it,
+	// unless the kernel refused it once)
+	BanCounters bool
 }
 
 // Compact sorts networks and drops those inside another one of the list.
@@ -145,8 +148,12 @@ func Script(s Spec) string {
 	set("allow4", "ipv4_addr", elements(a4))
 	set("allow6", "ipv6_addr", elements(a6))
 	b4, b6 := split(s.Bans)
-	set("ban4", "ipv4_addr", elements(b4))
-	set("ban6", "ipv6_addr", elements(b6))
+	count := ""
+	if s.BanCounters {
+		count = " counter;" // packets per ban
+	}
+	set("ban4", "ipv4_addr", count+elements(b4))
+	set("ban6", "ipv6_addr", count+elements(b6))
 	for _, l := range s.Lists {
 		v4, _ := split(l.V4)
 		_, v6 := split(l.V6)
@@ -369,6 +376,37 @@ func (n NFT) ListJSON() ([]byte, error) {
 	return n.run("", "-j", "list", "chain", "inet", "bouncer", "pre") // not the sets: thousands of entries
 }
 
+// ListBans lists the two ban sets with their element counters, as one
+// `nft -j` document.
+func (n NFT) ListBans() ([]byte, error) {
+	var all []json.RawMessage
+	for _, set := range []string{"ban4", "ban6"} {
+		out, err := n.run("", "-j", "list", "set", "inet", "bouncer", set)
+		if err != nil {
+			return nil, err
+		}
+		var doc struct {
+			Nftables []json.RawMessage `json:"nftables"`
+		}
+		if err := json.Unmarshal(out, &doc); err != nil {
+			return nil, err
+		}
+		all = append(all, doc.Nftables...)
+	}
+	return json.Marshal(map[string]any{"nftables": all})
+}
+
+// banLister: a Runner that can list the ban sets (NFT); others are asked
+// ListJSON (tests).
+type banLister interface{ ListBans() ([]byte, error) }
+
+func (t *Table) listBans() ([]byte, error) {
+	if l, ok := t.R.(banLister); ok {
+		return l.ListBans()
+	}
+	return t.R.ListJSON()
+}
+
 // ListTable lists one table (read only), such as UFW's ip filter.
 func (n NFT) ListTable(family, name string) ([]byte, error) {
 	return n.run("", "list", "table", family, name)
@@ -403,28 +441,48 @@ type Table struct {
 	Log *slog.Logger
 	// OnReset gets the counters of the table about to be replaced (they restart at 0).
 	OnReset func(Counters)
+	// OnResetHits gets the ban sets' element counts of that table.
+	OnResetHits func([]BanHit)
 
 	mu      sync.Mutex
 	errMsg  string
 	errAt   int64
 	applied int64
 	removed bool // deleted by Remove, not written since
+	noCount bool // the kernel refused counters per ban element: written without
 }
 
 // Apply checks the script, then writes it. On failure the old table stays.
 func (t *Table) Apply(s Spec) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	s.BanCounters = !t.noCount
 	script := Script(s)
 	// one transaction: a bad script is refused as a whole and the old table stays,
 	// so there is no separate check run (it doubled the time of every write)
 	var old Counters
+	var oldHits []BanHit
 	if js, lerr := t.R.ListJSON(); lerr == nil {
 		old, _ = ParseCounters(js)
 	}
+	if js, lerr := t.listBans(); lerr == nil {
+		oldHits, _ = ParseBanHits(js)
+	}
 	err := t.R.Apply(script)
+	if err != nil && s.BanCounters { // an older kernel: the table without counters per ban
+		s.BanCounters = false
+		if err2 := t.R.Apply(Script(s)); err2 == nil {
+			if t.Log != nil {
+				t.Log.Warn("this kernel can't count packets per ban; the table is written without", "err", err)
+			}
+			t.noCount, err = true, nil
+		}
+	}
 	if err == nil && t.OnReset != nil && len(old) > 0 {
 		t.OnReset(old)
+	}
+	if err == nil && t.OnResetHits != nil && len(oldHits) > 0 {
+		t.OnResetHits(oldHits)
 	}
 	now := time.Now().Unix()
 	if err != nil {
@@ -535,4 +593,109 @@ func BanChanges(old, new []netip.Prefix) (add, del []netip.Prefix) {
 		}
 	}
 	return add, del
+}
+
+// BanHit is the packet count of one element of the ban sets: an address, a
+// network, or a range that auto-merge made of neighbouring bans.
+type BanHit struct {
+	From, To netip.Addr
+	Packets  uint64
+}
+
+// ParseBanHits reads the element counters of the ban sets from
+// `nft -j list table inet bouncer`.
+func ParseBanHits(js []byte) ([]BanHit, error) {
+	var doc struct {
+		Nftables []map[string]json.RawMessage `json:"nftables"`
+	}
+	if err := json.Unmarshal(js, &doc); err != nil {
+		return nil, err
+	}
+	var out []BanHit
+	for _, item := range doc.Nftables {
+		raw, ok := item["set"]
+		if !ok {
+			continue
+		}
+		var set struct {
+			Name string `json:"name"`
+			Elem []struct {
+				Elem struct {
+					Val     json.RawMessage `json:"val"`
+					Counter *struct {
+						Packets uint64 `json:"packets"`
+					} `json:"counter"`
+				} `json:"elem"`
+			} `json:"elem"`
+		}
+		if json.Unmarshal(raw, &set) != nil || (set.Name != "ban4" && set.Name != "ban6") {
+			continue
+		}
+		for _, e := range set.Elem {
+			if e.Elem.Counter == nil {
+				continue
+			}
+			from, to, ok := elemRange(e.Elem.Val)
+			if ok {
+				out = append(out, BanHit{From: from, To: to, Packets: e.Elem.Counter.Packets})
+			}
+		}
+	}
+	return out, nil
+}
+
+// elemRange reads a set element's value: "a", {"prefix": {"addr", "len"}} or
+// {"range": [a, b]}.
+func elemRange(raw json.RawMessage) (netip.Addr, netip.Addr, bool) {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		a, err := netip.ParseAddr(s)
+		return a, a, err == nil
+	}
+	var v struct {
+		Prefix *struct {
+			Addr string `json:"addr"`
+			Len  int    `json:"len"`
+		} `json:"prefix"`
+		Range []string `json:"range"`
+	}
+	if json.Unmarshal(raw, &v) != nil {
+		return netip.Addr{}, netip.Addr{}, false
+	}
+	if v.Prefix != nil {
+		a, err := netip.ParseAddr(v.Prefix.Addr)
+		if err != nil {
+			return netip.Addr{}, netip.Addr{}, false
+		}
+		p, err := a.Prefix(v.Prefix.Len)
+		if err != nil {
+			return netip.Addr{}, netip.Addr{}, false
+		}
+		return p.Addr(), lastAddr(p), true
+	}
+	if len(v.Range) == 2 {
+		a, err1 := netip.ParseAddr(v.Range[0])
+		b, err2 := netip.ParseAddr(v.Range[1])
+		return a, b, err1 == nil && err2 == nil
+	}
+	return netip.Addr{}, netip.Addr{}, false
+}
+
+// lastAddr is the last address of a network.
+func lastAddr(p netip.Prefix) netip.Addr {
+	b := p.Masked().Addr().AsSlice()
+	for i := p.Bits(); i < len(b)*8; i++ {
+		b[i/8] |= 1 << (7 - i%8)
+	}
+	a, _ := netip.AddrFromSlice(b)
+	return a
+}
+
+// BanHits returns the live element counters of the ban sets.
+func (t *Table) BanHits() ([]BanHit, error) {
+	js, err := t.listBans()
+	if err != nil {
+		return nil, err
+	}
+	return ParseBanHits(js)
 }

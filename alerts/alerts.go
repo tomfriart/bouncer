@@ -103,6 +103,7 @@ type SummaryBan struct {
 	Reason  string `json:"reason"`
 	What    string `json:"what,omitempty"`    // what it asked for first: a path, a name, a user agent
 	Country string `json:"country,omitempty"` // two letters, "" when unknown
+	Owner   string `json:"owner,omitempty"`   // who runs the network ("Google"), "" when unknown
 	Times   int    `json:"times,omitempty"`   // protected: the requests that would have banned it
 }
 
@@ -116,6 +117,7 @@ type Summary struct {
 	Active    int      // bans in force now
 	Ended     int      // bans that ended in the 24 hours
 	Dropped   uint64   // packets dropped in the 24 hours; 0 when unknown
+	Blocking  int      // active bans that blocked something in the 24 hours
 	PageURL   string
 }
 
@@ -185,7 +187,7 @@ var families = []family{
 // ruleTitles name what a rule catches, for bans with nothing better to show.
 var ruleTitles = map[string]string{
 	"scan": "port scans", "ssh": "SSH password guessing", "sshuser": "SSH logins as unused names",
-	"login": "Pangolin logins", "web": "refused web requests", "multi": "several kinds of attack",
+	"login": "failed logins", "web": "refused web requests", "multi": "several kinds of attack",
 	"range": "ranges with many attackers", "burst": "bursts of refused requests", "exploit": "exploit strings",
 	"agent": "scanner tools", "probe": "probes", "nohost": "unknown site names",
 	"owndomain": "unknown names under your domains", "trap": "trap ports", "trapname": "trap names",
@@ -338,6 +340,7 @@ func FormatSummary(s Summary) (title, text string) {
 		byKey := map[string]*group{}
 		var groups []*group
 		countries := map[string]int{}
+		owners := map[string]int{}
 		for _, x := range all {
 			k, l := target(x.Rule, x.What)
 			g := byKey[k]
@@ -349,6 +352,9 @@ func FormatSummary(s Summary) (title, text string) {
 			g.n++
 			if x.Country != "" && x.Country != "??" {
 				countries[x.Country]++
+			}
+			if x.Owner != "" {
+				owners[x.Owner]++
 			}
 		}
 		sort.Slice(groups, func(i, j int) bool {
@@ -408,9 +414,39 @@ func FormatSummary(s Summary) (title, text string) {
 			}
 			b.WriteString(line + "\n")
 		}
+		if len(owners) > 0 {
+			names := make([]string, 0, len(owners))
+			for o := range owners {
+				names = append(names, o)
+			}
+			sort.Slice(names, func(i, j int) bool {
+				if owners[names[i]] != owners[names[j]] {
+					return owners[names[i]] > owners[names[j]]
+				}
+				return names[i] < names[j]
+			})
+			var parts []string
+			for _, o := range names[:min(summaryCountries, len(names))] {
+				parts = append(parts, fmt.Sprintf("%s %d", o, owners[o]))
+			}
+			line := "Networks: " + strings.Join(parts, ", ")
+			if len(countries) == 0 {
+				line = "\n" + line // a blank line before, as before From
+			}
+			if rest := len(names) - summaryCountries; rest > 0 {
+				line += fmt.Sprintf(", and %d other", rest)
+				if rest > 1 {
+					line += "s"
+				}
+			}
+			b.WriteString(line + "\n")
+		}
 	}
 
 	now := fmt.Sprintf("Now: %s (%d new, %d ended)", plural(s.Active, "active ban", "active bans"), len(s.Bans), s.Ended)
+	if s.Blocking > 0 {
+		now += fmt.Sprintf(" · %d blocked traffic", s.Blocking)
+	}
 	if s.Dropped > 0 {
 		now += " · " + thousands(s.Dropped) + " packets dropped"
 	}

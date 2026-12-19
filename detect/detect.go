@@ -39,11 +39,15 @@ type Settings struct {
 	RangeIPs   int       `json:"rangeIPs"`
 	RangeDays  int       `json:"rangeDays"`
 	// Escalate: rule bans last FirstDays, then SecondDays when the address comes back, then for good
-	Escalate   bool     `json:"escalate"`
-	FirstDays  int      `json:"firstDays"`
-	SecondDays int      `json:"secondDays"`
-	ProbePaths []string `json:"probePaths"`
-	WebIgnore  []string `json:"webIgnore"`
+	Escalate   bool `json:"escalate"`
+	FirstDays  int  `json:"firstDays"`
+	SecondDays int  `json:"secondDays"`
+	// HomeFirstDays, HomeSecondDays: the same for home and mobile networks (and
+	// ranges), whose addresses change hands: never for good
+	HomeFirstDays  int      `json:"homeFirstDays"`
+	HomeSecondDays int      `json:"homeSecondDays"`
+	ProbePaths     []string `json:"probePaths"`
+	WebIgnore      []string `json:"webIgnore"`
 
 	// 0.2 rules
 	Trap      Threshold `json:"trap"`      // connections to trap ports (scan events)
@@ -99,7 +103,7 @@ var DefaultSSHUsers = []string{"admin", "test", "ubnt", "oracle", "guest", "pi",
 var DefaultSettings = Settings{DryRun: true,
 	ScanPorts: Threshold{5, 10}, ScanEvents: Threshold{30, 60}, SSH: Threshold{5, 10}, Probe: Threshold{1, 60},
 	Web: Threshold{40, 10}, Login: Threshold{10, 15}, RangeIPs: 5, RangeDays: 30,
-	Escalate: true, FirstDays: 30, SecondDays: 365,
+	Escalate: true, FirstDays: 30, SecondDays: 365, HomeFirstDays: 3, HomeSecondDays: 30,
 	ProbePaths: readers.DefaultProbePaths, WebIgnore: readers.DefaultIgnore,
 	Trap: Threshold{1, 60}, TrapPorts: DefaultTrapPorts, NoHost: Threshold{2, 60}, CatchAll: []string{}, OwnDomains: []string{}, NoHostOwn: Threshold{10, 10},
 	Exploit: Threshold{1, 60}, Exploits: readers.DefaultExploits, Agent: Threshold{1, 60}, Agents: readers.DefaultAgents,
@@ -136,7 +140,21 @@ type Input struct {
 	// Served is how many requests a site answered for an address group (see
 	// keyOf) from from to to, inclusive; nil: none known
 	Served func(k netip.Prefix, from, to int64) int
+	// Hosting says whether a /24 belongs to a hosting provider: only those get a
+	// range ban (many people can share a home ISP's range); nil: any /24
+	Hosting func(p netip.Prefix) bool
+	// UsedPath says whether sites answered a path for other visitors (the site
+	// has it); a probe for one doesn't count, unless it is a hidden file; nil: none
+	UsedPath func(path, ip string) bool
+	// Regular says whether an address group is a regular visitor of the sites,
+	// and why: those aren't banned by the uncertain rules (UncertainRules); nil: none
+	Regular func(k netip.Prefix) (string, bool)
 }
+
+// UncertainRules can be set off by a real person by mistake: refused requests,
+// failed logins, unknown names, several kinds. A regular visitor isn't banned
+// by them. The others show a scanner.
+var UncertainRules = map[string]bool{"web": true, "burst": true, "login": true, "nohost": true, "owndomain": true, "multi": true}
 
 // RoutingPause: how long the unknown-name rules wait after a known site last
 // found no route
@@ -249,6 +267,11 @@ func (e *evaluator) add(p netip.Prefix, rule, reason string, ev []Stored) {
 		ids[i] = x.ID
 	}
 	why, _ := Protected(p.String(), e.in.Allow)
+	if why == "" && UncertainRules[rule] && e.in.Regular != nil {
+		if r, ok := e.in.Regular(p); ok {
+			why = r
+		}
+	}
 	e.decided = append(e.decided, p)
 	e.out = append(e.out, Decision{Time: e.in.Now, Network: p.String(), Rule: rule, Reason: reason, EvidenceIDs: ids, Protected: why})
 }
@@ -344,6 +367,11 @@ func Evaluate(in Input) []Decision {
 		}
 		return false
 	}
+	// a probe for a path the sites answer for others is the site's own, but a
+	// hidden file (/.env, /.git) never is
+	isProbe := func(ev Stored) bool {
+		return in.UsedPath == nil || hiddenFile(ev.Detail) || !in.UsedPath(ev.Detail, ev.IP)
+	}
 	isUnused := func(ev Stored) bool {
 		u, ok := strings.CutPrefix(ev.Detail, "invalid user ")
 		return ok && unused[strings.ToLower(u)]
@@ -394,9 +422,9 @@ func Evaluate(in Input) []Decision {
 		{"scan", "%d connections to %d closed ports within %d minutes", of(event.Scan), st.ScanPorts, detail, true, nil, "scanPorts"},
 		{"scan", "%d connections to closed ports within %d minutes", of(event.Scan), st.ScanEvents, nil, false, nil, "scanEvents"},
 		{"ssh", "%d failed SSH logins within %d minutes", of(event.SSH), st.SSH, nil, false, nil, "ssh"},
-		{"probe", "%d probes for known weak spots within %d minutes", of(event.Probe), st.Probe, nil, false, nil, "probe"},
+		{"probe", "%d probes for known weak spots within %d minutes", filter(event.Probe, isProbe), st.Probe, nil, false, nil, "probe"},
 		{"web", "%d refused web requests within %d minutes", of(event.Web), st.Web, nil, false, mostlyRefused(in.Served), "web"},
-		{"login", "%d failed Pangolin logins within %d minutes", of(event.Login), st.Login, nil, false, nil, "login"},
+		{"login", "%d failed logins within %d minutes", of(event.Login), st.Login, nil, false, nil, "login"},
 		{"trap", "%d connections to trap ports within %d minutes", filter(event.Scan, isTrap), st.Trap, nil, false, nil, "trap"},
 		{"nohost", "%d requests for sites this server doesn't have within %d minutes", filter(event.NoHost, notOwn), st.NoHost, nil, false, nil, "nohost"},
 		{"owndomain", "%d requests for unknown names under your domains within %d minutes", filter(event.NoHost, isOwn), st.NoHostOwn, nil, false, nil, "nohostOwn"},
@@ -558,6 +586,9 @@ func (e *evaluator) ranges() {
 		groups[g][p.Addr()] = true
 	}
 	for _, g := range order {
+		if e.in.Hosting != nil && !e.in.Hosting(g) {
+			continue
+		}
 		if n := len(groups[g]); n >= st.RangeIPs {
 			e.add(g, "range", fmt.Sprintf("%d banned addresses in this /24 within %d days", n, st.RangeDays), nil)
 		}
@@ -565,10 +596,10 @@ func (e *evaluator) ranges() {
 }
 
 var (
-	reOne     = regexp.MustCompile(`(^|\s)1 (connections|requests|probes|closed ports|failed SSH logins|refused web requests|failed Pangolin logins|logins as unused user names)\b`)
+	reOne     = regexp.MustCompile(`(^|\s)1 (connections|requests|probes|closed ports|failed SSH logins|refused web requests|failed logins|logins as unused user names)\b`)
 	singulars = map[string]string{"connections": "connection", "requests": "request", "probes": "probe", "closed ports": "closed port",
 		"failed SSH logins": "failed SSH login", "refused web requests": "refused web request",
-		"failed Pangolin logins": "failed Pangolin login", "logins as unused user names": "login as an unused user name"}
+		"failed logins": "failed login", "logins as unused user names": "login as an unused user name"}
 )
 
 // singular fixes "1 connections" in a reason.
@@ -616,4 +647,16 @@ func refusedOver(served func(netip.Prefix, int64, int64) int, times int) func(ne
 		last := w[len(w)-1].Time
 		return len(w) > times*served(k, last-win+1, last)
 	}
+}
+
+// hiddenFile says whether a path names a hidden file or folder (/.env,
+// /x/.git/config), never something a site serves to visitors.
+// /.well-known/ is the exception: it is meant to be served.
+func hiddenFile(path string) bool {
+	for _, part := range strings.Split(path, "/") {
+		if strings.HasPrefix(part, ".") && part != "." && part != ".." && part != ".well-known" {
+			return true
+		}
+	}
+	return false
 }
