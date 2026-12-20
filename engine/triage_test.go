@@ -226,3 +226,18 @@ func TestPersonVerdictClosesReview(t *testing.T) {
 		t.Fatal("review left open for a person")
 	}
 }
+
+// A person Triage spared is shown in the Review tab's log only, not again
+// under the ban list's spared hits.
+func TestTriagePersonNotInProtectedHits(t *testing.T) {
+	v := triageSetup(t, triage.On)
+	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", "Mozilla/5.0")
+	v.e.Triage.Saw(readers.Request{IP: "203.0.113.5", Site: true, Answered: true, Path: "/users/authenticatebyname", Login: "Jellyfin", Time: v.now - 5})
+	v.e.Evaluate(v.ctx)
+	if p := v.e.ProtectedHits(); len(p) != 0 {
+		t.Fatalf("shown twice: %+v", p)
+	}
+	if l, _ := v.st.TriageLog(0, ""); len(l) != 1 {
+		t.Fatalf("not in the Triage log: %+v", l)
+	}
+}

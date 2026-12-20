@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
 
 	"bouncer/detect"
 	"bouncer/readers"
@@ -62,13 +63,18 @@ type Profile struct {
 	Clients                           []string // known apps and servers it is
 	Strays                            []Stray  // pages asked of sites this server doesn't have (at most 10)
 	First, Last                       int64
+	seen                              map[string]int64 // "login:"/"client:" name → last time, so a reset keeps recent ones
+	stored                            map[string]int64 // when each was last handed to OnSign
 }
 
 // Profiles keeps a profile per address group.
 type Profiles struct {
 	mu sync.Mutex
-	m  map[netip.Prefix]*Profile
-	n  int
+	// OnSign, if set, gets each login ("login:app") and known app
+	// ("client:name") to store: new ones at once, the same one at most hourly.
+	OnSign func(k netip.Prefix, sign string, at int64)
+	m      map[netip.Prefix]*Profile
+	n      int
 }
 
 func New() *Profiles { return &Profiles{m: map[netip.Prefix]*Profile{}} }
@@ -101,7 +107,15 @@ func (p *Profiles) Saw(r readers.Request) {
 		}
 	}
 	if pr == nil || pr.First < r.Time-Window {
-		pr = &Profile{First: r.Time}
+		fresh := &Profile{First: r.Time, seen: map[string]int64{}}
+		if pr != nil { // logins and clients seen within the window stay
+			for n, at := range pr.seen {
+				if at >= r.Time-Window {
+					fresh.remember(n, at)
+				}
+			}
+		}
+		pr = fresh
 		p.m[k] = pr
 	}
 	pr.Last = max(pr.Last, r.Time)
@@ -109,7 +123,7 @@ func (p *Profiles) Saw(r readers.Request) {
 	if r.Site {
 		pr.Sites++
 	}
-	if r.Answered {
+	if ok(r) {
 		pr.Answered++
 		if asset(r.Path) {
 			pr.Assets++
@@ -129,15 +143,70 @@ func (p *Profiles) Saw(r readers.Request) {
 	case strings.HasPrefix(r.UA, "Mozilla/5.0"):
 		pr.BrowserUA++
 	}
-	if r.Login != "" && !slices.Contains(pr.Logins, r.Login) {
-		pr.Logins = append(pr.Logins, r.Login)
+	var store []string
+	if r.Login != "" && pr.remember("login:"+r.Login, r.Time) {
+		store = append(store, "login:"+r.Login)
 	}
-	if c := Client(r); c != "" && !slices.Contains(pr.Clients, c) {
-		pr.Clients = append(pr.Clients, c)
+	if c := Client(r); c != "" && pr.remember("client:"+c, r.Time) {
+		store = append(store, "client:"+c)
+	}
+	if p.OnSign != nil && len(store) > 0 {
+		p.mu.Unlock() // the store is slow: not under the lock
+		for _, s := range store {
+			p.OnSign(k, s, r.Time)
+		}
+		p.mu.Lock()
 	}
 	if !r.Site && !Harmless(r.Path) && len(pr.Strays) < 10 {
 		pr.Strays = append(pr.Strays, Stray{Host: cut(r.Host), Path: cut(r.Path), Time: r.Time})
 	}
+}
+
+// remember notes a login ("login:app") or a client ("client:name") at a time;
+// true when it is new, or last noted an hour or more before.
+func (pr *Profile) remember(n string, at int64) bool {
+	if pr.seen == nil {
+		pr.seen = map[string]int64{}
+	}
+	last, had := pr.seen[n]
+	if !had {
+		if app, isLogin := strings.CutPrefix(n, "login:"); isLogin {
+			pr.Logins = append(pr.Logins, app)
+		} else {
+			pr.Clients = append(pr.Clients, strings.TrimPrefix(n, "client:"))
+		}
+	}
+	if at <= last {
+		return false
+	}
+	pr.seen[n] = at
+	if pr.stored == nil {
+		pr.stored = map[string]int64{}
+	}
+	if s, ok := pr.stored[n]; ok && at < s+3600 {
+		return false
+	}
+	pr.stored[n] = at
+	return true
+}
+
+// Restore puts back a stored login or known app, as seen at a time.
+func (p *Profiles) Restore(k netip.Prefix, sign string, at int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pr := p.m[k]
+	if pr == nil {
+		pr = &Profile{First: at}
+		p.m[k] = pr
+	}
+	pr.First, pr.Last = min(pr.First, at), max(pr.Last, at)
+	pr.remember(sign, at)
+}
+
+// ok: a site answered with a page (2xx). A redirect is no answer: many apps
+// send every unknown path to their login page. Status 0: not known, trust Answered.
+func ok(r readers.Request) bool {
+	return r.Answered && (r.Status == 0 || r.Status < 300)
 }
 
 // Get returns a copy of a group's profile, empty when it is older than Window.
@@ -240,16 +309,18 @@ var clientPath = []struct{ prefix, name string }{
 // Client names the known app or server a request came from, if any. It must
 // have reached one of the owner's sites; by path, a site must have answered.
 func Client(r readers.Request) string {
-	if !r.Site {
+	if !ok(r) { // a User-Agent alone is easy to fake: a site must have answered it
 		return ""
 	}
 	l := strings.ToLower(r.UA)
-	for _, c := range clientUA {
-		if strings.Contains(l, c.word) {
-			return c.name
+	if !botUA(r.UA) {
+		for _, c := range clientUA {
+			if word(l, c.word) {
+				return c.name
+			}
 		}
 	}
-	if r.Answered {
+	{
 		for _, c := range clientPath {
 			if strings.HasPrefix(r.Path, c.prefix) {
 				return c.name
@@ -259,7 +330,21 @@ func Client(r readers.Request) string {
 	return ""
 }
 
-var researchWords = []string{"censys", "shodan", "palo alto", "onyphe", "shadowserver", "driftnet", "stretchoid", "recyber",
+// word says whether w starts a word in s: "plex" in "plex/1.0", not in "perplexity".
+func word(s, w string) bool {
+	for i := 0; ; {
+		j := strings.Index(s[i:], w)
+		if j < 0 {
+			return false
+		}
+		if at := i + j; at == 0 || !unicode.IsLetter(rune(s[at-1])) {
+			return true
+		}
+		i += j + 1
+	}
+}
+
+var researchWords = []string{"censys", "shodan", "onyphe", "shadowserver", "driftnet", "stretchoid", "recyber",
 	"binaryedge", "leakix", "internet measurement", "internet-measurement", "criminal ip", "academic network scan"}
 
 // Research says whether a network owner runs internet-wide scanners.
@@ -283,6 +368,7 @@ type Facts struct {
 	ScanOrSSH    bool   // port scans or SSH tries in the last 24 hours
 	UnknownNames int    // different unknown names under the owner's domains it asked for lately
 	Count, Need  int    // the rule's events and the count it needs
+	Reviewing    bool   // a review is open for it: only then can it "keep going"
 }
 
 // Result is Judge's answer, with the signs it saw both ways.
@@ -357,12 +443,14 @@ func Signs(f Facts) (person, bot []string) {
 func Judge(f Facts) Result {
 	person, bot := Signs(f)
 	r := Result{PersonSigns: person, BotSigns: bot, Verdict: Unsure}
-	going := f.Need > 0 && f.Count >= KeepGoing*f.Need
+	going := f.Reviewing && f.Need > 0 && f.Count >= KeepGoing*f.Need
 	switch {
 	case f.Marked != "": // the owner said so
 		r.Verdict, r.Why = Person, "a person: "+f.Marked
-	case Research(f.Owner):
+	case Research(f.Owner) && f.Regular == "" && len(f.Logins) == 0: // answers and clients: scanners get those too
 		r.Verdict, r.Why = Bot, "a research scanner network ("+f.Owner+")"
+	case Research(f.Owner): // a regular or a login on a scanner network: you decide
+		r.Why = "a person by its signs (" + strings.Join(person, ", ") + "), but on a research scanner network (" + f.Owner + ")"
 	case len(person) > 0 && !f.ScanOrSSH && !going:
 		r.Verdict, r.Why = Person, "a person: "+strings.Join(person, ", ")
 	case len(person) > 0:

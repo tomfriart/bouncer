@@ -103,6 +103,8 @@ CREATE TABLE IF NOT EXISTS triage_log(id INTEGER PRIMARY KEY, time INTEGER NOT N
 CREATE INDEX IF NOT EXISTS triage_log_time ON triage_log(time);
 CREATE INDEX IF NOT EXISTS triage_log_net ON triage_log(network, rule, verdict, time);
 CREATE TABLE IF NOT EXISTS wrong_bans(time INTEGER NOT NULL, network TEXT NOT NULL, rule TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS short_bans(network TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS person_signs(network TEXT NOT NULL, sign TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(network, sign));
 `
 
 func Open(path string) (*Store, error) {

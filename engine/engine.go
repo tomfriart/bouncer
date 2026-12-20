@@ -221,7 +221,8 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	}
 	infos := make([]detect.BanInfo, len(all))
 	for i, b := range all {
-		infos[i] = detect.BanInfo{Network: b.Network, Source: b.Source, Created: b.Created, Active: b.Active, Unbanned: b.Unbanned}
+		infos[i] = detect.BanInfo{Network: b.Network, Source: b.Source, Created: b.Created, Active: b.Active, Unbanned: b.Unbanned,
+			Pardoned: !b.Active && b.Unbanned != nil && b.Strikes == 0}
 	}
 	svc, err := e.buildServices(now, false)
 	if err != nil {
@@ -246,6 +247,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	// traffic of services with bouncer off, or from before it was turned on
 	// again, never bans: the rules run without it, and what they would ban
 	// with it is listed
+	e.closeSettled(infos, allow, now)
 	use := e.enforced(svc)
 	if use != nil {
 		var kept []detect.Stored
@@ -262,10 +264,10 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 		shadow := in
 		shadow.Judge = e.judge(st, now)
 		trial := detect.Evaluate(shadow)
-		trial = append(trial, e.strays(st, evs, infos, allow, trial, now)...)
+		trial = append(trial, e.strays(st, evs, infos, allow, trial, use, now)...)
 		e.logVerdicts(trial, triage.Trial, now)
 	case triage.On:
-		ds = append(ds, e.strays(st, evs, infos, allow, ds, now)...)
+		ds = append(ds, e.strays(st, evs, infos, allow, ds, use, now)...)
 	}
 	e.offHits = nil
 	if use != nil && len(in.Events) != len(evs) {
@@ -299,8 +301,10 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 			continue
 		}
 		if d.Protected != "" {
-			e.protected = append(e.protected, d)
-			if d.Verdict == string(triage.Person) && e.St.Reviewing(d.Network) { // it turned out a person
+			if d.Verdict != string(triage.Person) { // Triage's people are in the Review tab's log
+				e.protected = append(e.protected, d)
+			}
+			if e.St.Reviewing(d.Network) { // a person after all, or allowed since
 				e.St.DecideReview(d.Network, "person: "+d.Protected, now)
 			}
 			if seen, _ := e.St.HasDecision(d.Network, d.Reason, false); seen {
@@ -329,6 +333,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 			if err := e.St.PutBan(b); err != nil {
 				return out, err
 			}
+			e.St.SetShort(d.Network, d.Short)
 			if e.St.Reviewing(d.Network) {
 				e.St.DecideReview(d.Network, "banned: "+d.Reason, now)
 			}
@@ -892,7 +897,7 @@ func (e *Engine) applyBanLengths(all bool) error {
 			b.Started = e.now()
 			b.Strikes = 1
 		}
-		b.Expires = banEnd(st, &b, e.hosting(b.Network))
+		b.Expires = banEnd(st, &b, e.hosting(b.Network) && !e.St.Short(b.Network))
 		if err := e.St.PutBan(&b); err != nil {
 			return err
 		}

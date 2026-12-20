@@ -127,6 +127,7 @@ type BanInfo struct {
 	Created  int64
 	Active   bool
 	Unbanned *int64 // when it was lifted (pardon or expiry)
+	Pardoned bool   // the owner lifted it (or said it was wrong): not a served ban
 }
 
 type Input struct {
@@ -232,7 +233,8 @@ type evaluator struct {
 	in      Input
 	active  []netip.Prefix
 	pardons []pardon
-	decided []netip.Prefix
+	decided []netip.Prefix        // decisions that ban: nothing inside them is decided again
+	noted   map[netip.Prefix]bool // spared or sent to review: noted once, other rules still run
 	out     []Decision
 }
 
@@ -309,7 +311,16 @@ func (e *evaluator) add(p netip.Prefix, rule, reason string, ev []Stored, count,
 		}
 	}
 	d.Protected = why
-	e.decided = append(e.decided, p)
+	if why == "" && d.Review == "" {
+		e.decided = append(e.decided, p)
+	} else if e.noted[p] { // already noted: a certain rule may still ban it
+		return
+	} else {
+		if e.noted == nil {
+			e.noted = map[netip.Prefix]bool{}
+		}
+		e.noted[p] = true
+	}
 	e.out = append(e.out, d)
 }
 
@@ -502,13 +513,13 @@ func Evaluate(in Input) []Decision {
 				}
 				reason += ": " + strings.Join(names, ", ")
 			}
-			e.add(k, r.name, reason, w, max(n, countSince(r.evs(k), in.Now-int64(r.th.Minutes)*60)), r.th.Count)
+			e.add(k, r.name, reason, w, max(n, countSince(r.evs(k), in.Now-int64(r.th.Minutes)*60, r.key)), r.th.Count)
 		}
 		if b := st.Burst; b.Count > 0 && b.Seconds > 0 && !st.Off("burst") {
 			win := int64(b.Seconds)
 			accept := func(w []Stored) bool { return refusedOver(in.Served, 2)(k, w, win) } // a page with missing images loads others too
 			if w, n := window(refused(k), win, b.Count, nil, accept); w != nil {
-				e.add(k, "burst", singular(fmt.Sprintf("%d refused web requests within %d seconds", n, b.Seconds)), w, max(n, countSince(refused(k), in.Now-win)), b.Count)
+				e.add(k, "burst", singular(fmt.Sprintf("%d refused web requests within %d seconds", n, b.Seconds)), w, max(n, countSince(refused(k), in.Now-win, nil)), b.Count)
 			}
 		}
 	}
@@ -605,7 +616,7 @@ func (e *evaluator) ranges() {
 	bans := append([]BanInfo(nil), e.in.Bans...)
 	sort.SliceStable(bans, func(i, j int) bool { return bans[i].Created < bans[j].Created })
 	for _, b := range bans {
-		if b.Source != "rule" || b.Created < since {
+		if b.Source != "rule" || b.Created < since || b.Pardoned {
 			continue
 		}
 		p, err := ParsePrefix(b.Network)
@@ -699,10 +710,17 @@ func hiddenFile(path string) bool {
 }
 
 // countSince counts events from a time on.
-func countSince(evs []Stored, since int64) int {
-	n := 0
+// countSince counts events since a time; with key, the distinct keys (as the rule counts).
+func countSince(evs []Stored, since int64, key func(Stored) string) int {
+	n, seen := 0, map[string]bool{}
 	for _, e := range evs {
-		if e.Time >= since {
+		if e.Time < since {
+			continue
+		}
+		if key == nil {
+			n++
+		} else if k := key(e); !seen[k] {
+			seen[k] = true
 			n++
 		}
 	}

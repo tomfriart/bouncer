@@ -76,6 +76,7 @@ func (e *Engine) judge(st store.Settings, now int64) func(netip.Prefix, string, 
 	return func(k netip.Prefix, rule string, count, need int) detect.Judgement {
 		f := e.facts(st, k, now)
 		f.Count, f.Need = count, need
+		f.Reviewing = e.St.Reviewing(k.String())
 		r := triage.Judge(f)
 		signs, _ := json.Marshal(r)
 		return detect.Judgement{Verdict: string(r.Verdict), Why: r.Why, Short: r.Short, Signs: string(signs)}
@@ -84,7 +85,7 @@ func (e *Engine) judge(st store.Settings, now int64) func(netip.Prefix, string, 
 
 // strays are bans for asking a site this server doesn't have for a page, on
 // the bare IP or a name that isn't the owner's.
-func (e *Engine) strays(st store.Settings, evs []detect.Stored, infos []detect.BanInfo, allow []string, decided []detect.Decision, now int64) []detect.Decision {
+func (e *Engine) strays(st store.Settings, evs []detect.Stored, infos []detect.BanInfo, allow []string, decided []detect.Decision, use func(detect.Stored) bool, now int64) []detect.Decision {
 	if e.Triage == nil || st.Off("stray") {
 		return nil
 	}
@@ -118,6 +119,10 @@ func (e *Engine) strays(st store.Settings, evs []detect.Stored, infos []detect.B
 		}
 		var pages []string
 		for _, s := range list {
+			web := detect.Stored{Event: event.Event{Time: s.Time, Kind: event.NoHost, IP: k.Addr().String(), Detail: s.Host, Source: "traefik"}}
+			if use != nil && !use(web) { // bouncer is off for the web, or was then
+				continue
+			}
 			if s.Time > lifted && triage.IsStray(s.Host, s.Path, st.OwnDomains) {
 				if p := strings.TrimSpace(s.Host + " " + s.Path); !slices.Contains(pages, p) {
 					pages = append(pages, p)
@@ -151,7 +156,7 @@ func (e *Engine) strays(st store.Settings, evs []detect.Stored, infos []detect.B
 func (e *Engine) logVerdicts(ds []detect.Decision, mode string, now int64) {
 	var es []store.TriageEntry
 	for _, d := range ds {
-		if d.Verdict == "" || e.St.Logged(d.Network, d.Rule, d.Verdict, now-86400) {
+		if d.Verdict == "" || e.St.Logged(d.Network, d.Rule, d.Verdict, mode, now-86400) {
 			continue
 		}
 		why := d.Review
@@ -310,6 +315,11 @@ func (e *Engine) DecideReview(network, decision string) error {
 	if r == nil {
 		return ErrNoReview
 	}
+	if decision == "ban" { // banned some other way meanwhile: leave that ban as it is
+		if old, _ := e.St.BanByNetwork(network); old != nil && old.Active {
+			return e.St.DecideReview(network, "banned: "+old.Reason, now)
+		}
+	}
 	switch decision {
 	case "ban":
 		st, err := e.St.Settings()
@@ -328,6 +338,7 @@ func (e *Engine) DecideReview(network, decision string) error {
 		if err := e.St.PutBan(b); err != nil {
 			return err
 		}
+		e.St.SetShort(network, false)
 	case "person":
 		if err := e.St.MarkPerson(network, "you marked it as a person", now+PersonDays*86400); err != nil {
 			return err
@@ -367,3 +378,28 @@ func (e *Engine) WrongBan(network string) error {
 
 // ErrNotBanned: the network isn't banned.
 var ErrNotBanned = fmt.Errorf("that address is not banned")
+
+// closeSettled closes reviews that no longer need you: the address got banned
+// some other way (by hand, a range, another rule) or is allowed now.
+func (e *Engine) closeSettled(infos []detect.BanInfo, allow []string, now int64) {
+	open, err := e.St.OpenReviews()
+	if err != nil {
+		return
+	}
+	for _, r := range open {
+		p, err := detect.ParsePrefix(r.Network)
+		if err != nil {
+			continue
+		}
+		if why, _ := detect.Protected(r.Network, allow); why != "" {
+			e.St.DecideReview(r.Network, "allowed: "+why, now)
+			continue
+		}
+		for _, b := range infos {
+			if q, err := detect.ParsePrefix(b.Network); err == nil && b.Active && q.Bits() <= p.Bits() && q.Contains(p.Addr()) {
+				e.St.DecideReview(r.Network, "banned: "+b.Network, now)
+				break
+			}
+		}
+	}
+}

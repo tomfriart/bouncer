@@ -1,6 +1,7 @@
 package triage
 
 import (
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -32,11 +33,12 @@ func TestClient(t *testing.T) {
 		r    readers.Request
 		want string
 	}{
-		{readers.Request{Site: true, UA: "Synapse/1.120"}, "Matrix server"},
+		{readers.Request{Site: true, Answered: true, UA: "Synapse/1.120"}, "Matrix server"},
+		{readers.Request{Site: true, UA: "Synapse/1.120"}, ""}, // not answered: a User-Agent alone proves nothing,
 		{readers.Request{Site: true, Answered: true, Path: "/_matrix/federation/v1/send/1"}, "Matrix server"},
 		{readers.Request{Site: true, Answered: true, Path: "/.well-known/acme-challenge/abc"}, "Let's Encrypt"},
-		{readers.Request{Site: true, UA: "Bitwarden_Mobile/2024.1"}, "Bitwarden app"},
-		{readers.Request{Site: true, UA: "Home Assistant/2024 (iOS)"}, "Home Assistant app"},
+		{readers.Request{Site: true, Answered: true, UA: "Bitwarden_Mobile/2024.1"}, "Bitwarden app"},
+		{readers.Request{Site: true, Answered: true, UA: "Home Assistant/2024 (iOS)"}, "Home Assistant app"},
 		{readers.Request{Site: true, Path: "/_matrix/federation/v1/send/1"}, ""}, // not answered: proves nothing
 		{readers.Request{UA: "Synapse/1.120"}, ""},                               // no site: proves nothing
 		{readers.Request{Site: true, UA: "Mozilla/5.0"}, ""},
@@ -88,9 +90,11 @@ func TestJudge(t *testing.T) {
 		{"bot by signs", Facts{Profile: scanner, Hosting: true, Owner: "Example Cloud", Count: 10, Need: 10}, Bot, true, "hosting network (Example Cloud)"},
 		{"research", Facts{Profile: browser, Owner: "Censys, Inc.", Count: 2, Need: 10}, Bot, false, "research scanner"},
 		{"unsure: home browser, no answers", Facts{Profile: Profile{Requests: 12, H2: 12, BrowserUA: 12}, Count: 12, Need: 10}, Unsure, false, ""},
-		{"unsure keeps going", Facts{Profile: Profile{Requests: 30, H2: 30, BrowserUA: 30}, Count: 30, Need: 10}, Bot, true, "kept going"},
+		{"unsure keeps going", Facts{Profile: Profile{Requests: 30, H2: 30, BrowserUA: 30}, Count: 30, Need: 10, Reviewing: true}, Bot, true, "kept going"},
 		{"person but scans", Facts{Profile: browser, ScanOrSSH: true, Count: 10, Need: 10}, Unsure, false, ""},
-		{"person keeps going", Facts{Profile: browser, Count: 31, Need: 10}, Unsure, false, ""},
+		{"person keeps going", Facts{Profile: browser, Count: 31, Need: 10, Reviewing: true}, Unsure, false, ""},
+		{"no review yet: not going", Facts{Profile: Profile{Requests: 30, H2: 30, BrowserUA: 30}, Count: 30, Need: 10}, Unsure, false, ""},
+		{"research, but logged in", Facts{Profile: browser, Regular: "regular visitor", Owner: "Censys, Inc.", Count: 2, Need: 10}, Unsure, false, "research scanner"},
 		{"many names", Facts{Profile: Profile{Requests: 5, H2: 5, BrowserUA: 5}, UnknownNames: 4, Hosting: true, Count: 10, Need: 10}, Bot, true, "4 unknown names"},
 	} {
 		r := Judge(c.f)
@@ -101,7 +105,7 @@ func TestJudge(t *testing.T) {
 }
 
 func TestResearch(t *testing.T) {
-	for owner, want := range map[string]bool{"Censys, Inc.": true, "Shodan": true, "Palo Alto Networks": true, "ONYPHE": true, "The Shadowserver Foundation": true, "Google": false, "": false} {
+	for owner, want := range map[string]bool{"Censys, Inc.": true, "Shodan": true, "Palo Alto Networks": false, "ONYPHE": true, "The Shadowserver Foundation": true, "Google": false, "": false} {
 		if Research(owner) != want {
 			t.Errorf("Research(%q)", owner)
 		}
@@ -172,5 +176,33 @@ func TestStrayTruncated(t *testing.T) {
 	s := p.Strays(0)[key("203.0.113.9")]
 	if len(s) != 1 || len(s[0].Host) > 200 || len(s[0].Path) > 200 {
 		t.Fatalf("not cut: %d %d", len(s[0].Host), len(s[0].Path))
+	}
+}
+
+// Logins and apps are handed on to be stored: new ones at once, the same one
+// again at most once an hour; restored ones count as if just seen.
+func TestSignsStoredAndRestored(t *testing.T) {
+	p := New()
+	var got []string
+	p.OnSign = func(k netip.Prefix, sign string, at int64) { got = append(got, fmt.Sprintf("%s %s %d", k, sign, at)) }
+	login := readers.Request{IP: "203.0.113.5", Site: true, Answered: true, Path: "/users/authenticatebyname", Login: "Jellyfin", Time: 1000}
+	p.Saw(login)
+	login.Time = 1000 + 1800
+	p.Saw(login) // within the hour: not again
+	login.Time = 1000 + 3600
+	p.Saw(login)
+	if want := []string{"203.0.113.5/32 login:Jellyfin 1000", "203.0.113.5/32 login:Jellyfin 4600"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("stored %q", got)
+	}
+
+	q := New()
+	q.Restore(key("198.51.100.7"), "login:Vaultwarden", 5000)
+	q.Restore(key("198.51.100.7"), "client:Element app", 5100)
+	g := q.Get(key("198.51.100.7"), 5000+3600)
+	if fmt.Sprint(g.Logins) != "[Vaultwarden]" || fmt.Sprint(g.Clients) != "[Element app]" || g.Requests != 0 {
+		t.Fatalf("restored %+v", g)
+	}
+	if g := q.Get(key("198.51.100.7"), 5100+Window+1); len(g.Logins) != 0 {
+		t.Fatalf("a day later %+v", g)
 	}
 }

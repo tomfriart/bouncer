@@ -197,3 +197,20 @@ func TestLearnSitesFillsPaths(t *testing.T) {
 		t.Fatal("not filled")
 	}
 }
+
+// Logins and known apps outlive a restart: stored as they are seen, put back
+// before the log is replayed.
+func TestPersonSignsSurviveRestart(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	before := personProfiles(st, 1000)
+	before.Saw(readers.Request{IP: "203.0.113.5", Site: true, Answered: true, Path: "/identity/connect/token", Login: "Vaultwarden", Time: 1000})
+	after := personProfiles(st, 1000+600) // a restart ten minutes later
+	g := after.Get(netip.MustParsePrefix("203.0.113.5/32"), 1000+600)
+	if len(g.Logins) != 1 || g.Logins[0] != "Vaultwarden" {
+		t.Fatalf("after a restart %+v", g)
+	}
+}

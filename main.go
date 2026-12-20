@@ -127,6 +127,20 @@ func learnSites(st *store.Store, path string, sites *engine.Sites, served *engin
 	}
 }
 
+// personProfiles makes Triage's profiles with the stored logins and known
+// apps of the last day put back, and stores new ones as they are seen.
+func personProfiles(st *store.Store, now int64) *triage.Profiles {
+	p := triage.New()
+	signs, _ := st.Signs(now - triage.Window)
+	for _, g := range signs {
+		if k, err := netip.ParsePrefix(g.Network); err == nil {
+			p.Restore(k, g.Sign, g.At)
+		}
+	}
+	p.OnSign = func(k netip.Prefix, sign string, at int64) { st.SaveSign(k.String(), sign, at) }
+	return p
+}
+
 // globSource follows the newest file matching a pattern.
 type globSource struct {
 	pattern string
@@ -253,7 +267,7 @@ func run(log *slog.Logger) error {
 	sites := &engine.Sites{Now: now}
 	served := &engine.Served{Now: now}
 	paths := &engine.Paths{}
-	profiles := triage.New() // what each address did lately: Triage tells people from bots by it
+	profiles := personProfiles(st, time.Now().Unix()) // what each address did lately: Triage tells people from bots by it
 	if err := sites.Load(st); err != nil {
 		log.Warn("read site names", "err", err)
 	}

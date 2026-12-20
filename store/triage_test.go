@@ -75,7 +75,7 @@ func TestTriageLogAndWrongBans(t *testing.T) {
 	if l, _ := st.TriageLog(0, "trial"); len(l) != 1 || l[0].Verdict != "person" {
 		t.Fatalf("trial %+v", l)
 	}
-	if st.Logged("198.51.100.4/32", "web", "person", 50) != true || st.Logged("198.51.100.4/32", "web", "person", 150) {
+	if !st.Logged("198.51.100.4/32", "web", "person", "trial", 50) || st.Logged("198.51.100.4/32", "web", "person", "trial", 150) || st.Logged("198.51.100.4/32", "web", "person", "on", 50) {
 		t.Fatal("Logged")
 	}
 	st.AddWrongBan("198.51.100.4/32", "owndomain", 100)
@@ -83,5 +83,20 @@ func TestTriageLogAndWrongBans(t *testing.T) {
 	st.AddWrongBan("198.51.100.6/32", "web", 50)
 	if w, _ := st.WrongBans(60); w["owndomain"] != 2 || w["web"] != 0 {
 		t.Fatalf("wrong %v", w)
+	}
+}
+
+func TestPersonSigns(t *testing.T) {
+	st := open(t)
+	st.SaveSign("203.0.113.5/32", "login:Jellyfin", 100)
+	st.SaveSign("203.0.113.5/32", "login:Jellyfin", 200) // the newer time wins
+	st.SaveSign("203.0.113.5/32", "login:Jellyfin", 150)
+	st.SaveSign("198.51.100.7/32", "client:Element app", 50)
+	got, err := st.Signs(100) // older ones go
+	if err != nil || len(got) != 1 || got[0] != (Sign{Network: "203.0.113.5/32", Sign: "login:Jellyfin", At: 200}) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if all, _ := st.Signs(0); len(all) != 1 {
+		t.Fatalf("not pruned: %+v", all)
 	}
 }

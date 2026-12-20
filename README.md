@@ -187,7 +187,8 @@ and servers can make mistakes:
 
 When a rule that needs a count trips (failed logins, unknown names, error
 answers, refused requests, several kinds), Triage looks at what the address
-did in the last 24 hours and decides:
+did in the last 24 hours and decides. Logins and known apps are kept in the
+database for that day, so a restart doesn't forget them.
 
 - **Bot**: banned. Two or more bot signs and no answer from your sites: a
   hosting network, never HTTP/2, plain http only, a crawler or tool
@@ -699,7 +700,7 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.19.0` | exactly that release |
+| `0.19.1` | exactly that release |
 | `0.19` | patch releases of 0.19 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 

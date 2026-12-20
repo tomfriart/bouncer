@@ -160,9 +160,9 @@ func (s *Store) LogTriage(es []TriageEntry) error {
 }
 
 // Logged says whether this verdict was logged for a network and rule since a time.
-func (s *Store) Logged(network, rule, verdict string, since int64) bool {
+func (s *Store) Logged(network, rule, verdict, mode string, since int64) bool {
 	var n int
-	s.db.QueryRow(`SELECT count(*) FROM triage_log WHERE network=? AND rule=? AND verdict=? AND time>=?`, network, rule, verdict, since).Scan(&n)
+	s.db.QueryRow(`SELECT count(*) FROM triage_log WHERE network=? AND rule=? AND verdict=? AND mode=? AND time>=?`, network, rule, verdict, mode, since).Scan(&n)
 	return n > 0
 }
 
@@ -207,6 +207,58 @@ func (s *Store) WrongBans(since int64) (map[string]int, error) {
 		var n int
 		rows.Scan(&r, &n)
 		out[r] = n
+	}
+	return out, rows.Err()
+}
+
+// SetShort notes whether a ban got the short lengths although its network is
+// a hosting provider's (Triage was sure by its signs), so new lengths keep it.
+func (s *Store) SetShort(network string, short bool) error {
+	if !short {
+		_, err := s.db.Exec(`DELETE FROM short_bans WHERE network=?`, network)
+		return err
+	}
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO short_bans(network) VALUES(?)`, network)
+	return err
+}
+
+// Short says whether a ban got the short lengths on purpose.
+func (s *Store) Short(network string) bool {
+	var n int
+	s.db.QueryRow(`SELECT count(*) FROM short_bans WHERE network=?`, network).Scan(&n)
+	return n > 0
+}
+
+// Sign is a stored login ("login:app") or known app ("client:name") of a network.
+type Sign struct {
+	Network, Sign string
+	At            int64
+}
+
+// SaveSign stores a login or known app seen at a time (the newer time wins).
+func (s *Store) SaveSign(network, sign string, at int64) error {
+	_, err := s.db.Exec(`INSERT INTO person_signs(network, sign, at) VALUES(?,?,?)
+	  ON CONFLICT(network, sign) DO UPDATE SET at=max(at, excluded.at)`, network, sign, at)
+	return err
+}
+
+// Signs lists the logins and known apps seen since a time; older ones are deleted.
+func (s *Store) Signs(since int64) ([]Sign, error) {
+	if _, err := s.db.Exec(`DELETE FROM person_signs WHERE at<?`, since); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(`SELECT network, sign, at FROM person_signs ORDER BY at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Sign
+	for rows.Next() {
+		var g Sign
+		if err := rows.Scan(&g.Network, &g.Sign, &g.At); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
 	}
 	return out, rows.Err()
 }
