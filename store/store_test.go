@@ -136,9 +136,9 @@ func TestSettingsDefaults(t *testing.T) {
 func TestSettingsSaveKeepsNewDefaults(t *testing.T) {
 	s := open(t)
 	// a stored copy from an older version without "login"
-	s.DB().Exec(`INSERT INTO settings(id,json) VALUES(1,'{"dryRun":false,"ssh":{"count":3,"minutes":5}}')`)
+	s.DB().Exec(`INSERT INTO settings(id,json) VALUES(1,'{"ssh":{"count":3,"minutes":5}}')`) // dry run lives in the modes since 0.21
 	st, _ := s.Settings()
-	if st.DryRun || st.SSH.Count != 3 || st.Login.Count != 10 {
+	if st.SSH.Count != 3 || st.Login.Count != 10 {
 		t.Fatalf("got %+v", st)
 	}
 	st.Web.Count = 99

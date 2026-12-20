@@ -198,6 +198,28 @@ suggested again. 404 when it isn't suggested.
 
 ### `DELETE /api/v1/allow?network=198.51.100.0/24`
 
+## Never ban
+
+### `GET /api/v1/neverban`
+
+`{"entries": [{"entry", "kind", "note", "until", "on", "addrs"}]}`: everything bouncer never bans, in one list. Kinds: `allowed` (the allowlist, PROTECT and the page's protected entries), `person` (you said so, until `until`), `home`, `mail provider` (while this server receives mail), `regular` (answered on 3 days in 30) and `reserved` (private ranges). Allowed, home, mail provider and reserved are never banned or reviewed; a person or a regular visitor is spared by the uncertain rules and goes to review on a certain one.
+
+### `GET /api/v1/neverban?network=203.0.113.5`
+
+`{"network", "listed", "kind", "why"}`: whether one address or range is on the list, and why.
+
+## Off, Watch, Enforce
+
+Every switch has three positions: `off` (nothing is banned; for everything, the firewall table is deleted), `watch` (what would be banned is listed, nothing is dropped) and `enforce`. There is one for everything (`all`), one per rule (`rule:<key>`, the keys of `rulesOff`) and one per port of a service (`port:443/tcp`). The strictest along the chain applies. A port can be in Watch or Enforce; Off for a service comes with the new engine.
+
+### `GET /api/v1/modes`
+
+`{"all": {"mode", "since", "beforeOff"}, "rules": {"ssh": "enforce", …}, "ports": {"443/tcp": {"mode", "since", "onSince"}}}`
+
+### `PUT /api/v1/modes`
+
+`{"scope": "rule:ssh", "mode": "watch"}`. The older switches still work and are the same switches: dry run is `all` in Watch, `POST /api/v1/power` is `all` Off (turning it on goes back to the mode before), `rulesOff` and `rulesWatch` in the settings are the rules, and a service's `bouncer` switch is its ports' Watch.
+
 ## Services
 
 A service is a set of ports. Connections to them are never scans. Each says whether country

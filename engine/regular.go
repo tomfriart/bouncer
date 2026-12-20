@@ -133,3 +133,38 @@ func (e *Engine) regularAlert(ctx context.Context, d store.Decision) {
 	text += "\nIf you don't know it, ban it on the Ban list."
 	e.Alerts.Notify(ctx, "bouncer: "+n+" not banned, regular visitor", text)
 }
+
+// RegularVisitor is an address group answered on RegularDays days or more.
+type RegularVisitor struct {
+	Network string `json:"network"`
+	Days    int    `json:"days"`
+}
+
+// Regulars lists the regular visitors now, most days first.
+func (s *Served) Regulars() []RegularVisitor {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cut := s.now()/86400 - RegularKeep
+	var out []RegularVisitor
+	for k, ds := range s.days {
+		n := 0
+		for _, d := range ds {
+			if d >= cut {
+				n++
+			}
+		}
+		if n >= RegularDays {
+			out = append(out, RegularVisitor{k.String(), n})
+		}
+	}
+	slices.SortFunc(out, func(a, b RegularVisitor) int {
+		if a.Days != b.Days {
+			return b.Days - a.Days
+		}
+		return strings.Compare(a.Network, b.Network)
+	})
+	return out
+}

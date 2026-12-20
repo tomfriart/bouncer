@@ -4,8 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-
-	"bouncer/detect"
 )
 
 // Review is an address Triage couldn't tell: a person or a bot? The owner decides.
@@ -82,56 +80,6 @@ type Person struct {
 	Network string `json:"network"`
 	Why     string `json:"why"`
 	Until   int64  `json:"until"`
-}
-
-func (s *Store) MarkPerson(network, why string, until int64) error {
-	_, err := s.db.Exec(`INSERT INTO people(network, why, until) VALUES(?,?,?) ON CONFLICT(network) DO UPDATE SET why=excluded.why, until=excluded.until`,
-		network, why, until)
-	return err
-}
-
-func (s *Store) UnmarkPerson(network string) error {
-	_, err := s.db.Exec(`DELETE FROM people WHERE network=?`, network)
-	return err
-}
-
-// Marked says whether a network is marked as a person at a time, and why: a
-// mark on it, on a range holding it, or on an address inside it.
-func (s *Store) Marked(network string, now int64) (string, bool) {
-	p, err := detect.ParsePrefix(network)
-	if err != nil {
-		return "", false
-	}
-	rows, err := s.db.Query(`SELECT network, why FROM people WHERE until>=?`, now)
-	if err != nil {
-		return "", false
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var n, why string
-		rows.Scan(&n, &why)
-		if q, err := detect.ParsePrefix(n); err == nil && q.Overlaps(p) {
-			return why, true
-		}
-	}
-	return "", false
-}
-
-// People lists the marks in force at a time; older ones are removed.
-func (s *Store) People(now int64) ([]Person, error) {
-	s.db.Exec(`DELETE FROM people WHERE until<?`, now)
-	rows, err := s.db.Query(`SELECT network, why, until FROM people ORDER BY network`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Person{}
-	for rows.Next() {
-		var p Person
-		rows.Scan(&p.Network, &p.Why, &p.Until)
-		out = append(out, p)
-	}
-	return out, rows.Err()
 }
 
 // TriageEntry is one of Triage's verdicts; Mode "trial" for what it would have done.

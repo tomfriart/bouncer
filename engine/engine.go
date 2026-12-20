@@ -20,6 +20,7 @@ import (
 	"bouncer/event"
 	"bouncer/firewall"
 	"bouncer/home"
+	"bouncer/modes"
 	"bouncer/readers"
 	"bouncer/services"
 	"bouncer/store"
@@ -280,6 +281,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	var out []store.Decision
 	for _, dd := range ds {
 		d := store.Decision{Decision: dd}
+		listOnly := listOnly || st.Watching(d.Setting)        // a rule in Watch lists what it would ban
 		if d.Review != "" && d.Protected == "" && !listOnly { // Triage can't tell: the owner decides
 			if e.St.Reviewing(d.Network) {
 				continue
@@ -913,17 +915,13 @@ func (e *Engine) Off() bool {
 }
 
 func (e *Engine) offState() (bool, error) {
-	v, err := e.St.Get("off")
-	return v == "1", err
+	ms, err := e.St.Modes()
+	return ms[modes.All].Mode == modes.Off, err
 }
 
 // SetOff turns bouncer off (deletes its table) or on (writes it again).
 func (e *Engine) SetOff(ctx context.Context, off bool) error {
-	v := ""
-	if off {
-		v = "1"
-	}
-	if err := e.St.Put("off", v); err != nil {
+	if err := e.St.SetAllOff(off, e.now()); err != nil {
 		return err
 	}
 	e.mu.Lock()

@@ -21,7 +21,13 @@ var upgrades = []upgrade{
 		}
 		return importCases(tx)
 	},
+	// 3: the never-ban list and the modes, from the allowlist, people and switches of 0.20.
+	importNeverBan,
 }
+
+// upgradeRelease names the release whose upgrade a database of each version
+// gets first: its copy is kept as bouncer.db.pre-<release>.
+var upgradeRelease = []string{"0.20", "0.20", "0.21"}
 
 // version reads the database's version (0: before 0.20, or new).
 func version(q querier) (int, error) {
@@ -66,14 +72,13 @@ func migrate(db *sql.DB, steps []upgrade) error {
 	return nil
 }
 
-// backup copies a database from before 0.20 next to it, once, before its
-// first upgrade.
+// backup copies a database next to it, once per release, before it is upgraded.
 func backup(db *sql.DB, path string) error {
 	v, err := version(db)
 	if err != nil || v >= len(upgrades) {
 		return nil // no kv table yet, or nothing to upgrade
 	}
-	dst := path + ".pre-0.20"
+	dst := path + ".pre-" + upgradeRelease[min(v, len(upgradeRelease)-1)]
 	if _, err := os.Stat(dst); err == nil {
 		return nil
 	}

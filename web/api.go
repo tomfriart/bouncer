@@ -1053,6 +1053,21 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 		off = append(off, k)
 	}
 	st.RulesOff = off
+	if st.RulesWatch != nil {
+		watch := []string{}
+		for _, k := range st.RulesWatch {
+			if k = strings.TrimSpace(k); k == "" || slices.Contains(watch, k) {
+				continue
+			}
+			if !slices.Contains(detect.RuleKeys, k) {
+				return fmt.Errorf("rules in watch: %q is not a rule", k)
+			}
+			if !slices.Contains(off, k) { // off and in watch: off wins (the old page turns rules off)
+				watch = append(watch, k)
+			}
+		}
+		st.RulesWatch = watch
+	}
 	return nil
 }
 

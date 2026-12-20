@@ -32,13 +32,8 @@ func triageMode(st store.Settings) string {
 // regular visitor, from the uncertain rules (detect.Input.Regular).
 func (e *Engine) personOrRegular(now int64) func(netip.Prefix) (string, bool) {
 	return func(k netip.Prefix) (string, bool) {
-		if why, ok := e.St.Marked(k.String(), now); ok {
-			return why, true
-		}
-		if e.Served != nil {
-			return e.Served.Regular(k)
-		}
-		return "", false
+		h, ok := e.personOrRegularHit(k, now)
+		return h.Why, ok
 	}
 }
 
@@ -146,7 +141,7 @@ func (e *Engine) strays(st store.Settings, evs []detect.Stored, infos []detect.B
 		}
 		r := triage.Result{Verdict: triage.Bot, Why: "a bot: " + reason, BotSigns: []string{reason}}
 		signs, _ := json.Marshal(r)
-		out = append(out, detect.Decision{Time: now, Network: k.String(), Rule: "stray", Reason: reason, EvidenceIDs: ids, Verdict: string(triage.Bot), Signs: string(signs)})
+		out = append(out, detect.Decision{Time: now, Network: k.String(), Rule: "stray", Setting: "stray", Reason: reason, EvidenceIDs: ids, Verdict: string(triage.Bot), Signs: string(signs)})
 	}
 	slices.SortFunc(out, func(a, b detect.Decision) int { return strings.Compare(a.Network, b.Network) })
 	return out

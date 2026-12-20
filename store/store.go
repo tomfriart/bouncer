@@ -477,49 +477,6 @@ func (s *Store) ResetStrikes(network string) error {
 	})
 }
 
-func (s *Store) Allowlist() ([]string, error) {
-	rows, err := s.db.Query(`SELECT network FROM allow WHERE on_=1 ORDER BY network`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var n string
-		rows.Scan(&n)
-		out = append(out, n)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) AllowEntries() ([]AllowEntry, error) {
-	rows, err := s.db.Query(`SELECT network,note,on_ FROM allow ORDER BY network`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []AllowEntry{}
-	for rows.Next() {
-		var a AllowEntry
-		var on int
-		rows.Scan(&a.Network, &a.Note, &on)
-		a.On = on == 1
-		out = append(out, a)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) SetAllow(network, note string, on bool) error {
-	_, err := s.db.Exec(`INSERT INTO allow(network,note,on_) VALUES(?,?,?) ON CONFLICT(network) DO UPDATE SET on_=excluded.on_,
-	  note=CASE WHEN excluded.note<>'' THEN excluded.note ELSE allow.note END`, network, note, b2i(on))
-	return err
-}
-
-func (s *Store) DeleteAllow(network string) error {
-	_, err := s.db.Exec(`DELETE FROM allow WHERE network=?`, network)
-	return err
-}
-
 // Settings returns the stored settings over the defaults (a setting added in a
 // newer version gets its default).
 func (s *Store) Settings() (Settings, error) {
@@ -527,19 +484,25 @@ func (s *Store) Settings() (Settings, error) {
 	var raw string
 	err := s.db.QueryRow(`SELECT json FROM settings WHERE id=1`).Scan(&raw)
 	if err == sql.ErrNoRows {
-		return st, nil
+		return st, s.overlayModes(&st)
 	}
 	if err != nil {
 		return st, err
 	}
-	err = json.Unmarshal([]byte(raw), &st)
-	return st, err
+	if err := json.Unmarshal([]byte(raw), &st); err != nil {
+		return st, err
+	}
+	return st, s.overlayModes(&st)
 }
 
 func (s *Store) SaveSettings(st Settings) error {
 	b, _ := json.Marshal(st)
-	_, err := s.db.Exec(`INSERT INTO settings(id,json) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json`, string(b))
-	return err
+	return s.inTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO settings(id,json) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json`, string(b)); err != nil {
+			return err
+		}
+		return saveModes(tx, st, nowUnix())
+	})
 }
 
 func (s *Store) AddDecision(d Decision) error {

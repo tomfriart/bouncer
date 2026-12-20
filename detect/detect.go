@@ -83,11 +83,16 @@ type Settings struct {
 	// RulesOff: rules switched off, by their setting name (RuleKeys); their
 	// numbers are kept for when they are switched on again
 	RulesOff []string `json:"rulesOff"`
+	// RulesWatch: rules in Watch: what they would ban is listed, not banned
+	RulesWatch []string `json:"rulesWatch"`
 }
 
 // RuleKeys: the rules that can be switched off, by setting name
 var RuleKeys = []string{"scanPorts", "scanEvents", "trap", "ssh", "sshUser", "probe", "exploit", "agent", "nohost", "nohostOwn",
 	"web", "login", "multi", "range", "trapName", "burst", "stray"}
+
+// Watching reports whether the rule with this setting name is in Watch.
+func (s Settings) Watching(key string) bool { return slices.Contains(s.RulesWatch, key) }
 
 // Off reports whether the rule with this setting name is switched off.
 func (s Settings) Off(key string) bool {
@@ -222,6 +227,8 @@ type Decision struct {
 	Signs   string `json:"-"`
 	// Short: Triage judged it a bot by its signs: the short ban lengths
 	Short bool `json:"short,omitempty"`
+	// Setting: the rule's setting name (RuleKeys), for its mode
+	Setting string `json:"-"`
 }
 
 type pardon struct {
@@ -281,7 +288,7 @@ func covers(list []netip.Prefix, p netip.Prefix) bool {
 	return false
 }
 
-func (e *evaluator) add(p netip.Prefix, rule, reason string, ev []Stored, count, need int) {
+func (e *evaluator) add(p netip.Prefix, rule, setting, reason string, ev []Stored, count, need int) {
 	if covers(e.active, p) || covers(e.decided, p) {
 		return
 	}
@@ -290,7 +297,7 @@ func (e *evaluator) add(p netip.Prefix, rule, reason string, ev []Stored, count,
 		ids[i] = x.ID
 	}
 	why, _ := Protected(p.String(), e.in.Allow)
-	d := Decision{Time: e.in.Now, Network: p.String(), Rule: rule, Reason: reason, EvidenceIDs: ids}
+	d := Decision{Time: e.in.Now, Network: p.String(), Rule: rule, Setting: setting, Reason: reason, EvidenceIDs: ids}
 	switch {
 	case why != "" || !UncertainRules[rule]:
 	case e.in.Judge != nil:
@@ -513,13 +520,13 @@ func Evaluate(in Input) []Decision {
 				}
 				reason += ": " + strings.Join(names, ", ")
 			}
-			e.add(k, r.name, reason, w, max(n, countSince(r.evs(k), in.Now-int64(r.th.Minutes)*60, r.key)), r.th.Count)
+			e.add(k, r.name, r.setting, reason, w, max(n, countSince(r.evs(k), in.Now-int64(r.th.Minutes)*60, r.key)), r.th.Count)
 		}
 		if b := st.Burst; b.Count > 0 && b.Seconds > 0 && !st.Off("burst") {
 			win := int64(b.Seconds)
 			accept := func(w []Stored) bool { return refusedOver(in.Served, 2)(k, w, win) } // a page with missing images loads others too
 			if w, n := window(refused(k), win, b.Count, nil, accept); w != nil {
-				e.add(k, "burst", singular(fmt.Sprintf("%d refused web requests within %d seconds", n, b.Seconds)), w, max(n, countSince(refused(k), in.Now-win, nil)), b.Count)
+				e.add(k, "burst", "burst", singular(fmt.Sprintf("%d refused web requests within %d seconds", n, b.Seconds)), w, max(n, countSince(refused(k), in.Now-win, nil)), b.Count)
 			}
 		}
 	}
@@ -638,7 +645,7 @@ func (e *evaluator) ranges() {
 			continue
 		}
 		if n := len(groups[g]); n >= st.RangeIPs {
-			e.add(g, "range", fmt.Sprintf("%d banned addresses in this /24 within %d days", n, st.RangeDays), nil, n, st.RangeIPs)
+			e.add(g, "range", "range", fmt.Sprintf("%d banned addresses in this /24 within %d days", n, st.RangeDays), nil, n, st.RangeIPs)
 		}
 	}
 }
