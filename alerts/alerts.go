@@ -118,6 +118,7 @@ type Summary struct {
 	Ended     int      // bans that ended in the 24 hours
 	Dropped   uint64   // packets dropped in the 24 hours; 0 when unknown
 	Blocking  int      // active bans that blocked something in the 24 hours
+	Triage    string   // Triage's line: what it did in the 24 hours; "": nothing
 	PageURL   string
 }
 
@@ -451,6 +452,9 @@ func FormatSummary(s Summary) (title, text string) {
 		now += " · " + thousands(s.Dropped) + " packets dropped"
 	}
 	b.WriteString(now + "\n")
+	if s.Triage != "" {
+		b.WriteString(s.Triage + "\n")
+	}
 	if s.PageURL != "" {
 		b.WriteString("Open bouncer: " + s.PageURL + "\n")
 	}

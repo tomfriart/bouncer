@@ -31,6 +31,19 @@ type WebRules struct {
 	// Answered: a path (lower case, no query) a site answered with a status
 	// below 400; learned probe patterns never cover one
 	Answered func(path, ip string, at int64)
+	// Request, when set, hears every request: what Triage tells people from bots by
+	Request func(Request)
+}
+
+// Request is one web request as Triage reads it.
+type Request struct {
+	IP, Host, Path, Method string // Host as SiteName, Path lower case without the query
+	Status                 int
+	Proto, Scheme, UA      string // "HTTP/2.0", "https", the User-Agent
+	Site                   bool   // routed to one of the owner's sites
+	Answered               bool   // a site answered it (below 400)
+	Login                  string // the app a password was accepted by
+	Time                   int64
 }
 
 // SiteName is a request's host name as sites are compared: lower case, no port.
@@ -164,6 +177,8 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 		DownstreamStatus int
 		StartUTC         string
 		UserAgent        string `json:"request_User-Agent"`
+		RequestProtocol  string
+		RequestScheme    string
 	}
 	if err := json.Unmarshal([]byte(line), &in); err != nil {
 		return event.Event{}, false
@@ -191,6 +206,15 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	}
 	if !noSite && answered && in.DownstreamStatus < 400 && r.Answered != nil && !ignoredPath(path, r.Ignore) {
 		r.Answered(strings.ToLower(path), ev.IP, ev.Time)
+	}
+	if r.Request != nil {
+		q := Request{IP: ev.IP, Host: SiteName(strings.ToValidUTF8(in.RequestHost, "")), Path: strings.ToLower(path), Method: strings.ToUpper(in.RequestMethod),
+			Status: in.DownstreamStatus, Proto: in.RequestProtocol, Scheme: in.RequestScheme, UA: strings.ToValidUTF8(in.UserAgent, ""),
+			Site: !noSite, Answered: !noSite && answered && in.DownstreamStatus < 400, Time: ev.Time}
+		if q.Answered {
+			q.Login = appLoginOK(in.RequestMethod, path)
+		}
+		r.Request(q)
 	}
 	decoded := full
 	if d, err := url.PathUnescape(full); err == nil {
@@ -323,4 +347,19 @@ func appLogin(method, path string, status int) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// appLoginOK names the app whose login form a request was: answered, it
+// accepted the password.
+func appLoginOK(method, path string) string {
+	if !strings.EqualFold(method, "POST") {
+		return ""
+	}
+	p := strings.ToLower(path)
+	for _, l := range appLogins {
+		if p == l.path && l.status != 200 { // Paperless' form answers 200 on a wrong password
+			return l.app
+		}
+	}
+	return ""
 }

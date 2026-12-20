@@ -40,6 +40,8 @@ type Settings struct {
 	RangeDays  int       `json:"rangeDays"`
 	// Escalate: rule bans last FirstDays, then SecondDays when the address comes back, then for good
 	Escalate bool `json:"escalate"`
+	// Triage: "off", "trial" or "on" (see package triage); "": trial
+	Triage string `json:"triage"`
 	// NoUpdateCheck: don't ask GitHub once a day for a newer release
 	NoUpdateCheck bool `json:"noUpdateCheck"`
 	FirstDays     int  `json:"firstDays"`
@@ -85,7 +87,7 @@ type Settings struct {
 
 // RuleKeys: the rules that can be switched off, by setting name
 var RuleKeys = []string{"scanPorts", "scanEvents", "trap", "ssh", "sshUser", "probe", "exploit", "agent", "nohost", "nohostOwn",
-	"web", "login", "multi", "range", "trapName", "burst"}
+	"web", "login", "multi", "range", "trapName", "burst", "stray"}
 
 // Off reports whether the rule with this setting name is switched off.
 func (s Settings) Off(key string) bool {
@@ -151,6 +153,16 @@ type Input struct {
 	// Regular says whether an address group is a regular visitor of the sites,
 	// and why: those aren't banned by the uncertain rules (UncertainRules); nil: none
 	Regular func(k netip.Prefix) (string, bool)
+	// Judge, when set, decides about an uncertain rule's address instead of
+	// Regular (Triage): count is what the rule saw, need its count
+	Judge func(k netip.Prefix, rule string, count, need int) Judgement
+}
+
+// Judgement is Triage's answer: Verdict "bot", "person" or "unsure".
+type Judgement struct {
+	Verdict, Why string
+	Short        bool   // a judgement call: the short ban lengths
+	Signs        string // the signs both ways, as JSON
 }
 
 // UncertainRules can be set off by a real person by mistake: refused requests,
@@ -202,6 +214,13 @@ type Decision struct {
 	EvidenceIDs []int64 `json:"evidence"`
 	// Protected: why the network can't be banned, when the rule would ban it
 	Protected string `json:"protected,omitempty"`
+	// Review: why Triage couldn't tell; the owner decides, nothing is banned
+	Review string `json:"review,omitempty"`
+	// Verdict: Triage's, when it was asked; Signs its signs as JSON
+	Verdict string `json:"verdict,omitempty"`
+	Signs   string `json:"-"`
+	// Short: Triage judged it a bot by its signs: the short ban lengths
+	Short bool `json:"short,omitempty"`
 }
 
 type pardon struct {
@@ -260,7 +279,7 @@ func covers(list []netip.Prefix, p netip.Prefix) bool {
 	return false
 }
 
-func (e *evaluator) add(p netip.Prefix, rule, reason string, ev []Stored) {
+func (e *evaluator) add(p netip.Prefix, rule, reason string, ev []Stored, count, need int) {
 	if covers(e.active, p) || covers(e.decided, p) {
 		return
 	}
@@ -269,13 +288,29 @@ func (e *evaluator) add(p netip.Prefix, rule, reason string, ev []Stored) {
 		ids[i] = x.ID
 	}
 	why, _ := Protected(p.String(), e.in.Allow)
-	if why == "" && UncertainRules[rule] && e.in.Regular != nil {
+	d := Decision{Time: e.in.Now, Network: p.String(), Rule: rule, Reason: reason, EvidenceIDs: ids}
+	switch {
+	case why != "" || !UncertainRules[rule]:
+	case e.in.Judge != nil:
+		j := e.in.Judge(p, rule, count, need)
+		d.Verdict, d.Signs = j.Verdict, j.Signs
+		switch j.Verdict {
+		case "person":
+			why = j.Why
+		case "bot":
+			d.Reason += "; " + j.Why
+			d.Short = j.Short
+		default:
+			d.Review = j.Why
+		}
+	case e.in.Regular != nil:
 		if r, ok := e.in.Regular(p); ok {
 			why = r
 		}
 	}
+	d.Protected = why
 	e.decided = append(e.decided, p)
-	e.out = append(e.out, Decision{Time: e.in.Now, Network: p.String(), Rule: rule, Reason: reason, EvidenceIDs: ids, Protected: why})
+	e.out = append(e.out, d)
 }
 
 // Evaluate returns decisions for networks that are not banned yet; those it
@@ -467,13 +502,13 @@ func Evaluate(in Input) []Decision {
 				}
 				reason += ": " + strings.Join(names, ", ")
 			}
-			e.add(k, r.name, reason, w)
+			e.add(k, r.name, reason, w, max(n, countSince(r.evs(k), in.Now-int64(r.th.Minutes)*60)), r.th.Count)
 		}
 		if b := st.Burst; b.Count > 0 && b.Seconds > 0 && !st.Off("burst") {
 			win := int64(b.Seconds)
 			accept := func(w []Stored) bool { return refusedOver(in.Served, 2)(k, w, win) } // a page with missing images loads others too
 			if w, n := window(refused(k), win, b.Count, nil, accept); w != nil {
-				e.add(k, "burst", singular(fmt.Sprintf("%d refused web requests within %d seconds", n, b.Seconds)), w)
+				e.add(k, "burst", singular(fmt.Sprintf("%d refused web requests within %d seconds", n, b.Seconds)), w, max(n, countSince(refused(k), in.Now-win)), b.Count)
 			}
 		}
 	}
@@ -592,7 +627,7 @@ func (e *evaluator) ranges() {
 			continue
 		}
 		if n := len(groups[g]); n >= st.RangeIPs {
-			e.add(g, "range", fmt.Sprintf("%d banned addresses in this /24 within %d days", n, st.RangeDays), nil)
+			e.add(g, "range", fmt.Sprintf("%d banned addresses in this /24 within %d days", n, st.RangeDays), nil, n, st.RangeIPs)
 		}
 	}
 }
@@ -661,4 +696,15 @@ func hiddenFile(path string) bool {
 		}
 	}
 	return false
+}
+
+// countSince counts events from a time on.
+func countSince(evs []Stored, since int64) int {
+	n := 0
+	for _, e := range evs {
+		if e.Time >= since {
+			n++
+		}
+	}
+	return n
 }

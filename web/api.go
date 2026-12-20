@@ -82,6 +82,7 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 		"version": s.info.Version, "now": now(), "dryRun": st.DryRun, "off": s.eng.Off(),
 		"banned": len(act), "newBans24h": newBans, "events24h": events,
 		"pending": len(s.eng.Pending()), "lastCheck": lastCheck, "lastNewBans": lastNew,
+		"reviews": s.reviewCount(),
 		"sources": s.eng.Health(), "loopAt": s.eng.LoopAt(),
 		"home":     []any{},
 		"firewall": map[string]any{"error": fwErr, "errorAt": fwErrAt, "applied": s.eng.Table.Applied(), "listEntries": s.eng.ListCount()},
@@ -902,6 +903,11 @@ func cleanEntries(name string, in []string, trim bool) ([]string, error) {
 var countryRe = regexp.MustCompile(`^[A-Z]{2}$`)
 
 func checkSettings(st *store.Settings, known []geo.Country) error {
+	switch st.Triage {
+	case "", "off", "trial", "on":
+	default:
+		return fmt.Errorf("triage is off, trial or on")
+	}
 	for _, t := range []struct {
 		name string
 		th   detect.Threshold

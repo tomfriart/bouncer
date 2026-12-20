@@ -183,6 +183,40 @@ and servers can make mistakes:
   behind a proxy or CDN such as Cloudflare, the address that connects is the
   proxy's, and bouncer would ban the proxy.
 
+### Triage: people or bots
+
+When a rule that needs a count trips (failed logins, unknown names, error
+answers, refused requests, several kinds), Triage looks at what the address
+did in the last 24 hours and decides:
+
+- **Bot**: banned. Two or more bot signs and no answer from your sites: a
+  hosting network, never HTTP/2, plain http only, a crawler or tool
+  User-Agent or none, port scans or SSH tries, three or more unknown names
+  under your domains. Research scanners (Censys, Shodan, Palo Alto…) are bots
+  outright. A ban from signs alone gets the short (home network) lengths.
+- **Person**: spared. It logged in at one of your apps, got answers from your
+  sites with their page assets, is a known app or server (Matrix servers,
+  Let's Encrypt, mail, calendar and the Jellyfin, Bitwarden, Home Assistant and
+  Immich apps), is a regular visitor, or you marked it as a person.
+- **Unsure**: left alone and put on the **Review** tab, with one alert (at
+  most one every 10 minutes). You choose *Ban* or *It's a person*. If it keeps
+  going, 3 times the rule's count, it is banned anyway.
+
+With Triage on, a request that reaches none of your sites, on the bare IP or a
+name that isn't yours, for anything but `/`, favicon, robots, sitemap or
+`/.well-known/`, bans at once (the *stray* rule). Your own domains are left
+out: a phone with an old bookmark asks those.
+
+Settings → Enforcement has three positions: **Off** (the rules ban as before),
+**Trial** (the default: the rules ban as before, and the Review tab shows what
+Triage would have done) and **On**. Switch whenever you like; bans, reviews
+and marks stay. *It's a person* protects an address from the uncertain rules
+for 90 days in every position.
+
+Every ban has a **Wrong ban** button: it unbans, marks the address as a
+person, and counts the mistake against the rule. The Review tab lists the
+counts, so you see which rule is too tight.
+
 ### Services
 
 bouncer needs to know which ports are in use: connections to them are not
@@ -665,8 +699,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.18.0` | exactly that release |
-| `0.18` | patch releases of 0.18 (recommended while bouncer is 0.x) |
+| `0.19.0` | exactly that release |
+| `0.19` | patch releases of 0.19 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

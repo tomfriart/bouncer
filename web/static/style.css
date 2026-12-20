@@ -275,3 +275,11 @@ button.src:hover { text-decoration: underline; }
 /* a tab with something waiting (newer defaults on Settings) */
 .tabs button.due::after { content: ""; display: inline-block; width: .45rem; height: .45rem; margin-left: .35rem;
   border-radius: 50%; background: var(--blue); vertical-align: middle; }
+.tabs .count { display: inline-block; min-width: 1.3em; padding: 0 .35em; margin-left: .3rem; border-radius: 1em; background: var(--red); color: #fff; font-size: .8em; text-align: center; }
+.review-card { border: 1px solid var(--line, #ddd); border-left: 4px solid #d99a00; padding: .8rem 1rem; margin: 0 0 1rem; }
+.review-card h3 { margin: 0 0 .3rem; font-size: 1.05rem; }
+.review-card .signs { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: .4rem 1.5rem; margin: .5rem 0; }
+.review-card .signs h4 { margin: 0; font-size: .9rem; }
+.review-card .signs ul { margin: .2rem 0 0; padding-left: 1.1rem; }
+.review-card table { font-size: .88rem; }
+.review-card .acts { display: flex; gap: .6rem; margin-top: .6rem; }

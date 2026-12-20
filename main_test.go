@@ -5,6 +5,7 @@ import (
 	"bouncer/event"
 	"bouncer/firewall"
 	"bouncer/readers"
+	"bouncer/triage"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -187,7 +188,11 @@ func TestLearnSitesFillsPaths(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "access.log")
 	os.WriteFile(log, []byte(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":200,"RequestPath":"/api/health","StartUTC":"2026-12-18T20:24:05Z"}`+"\n"), 0o644)
 	paths := &engine.Paths{}
-	learnSites(st, log, &engine.Sites{}, &engine.Served{}, paths)
+	profiles := triage.New()
+	learnSites(st, log, &engine.Sites{}, &engine.Served{}, paths, profiles)
+	if p := profiles.Get(netip.MustParsePrefix("203.0.113.5/32"), 1797560645); p.Answered != 1 {
+		t.Fatalf("Triage not filled: %+v", p)
+	}
 	if !paths.Snapshot().Covers("/api/health") {
 		t.Fatal("not filled")
 	}

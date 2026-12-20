@@ -101,6 +101,32 @@ In dry run: `{"wouldBan": [...], "protected": [...]}`, decisions the rules made 
 `{"network": "192.0.2.77"}` hides a protected row until that address or range
 logs a new event. 404 when it isn't in the list.
 
+## Triage
+
+### `GET /api/v1/review`
+
+`{"mode", "open": [...], "log": [...], "counts": {"bot", "person", "unsure"}, "since", "people": [...], "wrongBans": {rule: n}}`.
+`open`: reviews waiting for a decision, with `network`, `created`, `rule`, `reason`, `why`, `evidence`,
+`signs` (`verdict`, `why`, `personSigns`, `botSigns`), `country`, `owner`, `hosting` and `requests`
+(`time`, `host`, `path`, `method`, `status`, `proto`, `ua`). `log`: Triage's verdicts of the last 7 days
+(in trial: what it would have done), newest first. `people`: addresses marked as people (`network`,
+`why`, `until`). `wrongBans`: wrong bans per rule in the last 90 days.
+
+### `POST /api/v1/review`
+
+`{"network": "203.0.113.5/32", "decision": "ban" | "person"}`. 404 when the address has no open review.
+
+### `POST /api/v1/bans/wrong`
+
+`{"network": "203.0.113.5/32"}`: unbans, marks the address as a person for 90 days and counts a wrong
+ban for its rule. 404 when it isn't banned.
+
+### `DELETE /api/v1/people?network=203.0.113.5/32`
+
+Removes a person mark.
+
+`GET /api/v1/summary` carries `reviews`: how many wait. Settings carry `triage`: `off`, `trial` or `on`.
+
 ## Bans
 
 ### `GET /api/v1/bans`

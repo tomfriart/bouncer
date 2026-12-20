@@ -268,3 +268,11 @@ func TestFormatSummaryBlocking(t *testing.T) {
 		t.Fatalf("text\n%s", text)
 	}
 }
+
+// The summary carries Triage's line after Now.
+func TestFormatSummaryTriage(t *testing.T) {
+	s := Summary{Active: 3, Triage: "Triage: 2 bots banned, 1 person spared, 1 waiting for review", Bans: []SummaryBan{{Network: "203.0.113.5/32", Rule: "probe", What: "/.env"}}}
+	if _, text := FormatSummary(s); !strings.Contains(text, "Now: 3 active bans (1 new, 0 ended)\nTriage: 2 bots banned, 1 person spared, 1 waiting for review") {
+		t.Fatalf("text\n%s", text)
+	}
+}

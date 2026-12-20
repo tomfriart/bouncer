@@ -23,6 +23,7 @@ import (
 	"bouncer/readers"
 	"bouncer/services"
 	"bouncer/store"
+	"bouncer/triage"
 )
 
 // Source is one log reader. Poll returns the events after cursor and the new cursor.
@@ -88,6 +89,10 @@ type Engine struct {
 	// Hosting says whether an address belongs to a hosting provider (long bans);
 	// nil or false: a home or mobile network (short bans, no range bans)
 	Hosting func(ip string) bool
+	// Triage: what each address did lately, for telling people from bots; nil: nothing known
+	Triage        *triage.Profiles
+	reviewAlertAt int64 // when the last review message went out
+	reviewHeld    int   // review messages held back since
 
 	hits    banHits // what each ban blocked
 	PageURL string  // the page, for links in messages; "" when unknown
@@ -185,8 +190,12 @@ func maxWindow(st store.Settings) int64 {
 // A decision on a protected network is stored once and never banned.
 func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	var regular []store.Decision // regular visitors spared: told after the lock too
-	var notify []*store.Ban      // sent after the lock is released (it waits on the network)
+	var reviews []*reviewMsg
+	var notify []*store.Ban // sent after the lock is released (it waits on the network)
 	defer func() {
+		for _, m := range reviews {
+			e.sendReview(ctx, m)
+		}
 		for _, b := range notify {
 			e.banAlert(ctx, b)
 		}
@@ -229,7 +238,11 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	}
 	e.routingDown.Store(detect.RoutingDown(evs, seen, now))
 	hostingNet := func(p netip.Prefix) bool { return e.hosting(p.Addr().String()) }
-	in := detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count, Hosting: hostingNet, UsedPath: e.Paths.UsedByOthers, Regular: e.Served.Regular}
+	in := detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count, Hosting: hostingNet, UsedPath: e.Paths.UsedByOthers, Regular: e.personOrRegular(now)}
+	mode := triageMode(st)
+	if mode == triage.On {
+		in.Judge = e.judge(st, now)
+	}
 	// traffic of services with bouncer off, or from before it was turned on
 	// again, never bans: the rules run without it, and what they would ban
 	// with it is listed
@@ -244,9 +257,19 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 		in.Events = kept
 	}
 	ds := detect.Evaluate(in)
+	switch mode {
+	case triage.Trial: // what Triage would do; the rules ban as they always did
+		shadow := in
+		shadow.Judge = e.judge(st, now)
+		trial := detect.Evaluate(shadow)
+		trial = append(trial, e.strays(st, evs, infos, allow, trial, now)...)
+		e.logVerdicts(trial, triage.Trial, now)
+	case triage.On:
+		ds = append(ds, e.strays(st, evs, infos, allow, ds, now)...)
+	}
 	e.offHits = nil
 	if use != nil && len(in.Events) != len(evs) {
-		e.offHits = e.offOnly(detect.Evaluate(detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count, Hosting: hostingNet, UsedPath: e.Paths.UsedByOthers, Regular: e.Served.Regular}), ds, evs, use, svc)
+		e.offHits = e.offOnly(detect.Evaluate(detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count, Hosting: hostingNet, UsedPath: e.Paths.UsedByOthers, Regular: e.personOrRegular(now)}), ds, evs, use, svc)
 	}
 	// turned off (or unsure): list what would be banned, as in dry run
 	off, oerr := e.offState()
@@ -255,8 +278,31 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	var out []store.Decision
 	for _, dd := range ds {
 		d := store.Decision{Decision: dd}
+		if d.Review != "" && d.Protected == "" && !listOnly { // Triage can't tell: the owner decides
+			if e.St.Reviewing(d.Network) {
+				continue
+			}
+			added, err := e.St.AddReview(store.Review{Network: d.Network, Created: now, Rule: d.Rule, Reason: d.Reason, Why: d.Review, Signs: d.Signs, Evidence: d.EvidenceIDs})
+			if err != nil {
+				return out, err
+			}
+			if added {
+				e.Log.Info("review", "network", d.Network, "rule", d.Rule, "why", d.Review)
+				if m := e.reviewAlert(d, now); m != nil {
+					reviews = append(reviews, m)
+				}
+			}
+			if err := e.St.AddDecision(d); err != nil {
+				return out, err
+			}
+			out = append(out, d)
+			continue
+		}
 		if d.Protected != "" {
 			e.protected = append(e.protected, d)
+			if d.Verdict == string(triage.Person) && e.St.Reviewing(d.Network) { // it turned out a person
+				e.St.DecideReview(d.Network, "person: "+d.Protected, now)
+			}
 			if seen, _ := e.St.HasDecision(d.Network, d.Reason, false); seen {
 				continue
 			}
@@ -279,9 +325,12 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 					b.Strikes = old.Strikes + 1 // it came back after its last ban ended
 				}
 			}
-			b.Expires = banEnd(st, b, e.hosting(d.Network))
+			b.Expires = banEnd(st, b, e.hosting(d.Network) && !d.Short)
 			if err := e.St.PutBan(b); err != nil {
 				return out, err
+			}
+			if e.St.Reviewing(d.Network) {
+				e.St.DecideReview(d.Network, "banned: "+d.Reason, now)
 			}
 			e.Log.Info("ban", "network", d.Network, "rule", d.Rule, "reason", d.Reason)
 			if maybeMistake[d.Rule] {
@@ -292,6 +341,9 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 			return out, err
 		}
 		out = append(out, d)
+	}
+	if mode == triage.On && !listOnly {
+		e.logVerdicts(ds, triage.On, now)
 	}
 	for _, ev := range evs {
 		e.newestEvent = max(e.newestEvent, ev.ID)
@@ -636,6 +688,7 @@ func (e *Engine) summary(since int64, save bool) alerts.Summary {
 	}
 	sort.Slice(s.Bans, func(i, j int) bool { return s.Bans[i].Network < s.Bans[j].Network })
 	s.Blocking = e.BlockingSince(since)
+	s.Triage = e.triageLine(st, since)
 
 	protected := map[string]int{} // network → index in s.Protected
 	for _, d := range ds {

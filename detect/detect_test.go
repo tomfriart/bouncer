@@ -359,7 +359,7 @@ func TestRulesOff(t *testing.T) {
 			t.Fatal("empty key")
 		}
 	}
-	if len(RuleKeys) != 16 {
+	if len(RuleKeys) != 17 { // 16 rules and Triage's stray rule
 		t.Fatalf("keys %q", RuleKeys)
 	}
 }
@@ -462,5 +462,48 @@ func TestRegularVisitor(t *testing.T) {
 	}
 	if got["203.0.113.5/32 nohost"] != "regular visitor (answered on 5 days)" || got["203.0.113.6/32 probe"] != "" {
 		t.Fatalf("decisions %q", got)
+	}
+}
+
+// With a judge, an uncertain rule asks it: a person is spared, an unsure
+// address goes to review, a bot is banned with the judge's reason. Certain
+// rules don't ask.
+func TestJudge(t *testing.T) {
+	var b evb
+	b.burst(3, 60, event.NoHost, "203.0.113.5", same("old.example.org"))
+	b.burst(3, 60, event.NoHost, "203.0.113.7", same("old.example.org"))
+	b.burst(3, 60, event.NoHost, "203.0.113.8", same("old.example.org"))
+	b.burst(1, 0, event.Probe, "203.0.113.6", same("/.env"))
+	var asked []string
+	in := Input{Now: now, Events: b.evs, Settings: DefaultSettings,
+		Regular: func(k netip.Prefix) (string, bool) { t.Fatal("Regular asked with a judge"); return "", false },
+		Judge: func(k netip.Prefix, rule string, count, need int) Judgement {
+			asked = append(asked, fmt.Sprintf("%s %s %d/%d", k, rule, count, need))
+			switch k.Addr().String() {
+			case "203.0.113.5":
+				return Judgement{Verdict: "person", Why: "a person: logged in at Jellyfin", Signs: "{}"}
+			case "203.0.113.7":
+				return Judgement{Verdict: "unsure", Why: "no clear sign either way", Signs: "{}"}
+			}
+			return Judgement{Verdict: "bot", Why: "a bot: never HTTP/2, no User-Agent", Short: true, Signs: "{}"}
+		}}
+	got := map[string]Decision{}
+	for _, d := range Evaluate(in) {
+		got[d.Network] = d
+	}
+	if d := got["203.0.113.5/32"]; d.Protected != "a person: logged in at Jellyfin" || d.Verdict != "person" {
+		t.Fatalf("person %+v", d)
+	}
+	if d := got["203.0.113.7/32"]; d.Review != "no clear sign either way" || d.Protected != "" || d.Verdict != "unsure" {
+		t.Fatalf("unsure %+v", d)
+	}
+	if d := got["203.0.113.8/32"]; !strings.HasSuffix(d.Reason, "; a bot: never HTTP/2, no User-Agent") || !d.Short || d.Review != "" || d.Protected != "" {
+		t.Fatalf("bot %+v", d)
+	}
+	if d := got["203.0.113.6/32"]; d.Verdict != "" || d.Protected != "" {
+		t.Fatalf("probe asked the judge %+v", d)
+	}
+	if len(asked) != 3 || !strings.HasSuffix(asked[0], fmt.Sprintf(" nohost 3/%d", DefaultSettings.NoHost.Count)) {
+		t.Fatalf("asked %q", asked)
 	}
 }

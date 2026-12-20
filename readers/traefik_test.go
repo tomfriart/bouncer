@@ -461,3 +461,28 @@ func TestAppLogin(t *testing.T) {
 		}
 	}
 }
+
+// Every line is handed to Request with what Triage reads from it.
+func TestTraefikRequestHook(t *testing.T) {
+	var got []Request
+	r := WebRules{Request: func(q Request) { got = append(got, q) }}
+	lines := []string{
+		`{"ClientAddr":"198.51.100.4:5000","RequestHost":"Vault.Example.com","RequestPath":"/identity/connect/token?x=1","RequestMethod":"POST","RouterName":"vault@file","DownstreamStatus":200,"RequestProtocol":"HTTP/2.0","RequestScheme":"https","request_User-Agent":"Bitwarden_Mobile/2024","StartUTC":"2026-12-20T10:00:00Z"}`,
+		`{"ClientAddr":"203.0.113.9:5000","RequestHost":"192.0.2.1","RequestPath":"/admin/index.html","RequestMethod":"GET","RouterName":"","DownstreamStatus":404,"RequestProtocol":"HTTP/1.1","RequestScheme":"http","StartUTC":"2026-12-20T10:00:01Z"}`,
+	}
+	for _, l := range lines {
+		ParseTraefik(l, r)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d", len(got))
+	}
+	a, b := got[0], got[1]
+	if a.IP != "198.51.100.4" || a.Host != "vault.example.com" || a.Path != "/identity/connect/token" || a.Method != "POST" ||
+		a.Status != 200 || !a.Site || !a.Answered || a.Proto != "HTTP/2.0" || a.Scheme != "https" || a.UA != "Bitwarden_Mobile/2024" ||
+		a.Login != "Vaultwarden" || a.Time != 1797760800 {
+		t.Fatalf("a %+v", a)
+	}
+	if b.Site || b.Answered || b.Login != "" || b.Proto != "HTTP/1.1" || b.Scheme != "http" || b.UA != "" || b.Path != "/admin/index.html" {
+		t.Fatalf("b %+v", b)
+	}
+}

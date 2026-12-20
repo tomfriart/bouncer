@@ -19,7 +19,7 @@ const KIND_NAMES = { scan: "port scan", ssh: "SSH login", probe: "probe", web: "
 const slot = (k) => { const i = KIND_ORDER.indexOf(k); return "s" + (i < 0 ? 8 : i + 1); };
 const kindName = (k) => KIND_NAMES[k] || k;
 const RULE_NAMES = { scan: "port scan", ssh: "SSH", probe: "probe", web: "web errors", login: "failed login", range: "bad range",
-  trap: "trap port", nohost: "no matching site", exploit: "exploit string", agent: "scanner tool", sshuser: "unused user name", multi: "several kinds", owndomain: "unknown name under your domains", trapname: "trap name", burst: "burst" };
+  trap: "trap port", nohost: "no matching site", exploit: "exploit string", agent: "scanner tool", sshuser: "unused user name", multi: "several kinds", owndomain: "unknown name under your domains", trapname: "trap name", burst: "burst", stray: "page on an unknown site" };
 const ruleName = (r) => RULE_NAMES[r] || r;
 
 const state = { bans: [], summary: null, tab: "activity" };
@@ -82,7 +82,7 @@ const stamp = (c) => `<span class="stamp${!c || c === "??" ? " unknown" : ""}" t
 
 // ---- tabs
 // the open tab is in the page address (#services), so a refresh or the back button keeps it
-const TABS = ["activity", "stats", "bans", "logs", "services", "allow", "blocklists", "settings"];
+const TABS = ["activity", "stats", "bans", "review", "logs", "services", "allow", "blocklists", "settings"];
 // push: a click on a tab adds a history entry; opening the page or Back only
 // corrects the address, so Back always leaves the page in the end
 function showTab(name, push = false) {
@@ -102,6 +102,7 @@ function showTab(name, push = false) {
   if (name === "settings") { loadSettings(); loadEnvProtect(); loadNotify(); }
   if (name === "blocklists") { loadBlocklists(); loadCountries(); }
   if (name === "bans") loadBans();
+  if (name === "review") loadReview();
   if (name === "logs") loadLogs();
 }
 $$(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab, true)));
@@ -190,6 +191,8 @@ async function loadSummary() {
     const s = await api("GET", "/api/v1/summary");
     state.summary = s;
     $("#version").textContent = `bouncer ${s.version}.`;
+    $("#reviewCount").hidden = !s.reviews;
+    $("#reviewCount").textContent = s.reviews || "";
     $("#cBans").textContent = fmtN(s.banned);
     $("#cNew").textContent = fmtN(s.newBans24h);
     $("#cEvents").textContent = fmtN(Object.values(s.events24h || {}).reduce((a, b) => a + b, 0));
@@ -487,7 +490,7 @@ async function openDetail(net) {
       <dt>Events</dt><dd>${fmtN(evs.length)}${evs.length ? " (" + esc(kindsText(kinds)) + ")" : ""}</dd>
     </dl>`;
     html += `<div class="acts">`;
-    if (b) html += `<button data-act="edit">Change</button><button class="danger" data-act="unban">Unban</button>`;
+    if (b) html += `<button data-act="edit">Change</button><button class="danger" data-act="unban">Unban</button><button data-act="wrong" title="Unban it, mark it as a person and count the mistake against its rule">Wrong ban: it's a person</button>`;
     else if (!d.protected) html += `<button data-act="keep">Ban</button>`;
     html += `</div>`;
     if (d.evidence.length) html += `<h3>Evidence for the ban</h3><ul class="evs">` + d.evidence.map((e) => evLine(e, true)).join("") + `</ul>`;
@@ -502,6 +505,7 @@ async function openDetail(net) {
       const act = ev.target.closest("button")?.dataset.act;
       if (act === "edit") openEdit(row || { network: d.network, expires: b.expires, note: b.note });
       if (act === "unban") unban(d.network);
+      if (act === "wrong") wrongBan(d.network);
       if (act === "keep") addBan(d.network, null, "").then((ok) => ok && openDetail(d.network));
     });
   } catch (e) { $("#dBody").innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
@@ -918,6 +922,7 @@ async function loadSettings() {
     f.webCodes.value = (s.webCodes || []).join(", ");
     f.dryRun.checked = s.dryRun;
     f.escalate.checked = s.escalate;
+    for (const r of f.querySelectorAll('input[name="triage"]')) r.checked = r.value === (s.triage || "trial");
     f.updateCheck.checked = !s.noUpdateCheck;
     f.learnAuto.checked = !!s.learnAuto;
     const off = new Set(s.rulesOff || []);
@@ -930,7 +935,7 @@ async function loadSettings() {
 $("#settings").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = ev.target;
-  const body = { dryRun: f.dryRun.checked, escalate: f.escalate.checked, learnAuto: f.learnAuto.checked, noUpdateCheck: !f.updateCheck.checked,
+  const body = { dryRun: f.dryRun.checked, escalate: f.escalate.checked, learnAuto: f.learnAuto.checked, noUpdateCheck: !f.updateCheck.checked, triage: f.querySelector('input[name="triage"]:checked')?.value || "trial",
     webCodes: f.webCodes.value.split(",").map((x) => x.trim()).filter(Boolean).map(Number) };
   for (const k of LISTS) body[k] = f[k].value.split("\n").filter((x) => x.trim());
   for (const k of THRESHOLDS) body[k] = { count: Number(f[k + ".count"].value), minutes: Number(f[k + ".minutes"].value) };
@@ -1554,4 +1559,66 @@ $("#trapFind").addEventListener("click", async (ev) => {
   } catch (e) { toast(e.message, true); }
   btn.disabled = false;
   btn.textContent = "Find unused names in the certificate logs";
+});
+
+// Review tab: what Triage couldn't tell, and what it did
+async function wrongBan(net) {
+  if (!confirm(`Unban ${fmtNet(net)} and mark it as a person? Its rule gets a wrong ban on its count.`)) return;
+  try {
+    await api("POST", "/api/v1/bans/wrong", { network: net });
+    toast(`Unbanned ${fmtNet(net)}, marked as a person.`);
+    closeDrawer(); loadBans(); loadSummary();
+  } catch (e) { toast(e.message, true); }
+}
+const VERDICTS = { bot: "bot", person: "person", unsure: "to review" };
+function signList(list) {
+  return list?.length ? "<ul>" + list.map((x) => `<li>${esc(x)}</li>`).join("") + "</ul>" : '<p class="muted">none</p>';
+}
+async function loadReview() {
+  let r;
+  try { r = await api("GET", "/api/v1/review"); } catch (e) { $("#reviewCards").innerHTML = `<p class="bad">${esc(e.message)}</p>`; return; }
+  const c = r.counts || {};
+  const n = (k, one, many) => `${fmtN(c[k] || 0)} ${c[k] === 1 ? one : many}`;
+  const sum = `banned ${n("bot", "bot", "bots")}, spared ${n("person", "person", "people")} and sent ${n("unsure", "address", "addresses")} here`;
+  $("#triageMode").innerHTML = r.mode === "on" ? `Triage is on. In the last 7 days it ${sum}.`
+    : r.mode === "trial" ? `Triage is in trial: it decides nothing, it notes what it would do. In the last 7 days it would have ${sum}. Turn it on in Settings, under Enforcement.`
+    : "Triage is off: the rules ban as they always did. Turn it on in Settings, under Enforcement.";
+  $("#triageLogTitle").textContent = r.mode === "trial" ? "What Triage would have done, last 7 days" : "What Triage did, last 7 days";
+  $("#reviewCards").innerHTML = r.open.length ? r.open.map((x) => {
+    const s = x.signs || {};
+    const where = [x.country, x.owner ? `${x.owner} (${x.hosting ? "hosting network" : "home or mobile network"})` : ""].filter(Boolean).join(" · ");
+    const reqs = x.requests.map((q) => q.detail ? `<tr><td>${esc(fmtTime(q.time))}</td><td colspan="5">${esc(q.detail)}</td></tr>`
+      : `<tr><td>${esc(fmtTime(q.time))}</td><td>${esc(q.host)}</td><td>${esc((q.method ? q.method + " " : "") + q.path)}</td><td>${q.status || ""}</td><td>${esc(q.proto || "")}</td><td>${esc(q.ua || "none")}</td></tr>`).join("");
+    return `<article class="review-card" data-net="${esc(x.network)}">
+      <h3>${esc(fmtNet(x.network))}</h3>
+      <p class="muted">${esc(where)}${where ? " · " : ""}since ${esc(fmtTime(x.created, true))}</p>
+      <p>Tripped: ${esc(ruleName(x.rule))}: ${esc(x.reason)}<br>Why unsure: ${esc(x.why)}</p>
+      <div class="signs"><div><h4>Person signs</h4>${signList(s.personSigns)}</div><div><h4>Bot signs</h4>${signList(s.botSigns)}</div></div>
+      ${reqs ? `<div class="scroll"><table><thead><tr><th>Time</th><th>Site</th><th>Request</th><th>Answer</th><th>Protocol</th><th>User-Agent</th></tr></thead><tbody>${reqs}</tbody></table></div>` : ""}
+      <div class="acts"><button class="danger" data-act="ban">Ban</button><button data-act="person">It's a person</button><button class="link" data-act="detail">All its events</button></div>
+    </article>`;
+  }).join("") : '<p class="muted">Nothing waiting.</p>';
+  $("#triageLog tbody").innerHTML = r.log.map((e) => `<tr><td>${esc(fmtTime(e.time))}</td><td>${esc(fmtNet(e.network))}</td><td>${esc(ruleName(e.rule))}</td><td>${esc(VERDICTS[e.verdict] || e.verdict)}</td><td>${esc(e.why)}</td></tr>`).join("")
+    || '<tr><td colspan="5" class="muted">Nothing yet.</td></tr>';
+  $("#peopleList").innerHTML = r.people.map((p) => `<li data-net="${esc(p.network)}">${esc(fmtNet(p.network))} <span class="muted">${esc(p.why)}, until ${esc(fmtTime(p.until, true))}</span> <button class="small" data-act="unmark">Remove</button></li>`).join("")
+    || '<li class="muted">None.</li>';
+  const w = Object.entries(r.wrongBans || {}).sort((a, b) => b[1] - a[1]);
+  $("#wrongList").innerHTML = w.map(([rule, n]) => `<li>${esc(ruleName(rule))}: ${fmtN(n)}</li>`).join("") || '<li class="muted">None.</li>';
+}
+$("#reviewCards").addEventListener("click", async (ev) => {
+  const act = ev.target.closest("button")?.dataset.act;
+  const net = ev.target.closest("[data-net]")?.dataset.net;
+  if (!act || !net) return;
+  if (act === "detail") { openDetail(net); return; }
+  if (act === "ban" && !confirm(`Ban ${fmtNet(net)}?`)) return;
+  try {
+    await api("POST", "/api/v1/review", { network: net, decision: act });
+    toast(act === "ban" ? `Banned ${fmtNet(net)}.` : `${fmtNet(net)} is marked as a person for 90 days.`);
+    loadReview(); loadSummary();
+  } catch (e) { toast(e.message, true); }
+});
+$("#peopleList").addEventListener("click", async (ev) => {
+  const net = ev.target.closest("[data-net]")?.dataset.net;
+  if (ev.target.dataset.act !== "unmark" || !net) return;
+  try { await api("DELETE", "/api/v1/people?network=" + encodeURIComponent(net)); loadReview(); } catch (e) { toast(e.message, true); }
 });
