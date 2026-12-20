@@ -55,7 +55,7 @@ func TestModesAPI(t *testing.T) {
 	if c := put("port:443/tcp", modes.Watch); c != 200 {
 		t.Fatalf("port watch: %d", c)
 	}
-	if c := put("port:443/tcp", modes.Off); c != 400 {
+	if c := put("port:443/tcp", modes.Off); c != 200 || v.st.Mode("port:443/tcp") != modes.Off {
 		t.Errorf("port off: %d", c)
 	}
 	if c := put("rule:nope", modes.Watch); c != 400 {
@@ -76,7 +76,7 @@ func TestModesAPI(t *testing.T) {
 		Ports map[string]struct{ Mode string }
 	}
 	v.get(t, "/api/v1/modes", &out)
-	if out.All.Mode != modes.Watch || out.Rules["ssh"] != modes.Watch || out.Rules["web"] != modes.Enforce || out.Ports["443/tcp"].Mode != modes.Watch {
+	if out.All.Mode != modes.Watch || out.Rules["ssh"] != modes.Watch || out.Rules["web"] != modes.Enforce || out.Ports["443/tcp"].Mode != modes.Off {
 		t.Errorf("modes %+v", out)
 	}
 	// The old settings answer the same, and keep the rule in Watch.

@@ -283,3 +283,44 @@ func TestBannedCasesMatchActiveBans(t *testing.T) {
 		}
 	}
 }
+
+// The new engine's scores: an address from 50 gets a watching record; a
+// record's score follows; one quiet for 30 days is forgotten.
+func TestNoteScores(t *testing.T) {
+	st := openAt(t, filepath.Join(t.TempDir(), "t.db"))
+	st.PutBan(&Ban{Network: "203.0.113.1/32", Source: "rule", Created: 10, Started: 10, Active: true, Strikes: 1})
+	if err := st.NoteScores(map[string]int{"203.0.113.1/32": 120, "198.51.100.2/32": 60}, 100); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := st.Case("198.51.100.2/32"); c == nil || c.State != "watching" || c.Score != 60 {
+		t.Fatalf("new record %+v", c)
+	}
+	if c, _ := st.Case("203.0.113.1/32"); c == nil || c.State != "banned" || c.Score != 120 {
+		t.Fatalf("banned record %+v", c)
+	}
+	if h, _ := st.CaseHistory("198.51.100.2/32"); len(h) != 1 || h[0].To != "watching" {
+		t.Fatalf("history %+v", h)
+	}
+	st.NoteScores(map[string]int{}, 200) // nothing now: the scores go to 0
+	if c, _ := st.Case("198.51.100.2/32"); c == nil || c.Score != 0 {
+		t.Fatalf("score kept %+v", c)
+	}
+	st.NoteScores(map[string]int{}, 200+30*86400+1)
+	if c, _ := st.Case("198.51.100.2/32"); c != nil {
+		t.Fatalf("not forgotten %+v", c)
+	}
+	if c, _ := st.Case("203.0.113.1/32"); c == nil {
+		t.Fatal("a ban's record forgotten")
+	}
+}
+
+// Review finding 6: the prune forgets only the new engine's own records.
+func TestNoteScoresKeepsReviewHistory(t *testing.T) {
+	st := openAt(t, filepath.Join(t.TempDir(), "t.db"))
+	st.AddReview(Review{Network: "198.51.100.3/32", Created: 10, Rule: "web", Reason: "web", Why: "unsure"})
+	st.DecideReview("198.51.100.3/32", "person", 20)
+	st.NoteScores(map[string]int{}, 20+31*86400)
+	if h, _ := st.CaseHistory("198.51.100.3/32"); len(h) == 0 {
+		t.Fatal("review history forgotten")
+	}
+}

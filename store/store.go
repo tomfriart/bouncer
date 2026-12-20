@@ -130,7 +130,9 @@ func Open(path string) (*Store, error) {
 	for _, b := range DefaultBlocklists {
 		db.Exec(`INSERT OR IGNORE INTO blocklists(name,url,on_,builtin) VALUES(?,?,?,1)`, b.Name, b.URL, b2i(b.On))
 	}
-	return &Store{db: db}, nil
+	s := &Store{db: db}
+	s.mirror() // what 0.21 and 0.22 didn't copy (rollback.go); a failure here only matters for a rollback
+	return s, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -501,7 +503,10 @@ func (s *Store) SaveSettings(st Settings) error {
 		if _, err := tx.Exec(`INSERT INTO settings(id,json) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json`, string(b)); err != nil {
 			return err
 		}
-		return saveModes(tx, st, nowUnix())
+		if err := saveModes(tx, st, nowUnix()); err != nil {
+			return err
+		}
+		return mirror019(tx)
 	})
 }
 

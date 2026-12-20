@@ -908,6 +908,11 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 	default:
 		return fmt.Errorf("triage is off, trial or on")
 	}
+	switch st.Engine {
+	case "", detect.EngineNew, detect.EngineRules:
+	default:
+		return fmt.Errorf("engine is new or rules")
+	}
 	for _, t := range []struct {
 		name string
 		th   detect.Threshold

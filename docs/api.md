@@ -125,7 +125,7 @@ ban for its rule. 404 when it isn't banned.
 
 Removes a person mark.
 
-`GET /api/v1/summary` carries `reviews`: how many wait. Settings carry `triage`: `off`, `trial` or `on`.
+`GET /api/v1/summary` carries `reviews`: how many wait. Settings carry `triage`: `off`, `trial` or `on`, and `engine`: `new` (the default) or `rules`, who decides; `triage` only applies with `rules`.
 
 ## Bans
 
@@ -210,7 +210,7 @@ suggested again. 404 when it isn't suggested.
 
 ## Off, Watch, Enforce
 
-Every switch has three positions: `off` (nothing is banned; for everything, the firewall table is deleted), `watch` (what would be banned is listed, nothing is dropped) and `enforce`. There is one for everything (`all`), one per rule (`rule:<key>`, the keys of `rulesOff`) and one per port of a service (`port:443/tcp`). The strictest along the chain applies. A port can be in Watch or Enforce; Off for a service comes with the new engine.
+Every switch has three positions: `off` (nothing is banned; for everything, the firewall table is deleted), `watch` (what would be banned is listed, nothing is dropped) and `enforce`. There is one for everything (`all`), one per rule (`rule:<key>`, the keys of `rulesOff`) and one per port of a service (`port:443/tcp`). The strictest along the chain applies. For a service, Off means its traffic isn't judged at all, and nothing is listed for it; Watch lists what it would ban.
 
 ### `GET /api/v1/modes`
 
@@ -220,11 +220,11 @@ Every switch has three positions: `off` (nothing is banned; for everything, the 
 
 `{"scope": "rule:ssh", "mode": "watch"}`. The older switches still work and are the same switches: dry run is `all` in Watch, `POST /api/v1/power` is `all` Off (turning it on goes back to the mode before), `rulesOff` and `rulesWatch` in the settings are the rules, and a service's `bouncer` switch is its ports' Watch.
 
-## The new engine, watching
+## The engine that watches
 
 ### `GET /api/v1/shadow?days=1`
 
-`{"diffs": [{"day", "network", "old", "new", "oldWhy", "newWhy", "score", "first", "last"}]}`: the addresses where the new engine, which bans nothing yet, decided differently from the rules, last seen in the given days (1 to 30). `old` is `ban`, `review` or `leave`; `new` is `ban`, `review`, `spared`, `watching` or `never`; `score` is its bot evidence (100 bans).
+`{"diffs": [{"day", "network", "old", "new", "oldWhy", "newWhy", "score", "first", "last"}]}`: the addresses where the new engine and the rules decided differently (the one the `engine` setting doesn't name bans nothing), last seen in the given days (1 to 30). `old` is `ban`, `review` or `leave`; `new` is `ban`, `review`, `spared`, `watching` or `never`; `score` is its bot evidence (100 bans).
 
 ## Services
 

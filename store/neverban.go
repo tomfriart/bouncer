@@ -133,23 +133,51 @@ func (s *Store) AllowEntries() ([]AllowEntry, error) {
 }
 
 func (s *Store) SetAllow(network, note string, on bool) error {
+	if err := s.setAllow0(network, note, on); err != nil {
+		return err
+	}
+	return s.mirror()
+}
+
+func (s *Store) setAllow0(network, note string, on bool) error {
 	_, err := s.db.Exec(`INSERT INTO never_ban(entry,kind,note,on_,added) VALUES(?,?,?,?,?) ON CONFLICT(entry,kind) DO UPDATE SET on_=excluded.on_,
 	  note=CASE WHEN excluded.note<>'' THEN excluded.note ELSE never_ban.note END`, network, KindAllowed, note, b2i(on), nowUnix())
 	return err
 }
 
 func (s *Store) DeleteAllow(network string) error {
+	if err := s.deleteAllow0(network); err != nil {
+		return err
+	}
+	return s.mirror()
+}
+
+func (s *Store) deleteAllow0(network string) error {
 	_, err := s.db.Exec(`DELETE FROM never_ban WHERE entry=? AND kind=?`, network, KindAllowed)
 	return err
 }
 
 func (s *Store) MarkPerson(network, why string, until int64) error {
+	if err := s.markPerson0(network, why, until); err != nil {
+		return err
+	}
+	return s.mirror()
+}
+
+func (s *Store) markPerson0(network, why string, until int64) error {
 	_, err := s.db.Exec(`INSERT INTO never_ban(entry,kind,note,until,added) VALUES(?,?,?,?,?)
 	  ON CONFLICT(entry,kind) DO UPDATE SET note=excluded.note, until=excluded.until`, network, KindPerson, why, until, nowUnix())
 	return err
 }
 
 func (s *Store) UnmarkPerson(network string) error {
+	if err := s.unmarkPerson0(network); err != nil {
+		return err
+	}
+	return s.mirror()
+}
+
+func (s *Store) unmarkPerson0(network string) error {
 	_, err := s.db.Exec(`DELETE FROM never_ban WHERE entry=? AND kind=?`, network, KindPerson)
 	return err
 }
@@ -265,10 +293,15 @@ type BadModeError struct{ Msg string }
 
 func (e BadModeError) Error() string { return e.Msg }
 
-var ErrServiceOff = BadModeError{"a service can be in Watch or Enforce; Off for a service comes with the new engine"}
-
 // SetMode sets one scope's mode.
 func (s *Store) SetMode(scope, mode string, at int64) error {
+	if err := s.setMode0(scope, mode, at); err != nil {
+		return err
+	}
+	return s.mirror()
+}
+
+func (s *Store) setMode0(scope, mode string, at int64) error {
 	if !modes.Valid(mode) {
 		return BadModeError{fmt.Sprintf("%q is not off, watch or enforce", mode)}
 	}
@@ -290,21 +323,19 @@ func (s *Store) SetMode(scope, mode string, at int64) error {
 		if ps, err := services.ParsePorts(key); err != nil || len(ps) != 1 || ps[0].String() != key {
 			return BadModeError{fmt.Sprintf("%q is not a port like 443/tcp", key)}
 		}
-		if mode == modes.Off {
-			return ErrServiceOff
-		}
 		return s.inTx(func(tx *sql.Tx) error {
 			cur, err := modeOf(tx, scope)
 			if err != nil {
 				return err
 			}
-			o := services.Off{Off: cur.Mode == modes.Watch, Since: cur.Since, OnSince: cur.OnSince}
+			o := services.Off{Off: cur.Mode == modes.Watch || cur.Mode == modes.Off, Silent: cur.Mode == modes.Off, Since: cur.Since, OnSince: cur.OnSince}
 			switch {
-			case mode == modes.Watch && !o.Off:
+			case mode != modes.Enforce && !o.Off:
 				o.Off, o.Since = true, at
 			case mode == modes.Enforce && o.Off:
 				o.Off, o.OnSince = false, at
 			}
+			o.Silent = mode == modes.Off
 			return savePort(tx, key, o)
 		})
 	}
@@ -324,6 +355,13 @@ func setRule(tx *sql.Tx, scope, mode string, at int64) error {
 // SetAllOff turns everything off, remembering the mode it had, or back on
 // in that mode.
 func (s *Store) SetAllOff(off bool, at int64) error {
+	if err := s.setAllOff0(off, at); err != nil {
+		return err
+	}
+	return s.mirror()
+}
+
+func (s *Store) setAllOff0(off bool, at int64) error {
 	return s.inTx(func(tx *sql.Tx) error {
 		cur, err := modeOf(tx, modes.All)
 		if err != nil {
@@ -418,7 +456,7 @@ func (s *Store) PortOff() (map[string]services.Off, error) {
 		if err := rows.Scan(&k, &m, &o.Since, &o.OnSince); err != nil {
 			return nil, err
 		}
-		o.Off = m != modes.Enforce
+		o.Off, o.Silent = m != modes.Enforce, m == modes.Off
 		out[strings.TrimPrefix(k, "port:")] = o
 	}
 	return out, rows.Err()
@@ -426,6 +464,13 @@ func (s *Store) PortOff() (map[string]services.Off, error) {
 
 // SavePortOff replaces the switches per port.
 func (s *Store) SavePortOff(p map[string]services.Off) error {
+	if err := s.savePortOff0(p); err != nil {
+		return err
+	}
+	return s.mirror()
+}
+
+func (s *Store) savePortOff0(p map[string]services.Off) error {
 	return s.inTx(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM modes WHERE scope LIKE 'port:%'`); err != nil {
 			return err
@@ -445,7 +490,10 @@ func savePorts(tx *sql.Tx, p map[string]services.Off) error {
 
 func savePort(tx *sql.Tx, key string, o services.Off) error {
 	m := modes.Enforce
-	if o.Off {
+	switch {
+	case o.Off && o.Silent:
+		m = modes.Off
+	case o.Off:
 		m = modes.Watch
 	}
 	_, err := tx.Exec(`INSERT INTO modes(scope,mode,since,on_since) VALUES(?,?,?,?) ON CONFLICT(scope) DO UPDATE SET

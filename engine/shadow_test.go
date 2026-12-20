@@ -38,9 +38,10 @@ func TestShadowAgrees(t *testing.T) {
 }
 
 // The new engine sends a marked person with certain evidence to review; the
-// old one bans. Watching only: the old engine's ban stands.
+// old one bans. With the rules deciding, the old engine's ban stands.
 func TestShadowCertainWithStrongSign(t *testing.T) {
 	v := setup(t, false)
+	useEngine(t, v, "rules")
 	v.st.MarkPerson("203.0.113.7/32", "you marked it as a person", v.now+86400)
 	v.probe("203.0.113.7")
 	v.round(t)
@@ -55,6 +56,7 @@ func TestShadowCertainWithStrongSign(t *testing.T) {
 // Bot signs push uncertain evidence over 100 before the rule's count.
 func TestShadowSignsBanEarlier(t *testing.T) {
 	v := setup(t, false)
+	useEngine(t, v, "rules")
 	v.e.Hosting = func(string) bool { return true }
 	v.ssh("203.0.113.9", 4) // 4 of 5: 80 × 1.5 for the hosting network
 	v.round(t)
@@ -85,5 +87,18 @@ func TestShadowFaultContained(t *testing.T) {
 	v.round(t)
 	if b, _ := v.st.BanByNetwork("203.0.113.5/32"); b == nil || !b.Active {
 		t.Fatal("the old engine stopped")
+	}
+}
+
+// With the new engine deciding, the disagreements are kept the other way
+// round: the rules would have banned, the new engine reviews.
+func TestShadowReversed(t *testing.T) {
+	v := setup(t, false)
+	useEngine(t, v, "new")
+	v.st.MarkPerson("203.0.113.7/32", "you marked it as a person", v.now+86400)
+	v.probe("203.0.113.7")
+	v.round(t)
+	if d := shadowDiffs(t, v); d["203.0.113.7/32"] != [2]string{"ban", "review"} {
+		t.Fatalf("disagreements %v", d)
 	}
 }

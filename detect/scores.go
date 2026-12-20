@@ -1,6 +1,10 @@
 package detect
 
-import "net/netip"
+import (
+	"cmp"
+	"net/netip"
+	"slices"
+)
 
 // Score is what one rule counts for an address group in its window now.
 type Score struct {
@@ -16,28 +20,45 @@ type Score struct {
 // CertainRules: one hit is proof (the new engine's certain evidence).
 var CertainRules = map[string]bool{"probe": true, "exploit": true, "trap": true, "trapname": true, "sshuser": true, "range": true, "stray": true}
 
-// score counts a rule's events in the window ending now; a stretch its accept
-// turns down doesn't count.
+// score counts a rule's events in its busiest window among the events kept
+// (the latest of equals), as the rules did: a burst from before a restart
+// still counts. A stretch its accept turns down doesn't count.
 func (e *evaluator) score(k netip.Prefix, rule, setting string, evs []Stored, win int64, need int, key func(Stored) string, accept func([]Stored) bool) {
 	if covers(e.active, k) {
 		return
 	}
-	since := e.in.Now - win
-	var w []Stored
-	seen := map[string]bool{}
+	var sorted []Stored
 	for _, ev := range evs {
-		if ev.Time < since || ev.Time > e.in.Now {
-			continue
+		if ev.Time <= e.in.Now {
+			sorted = append(sorted, ev)
 		}
-		w = append(w, ev)
+	}
+	slices.SortStableFunc(sorted, func(a, b Stored) int { return cmp.Compare(a.Time, b.Time) })
+	keys := map[string]int{}
+	n, from, to := 0, 0, -1
+	for i, j := 0, 0; j < len(sorted); j++ {
 		if key != nil {
-			seen[key(ev)] = true
+			keys[key(sorted[j])]++
+		}
+		for sorted[i].Time < sorted[j].Time-win {
+			if key != nil {
+				if kk := key(sorted[i]); keys[kk] == 1 {
+					delete(keys, kk)
+				} else {
+					keys[kk]--
+				}
+			}
+			i++
+		}
+		c := j - i + 1
+		if key != nil {
+			c = len(keys)
+		}
+		if c >= n {
+			n, from, to = c, i, j
 		}
 	}
-	n := len(w)
-	if key != nil {
-		n = len(seen)
-	}
+	w := sorted[from : to+1]
 	if n == 0 || accept != nil && n >= need && !accept(w) {
 		return
 	}

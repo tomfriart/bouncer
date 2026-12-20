@@ -40,8 +40,12 @@ type Settings struct {
 	RangeDays  int       `json:"rangeDays"`
 	// Escalate: rule bans last FirstDays, then SecondDays when the address comes back, then for good
 	Escalate bool `json:"escalate"`
-	// Triage: "off", "trial" or "on" (see package triage); "": trial
+	// Triage: "off", "trial" or "on" (see package triage); "": trial. Only
+	// with Engine "rules".
 	Triage string `json:"triage"`
+	// Engine: who decides. "new" (the default, 0.23): the new engine, the old
+	// rules watching beside it; "rules": the rules, the new engine watching.
+	Engine string `json:"engine"`
 	// NoUpdateCheck: don't ask GitHub once a day for a newer release
 	NoUpdateCheck bool `json:"noUpdateCheck"`
 	FirstDays     int  `json:"firstDays"`
@@ -117,7 +121,7 @@ var DefaultSettings = Settings{DryRun: true,
 	Trap: Threshold{1, 60}, TrapPorts: DefaultTrapPorts, NoHost: Threshold{2, 60}, CatchAll: []string{}, OwnDomains: []string{}, NoHostOwn: Threshold{10, 10},
 	Exploit: Threshold{1, 60}, Exploits: readers.DefaultExploits, Agent: Threshold{1, 60}, Agents: readers.DefaultAgents,
 	SSHUser: Threshold{1, 60}, SSHUsers: DefaultSSHUsers, Multi: Threshold{2, 60}, TrapName: Threshold{1, 60}, TrapNames: []string{}, Burst: Burst{10, 2},
-	WebCodes: readers.DefaultCodes, ScanRate: 10, ScanBurst: 20, Protect: []string{}, Countries: []string{}, CountryMode: "block", RulesOff: []string{}}
+	WebCodes: readers.DefaultCodes, ScanRate: 10, ScanBurst: 20, Protect: []string{}, Countries: []string{}, CountryMode: "block", RulesOff: []string{}, Engine: EngineNew}
 
 // Stored is an event with its database id.
 type Stored struct {
@@ -764,3 +768,12 @@ func countSince(evs []Stored, since int64, key func(Stored) string) int {
 	}
 	return n
 }
+
+// The engines (Settings.Engine).
+const (
+	EngineNew   = "new"
+	EngineRules = "rules"
+)
+
+// RulesDecide: the old rules decide, the new engine watches.
+func (s Settings) RulesDecide() bool { return s.Engine == EngineRules }

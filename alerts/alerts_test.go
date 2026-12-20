@@ -293,3 +293,10 @@ func TestFormatSummaryShadow(t *testing.T) {
 		t.Errorf("no agreement line:\n%s", text)
 	}
 }
+
+func TestFormatSummaryRulesWatching(t *testing.T) {
+	_, text := FormatSummary(Summary{Active: 3, Shadow: &ShadowReport{Watching: "rules", Total: 2, Lines: []string{"a", "b"}}})
+	if !strings.Contains(text, "Old rules (watching, ban nothing): 2 addresses where they decide differently") {
+		t.Errorf("no rules line:\n%s", text)
+	}
+}

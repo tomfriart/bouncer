@@ -14,13 +14,11 @@ import (
 	"bouncer/verdict"
 )
 
-// The new engine runs in Watch beside the old one: each round it decides
-// about the same addresses from the same events, bans nothing, and every
-// address where the two disagree is kept (store.ShadowDiff) for the daily
-// report. Its decision is verdict.Decide; its evidence detect.Scores.
+// The engine that doesn't decide watches beside the one that does: every
+// address where the old rules and the new engine disagree is kept
+// (store.ShadowDiff) for the daily report.
 
 const (
-	shadowEvery = 5    // seconds between rounds without old decisions
 	shadowWrite = 60   // a disagreement already noted is written again after this
 	shadowKeep  = 30   // days
 	shadowMax   = 5000 // remembered disagreements; more and the memory starts over
@@ -33,7 +31,6 @@ type shadowMem struct {
 
 // shadowState is the new engine's memory between rounds.
 type shadowState struct {
-	at     int64
 	day    string
 	pruned string
 	seen   map[string]shadowMem
@@ -68,18 +65,9 @@ func newOutcome(r string) string {
 	return "leave"
 }
 
-// shadow runs the new engine on the round's input and notes where it
-// disagrees with the old engine's decisions ds.
-func (e *Engine) shadow(st store.Settings, in detect.Input, ds []detect.Decision, now int64) {
-	defer func() { // watching only: a fault in it never stops the old engine
-		if r := recover(); r != nil {
-			e.Log.Error("new engine failed; the old one goes on", "panic", fmt.Sprint(r))
-		}
-	}()
-	if len(ds) == 0 && now-e.shadowSt.at < shadowEvery {
-		return
-	}
-	e.shadowSt.at = now
+// shadow notes where the old rules' decisions ds and the new engine's
+// verdicts js disagree, whichever of them decides.
+func (e *Engine) shadow(ds []detect.Decision, js map[string]*judged, now int64) {
 	day := time.Unix(now, 0).Format("2006-01-02")
 	if day != e.shadowSt.day || len(e.shadowSt.seen) > shadowMax {
 		e.shadowSt.day, e.shadowSt.seen = day, map[string]shadowMem{}
@@ -88,24 +76,13 @@ func (e *Engine) shadow(st store.Settings, in detect.Input, ds []detect.Decision
 		e.shadowSt.pruned = day
 		e.St.PruneShadow(now - shadowKeep*86400)
 	}
-	in.Judge = nil
-	evidence := map[string][]verdict.Evidence{}
-	for _, s := range detect.Scores(in) {
-		evidence[s.Network] = append(evidence[s.Network], verdict.Evidence{Rule: s.Rule, Certain: detect.CertainRules[s.Rule],
-			Count: s.Count, Need: s.Need, Reason: fmt.Sprintf("%s %d of %d", s.Setting, s.Count, s.Need)})
-	}
-	for _, d := range ds { // Triage's stray pages: certain, found outside the rules
-		if d.Rule == "stray" {
-			evidence[d.Network] = append(evidence[d.Network], verdict.Evidence{Rule: "stray", Certain: true, Count: 1, Need: 1, Reason: "stray page"})
-		}
-	}
 	old := oldOutcome(ds)
-	nets := make([]string, 0, len(evidence)+len(old))
-	for n := range evidence {
+	nets := make([]string, 0, len(js)+len(old))
+	for n := range js {
 		nets = append(nets, n)
 	}
 	for n := range old {
-		if _, ok := evidence[n]; !ok {
+		if _, ok := js[n]; !ok {
 			nets = append(nets, n)
 		}
 	}
@@ -116,10 +93,11 @@ func (e *Engine) shadow(st store.Settings, in detect.Input, ds []detect.Decision
 		if !ok {
 			o = [2]string{"leave", ""}
 		}
-		if o[0] == "leave" && !reachable(evidence[n]) {
-			continue // under 100 whatever its signs: watching, as the old engine leaves it
+		j, ok := js[n]
+		if !ok {
+			continue
 		}
-		v := verdict.Decide(e.shadowInput(st, n, evidence[n], in.Events, now))
+		v := j.out
 		nw := newOutcome(v.Result)
 		mem, seen := e.shadowSt.seen[n]
 		if nw == o[0] {
@@ -135,22 +113,12 @@ func (e *Engine) shadow(st store.Settings, in detect.Input, ds []detect.Decision
 		diffs = append(diffs, store.ShadowDiff{Day: day, Network: n, Old: o[0], New: v.Result, OldWhy: o[1], NewWhy: v.Why, Score: v.Score, First: now, Last: now})
 	}
 	if err := e.St.SaveShadow(diffs); err != nil {
-		e.Log.Warn("new engine: saving its disagreements", "err", err)
+		e.Log.Warn("saving where the engines disagree", "err", err)
 	}
 }
 
-// reachable: the evidence could reach 100 with the most bot signs.
-func reachable(ev []verdict.Evidence) bool {
-	for _, x := range ev {
-		if x.Need > 0 && (x.Certain && x.Count >= x.Need || 3*100*x.Count >= 100*x.Need) {
-			return true
-		}
-	}
-	return false
-}
-
-// shadowInput gathers the signs the new engine weighs about a network.
-func (e *Engine) shadowInput(st store.Settings, network string, ev []verdict.Evidence, evs []detect.Stored, now int64) verdict.Input {
+// verdictInput gathers the signs the new engine weighs about a network.
+func (e *Engine) verdictInput(st store.Settings, network string, ev []verdict.Evidence, evs []detect.Stored, now int64) verdict.Input {
 	in := verdict.Input{Evidence: ev}
 	p, err := detect.ParsePrefix(network)
 	if err != nil {
@@ -228,6 +196,9 @@ func (e *Engine) shadowReport(since int64) *alerts.ShadowReport {
 		return nil
 	}
 	r := &alerts.ShadowReport{}
+	if st, err := e.St.Settings(); err == nil && !st.RulesDecide() {
+		r.Watching = "rules"
+	}
 	seen := map[string]bool{}
 	for _, d := range ds {
 		if seen[d.Network] {

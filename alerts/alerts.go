@@ -126,8 +126,9 @@ type Summary struct {
 // ShadowReport: where the new engine, watching, decided differently from the
 // old one in the 24 hours.
 type ShadowReport struct {
-	Total int      // addresses
-	Lines []string // the first few, in a sentence each
+	Watching string   // "rules": the old rules watch, the new engine decides; "": the other way round
+	Total    int      // addresses
+	Lines    []string // the first few, in a sentence each
 }
 
 // MaybeDaily sends the summary of the last 24 hours once a day, at or after Hour.
@@ -464,10 +465,14 @@ func FormatSummary(s Summary) (title, text string) {
 		b.WriteString(s.Triage + "\n")
 	}
 	if sh := s.Shadow; sh != nil {
+		who, agrees, differs := "New engine (watching, bans nothing)", "agrees with the old one", "where it decides differently"
+		if sh.Watching == "rules" {
+			who, agrees, differs = "Old rules (watching, ban nothing)", "agree with the new engine", "where they decide differently"
+		}
 		if sh.Total == 0 {
-			b.WriteString("New engine (watching, bans nothing): agrees with the old one\n")
+			b.WriteString(who + ": " + agrees + "\n")
 		} else {
-			fmt.Fprintf(&b, "\nNew engine (watching, bans nothing): %s where it decides differently\n", plural(sh.Total, "address", "addresses"))
+			fmt.Fprintf(&b, "\n%s: %s %s\n", who, plural(sh.Total, "address", "addresses"), differs)
 			for _, l := range sh.Lines {
 				b.WriteString("• " + l + "\n")
 			}

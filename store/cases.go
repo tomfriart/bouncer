@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"fmt"
 	"time"
 )
 
@@ -209,4 +210,46 @@ func (s *Store) CaseHistory(network string) ([]CaseEvent, error) {
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// byNew: the new engine, in a case's history.
+const byNew = "new engine"
+
+// recordDays: a watching record with no score for this long is forgotten.
+const recordDays = 30
+
+// NoteScores puts the new engine's scores on the records: an address from
+// its first score gets a watching record; the other records' scores go to 0;
+// watching records quiet for recordDays are forgotten.
+func (s *Store) NoteScores(scores map[string]int, at int64) error {
+	return s.inTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE cases SET score=0 WHERE score>0`); err != nil {
+			return err
+		}
+		for n, sc := range scores {
+			res, err := tx.Exec(`UPDATE cases SET score=?, updated=CASE WHEN state='watching' THEN ? ELSE updated END WHERE network=?`, sc, at, n)
+			if err != nil {
+				return err
+			}
+			if k, _ := res.RowsAffected(); k > 0 {
+				continue
+			}
+			if _, err := tx.Exec(`INSERT INTO cases(network,state,score,updated) VALUES(?,'watching',?,?)`, n, sc, at); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO case_history(network,at,from_,to_,reason,by_) VALUES(?,?,'','watching',?,?)`,
+				n, at, fmt.Sprintf("score %d", sc), byNew); err != nil {
+				return err
+			}
+		}
+		old := at - recordDays*86400
+		// only records the new engine made: a record with other history stays
+		gone := `SELECT network FROM cases WHERE state='watching' AND score=0 AND updated<?
+		  AND network NOT IN (SELECT network FROM case_history WHERE by_<>?)`
+		if _, err := tx.Exec(`DELETE FROM case_history WHERE network IN (`+gone+`)`, old, byNew); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`DELETE FROM cases WHERE network IN (`+gone+`)`, old, byNew)
+		return err
+	})
 }

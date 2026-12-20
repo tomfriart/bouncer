@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"bouncer/event"
+	"bouncer/modes"
 	"bouncer/readers"
 	"bouncer/services"
 	"bouncer/store"
@@ -203,5 +204,35 @@ func TestFirewallLogKeptOnStoreError(t *testing.T) {
 	evs, _ := v.st.Events(store.EventQuery{Since: v.now - 10})
 	if len(evs) != 2 {
 		t.Fatalf("%d of 2 kept: %+v", len(evs), evs)
+	}
+}
+
+// With a service Off, its traffic is neither judged nor listed; back to
+// Watch, it is listed again; a page switch turned on brings it to Enforce.
+func TestServiceOffNotJudged(t *testing.T) {
+	v := setup(t, false)
+	sv := services.Service{Name: "SSH", Ports: []services.Port{{Proto: "tcp", From: 22, To: 22}}, Country: true, Lists: true}
+	if err := v.st.PutService(&sv); err != nil {
+		t.Fatal(err)
+	}
+	v.e.SourcePorts = map[string][]services.Port{"sshd": sv.Ports}
+	if err := v.st.SetMode("port:22/tcp", modes.Off, v.now-600); err != nil {
+		t.Fatal(err)
+	}
+	v.ssh("203.0.113.9", 6)
+	v.round(t)
+	if bans, _ := v.st.ActiveBans(); len(bans) != 0 {
+		t.Fatalf("banned while off: %+v", bans)
+	}
+	if hits := v.e.OffHits(); len(hits) != 0 {
+		t.Fatalf("listed while off: %+v", hits)
+	}
+	if p, _ := v.st.PortOff(); !p["22/tcp"].Off || !p["22/tcp"].Silent {
+		t.Fatalf("switch %+v", p)
+	}
+	v.st.SetMode("port:22/tcp", modes.Watch, v.now)
+	v.round(t)
+	if hits := v.e.OffHits(); len(hits) != 1 {
+		t.Fatalf("not listed in Watch: %+v", hits)
 	}
 }

@@ -156,13 +156,24 @@ func TestModesBehindOldSettings(t *testing.T) {
 		t.Errorf("port switches left: %+v", p)
 	}
 	// Bad scopes and modes are refused.
-	for _, c := range [][2]string{{"port:443/tcp", modes.Off}, {"rule:nope", modes.Watch}, {modes.All, "bogus"}, {"service:x", modes.Watch}, {"port:nope", modes.Watch}} {
+	for _, c := range [][2]string{{"rule:nope", modes.Watch}, {modes.All, "bogus"}, {"service:x", modes.Watch}, {"port:nope", modes.Watch}} {
 		if err := st.SetMode(c[0], c[1], 30); err == nil {
 			t.Errorf("SetMode(%q, %q) accepted", c[0], c[1])
 		}
 	}
 	if err := st.SetMode("rule:web", modes.Watch, 30); err != nil || st.Mode("rule:web") != modes.Watch {
 		t.Errorf("rule watch: %v", err)
+	}
+	// a service Off: not judged at all; Watch again keeps when it went off
+	if err := st.SetMode("port:443/tcp", modes.Off, 35); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := st.PortOff(); !p["443/tcp"].Off || !p["443/tcp"].Silent || p["443/tcp"].Since != 35 || st.Mode("port:443/tcp") != modes.Off {
+		t.Errorf("port off: %+v", p)
+	}
+	st.SetMode("port:443/tcp", modes.Watch, 36)
+	if p, _ := st.PortOff(); !p["443/tcp"].Off || p["443/tcp"].Silent || p["443/tcp"].Since != 35 {
+		t.Errorf("port off to watch: %+v", p)
 	}
 	if err := st.SetMode("port:22/tcp", modes.Watch, 40); err != nil {
 		t.Fatal(err)

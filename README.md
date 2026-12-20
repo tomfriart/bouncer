@@ -218,19 +218,38 @@ Every ban has a **Wrong ban** button: it unbans, marks the address as a
 person, and counts the mistake against the rule. The Review tab lists the
 counts, so you see which rule is too tight.
 
-### The new engine, watching
+### The new engine
 
-Since 0.22 a new decision engine runs beside the rules, in Watch: it bans
-nothing. It scores the same events: certain evidence (a probe path, an exploit
+Since 0.23 a new decision engine decides; the rules above run beside it in
+Watch and ban nothing. It scores the same events: certain evidence (a probe path, an exploit
 string, a trap, an unused SSH user, a stray page, a range) counts 100 at once;
 the rest counts 100 divided by its rule's count, ×1.5 for each bot sign (×3 at
 most). At 100 it bans, unless person signs say otherwise: a login, your mark or
 a regular visitor sends certain evidence to review and spares the rest; a known
 app or answered pages send uncertain evidence to review.
 
-Every address where it would decide differently from the rules is kept for 30
-days. The daily summary lists them, and `GET /api/v1/shadow?days=7` returns
-them all. After a week of watching, the rules are replaced by it.
+Three things differ from the rules: an address waiting for a review is never
+banned for going on (only certain evidence bans it); a stray page always
+counts, Triage on or not; and the Triage setting only applies when the rules
+decide.
+
+Every address where the two would decide differently is kept for 30 days. The
+daily summary lists them, and `GET /api/v1/shadow?days=7` returns them all.
+To let the rules decide again, at once: `PUT /api/v1/settings` with
+`{"engine": "rules"}` (and `"new"` to switch back).
+
+Every address with a score of 50 or more gets a record with its score, for the
+address page to come; one that stays quiet is forgotten after 30 days.
+
+### Going back to 0.19.1
+
+Until the redesign is finished, every setting is also kept where 0.19.1 reads
+it: the allowlist, the people you marked, the Off button, the service switches,
+dry run and the rules switched off. A rule or service in Watch is off to
+0.19.1. To go back, run the `0.19.1` image on the same database; what 0.19.1
+doesn't know (Watch per rule, the records, the new engine) is left alone and
+comes back with a newer version. Each upgrade also left a copy of the database
+from before it (`bouncer.db.pre-0.20` and on).
 
 ### Services
 
@@ -714,8 +733,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.22.0` | exactly that release |
-| `0.22` | patch releases of 0.22 (recommended while bouncer is 0.x) |
+| `0.23.0` | exactly that release |
+| `0.23` | patch releases of 0.23 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

@@ -29,3 +29,16 @@ func TestShadowAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestEngineSetting(t *testing.T) {
+	v := setup(t)
+	if w := v.do("PUT", "/api/v1/settings", `{"engine":"bogus"}`, lan, nil); w.Code != 400 {
+		t.Errorf("bogus: %d", w.Code)
+	}
+	if w := v.do("PUT", "/api/v1/settings", `{"engine":"rules"}`, lan, nil); w.Code != 200 {
+		t.Fatalf("rules: %d", w.Code)
+	}
+	if s, _ := v.st.Settings(); !s.RulesDecide() {
+		t.Error("the rules don't decide")
+	}
+}

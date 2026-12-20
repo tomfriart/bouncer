@@ -92,7 +92,8 @@ type Engine struct {
 	Hosting func(ip string) bool
 	// Triage: what each address did lately, for telling people from bots; nil: nothing known
 	Triage        *triage.Profiles
-	shadowSt      shadowState // the new engine, in Watch (shadow.go)
+	shadowSt      shadowState // where the engines disagree (shadow.go)
+	recordAt      int64       // when the scores were last noted on the address records
 	reviewAlertAt int64       // when the last review message went out
 	reviewHeld    int         // review messages held back since
 
@@ -260,28 +261,41 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 		}
 		in.Events = kept
 	}
-	ds := detect.Evaluate(in)
-	switch mode {
-	case triage.Trial: // what Triage would do; the rules ban as they always did
+	ds := detect.Evaluate(in) // the old rules
+	switch {
+	case !st.RulesDecide(): // the new engine decides; Triage is part of it
+	case mode == triage.Trial: // what Triage would do; the rules ban as they always did
 		shadow := in
 		shadow.Judge = e.judge(st, now)
 		trial := detect.Evaluate(shadow)
 		trial = append(trial, e.strays(st, evs, infos, allow, trial, use, now)...)
 		e.logVerdicts(trial, triage.Trial, now)
-	case triage.On:
+	case mode == triage.On:
 		ds = append(ds, e.strays(st, evs, infos, allow, ds, use, now)...)
 	}
-	e.offHits = nil
-	if use != nil && len(in.Events) != len(evs) {
-		e.offHits = e.offOnly(detect.Evaluate(detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count, Hosting: hostingNet, UsedPath: e.Paths.UsedByOthers, Regular: e.personOrRegular(now)}), ds, evs, use, svc)
+	// the new engine; the one that doesn't decide watches beside the other
+	js, jerr := e.judgeRound(st, in, evs, infos, allow, ds, use, now)
+	live := ds
+	switch {
+	case jerr == nil:
+		e.shadow(ds, js, now)
+		if !st.RulesDecide() {
+			live = newDecisions(js, now)
+		}
+	case !st.RulesDecide() && mode != triage.On: // the rules stand in, with the stray pages the new engine bans for
+		live = append(slices.Clone(ds), e.strays(st, evs, infos, allow, ds, use, now)...)
 	}
-	e.shadow(st, in, ds, now) // the new engine, watching beside this one
+	e.offHits = nil
+	heard := heardOnly(evs, e.silent(svc)) // a service Off isn't judged at all, nor listed
+	if use != nil && len(in.Events) != len(heard) {
+		e.offHits = e.offOnly(detect.Evaluate(detect.Input{Now: now, Events: heard, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count, Hosting: hostingNet, UsedPath: e.Paths.UsedByOthers, Regular: e.personOrRegular(now)}), live, evs, use, svc)
+	}
 	// turned off (or unsure): list what would be banned, as in dry run
 	off, oerr := e.offState()
 	listOnly := st.DryRun || off || oerr != nil
 	e.pending, e.protected = nil, nil
 	var out []store.Decision
-	for _, dd := range ds {
+	for _, dd := range live {
 		d := store.Decision{Decision: dd}
 		listOnly := listOnly || st.Watching(d.Setting)        // a rule in Watch lists what it would ban
 		if d.Review != "" && d.Protected == "" && !listOnly { // Triage can't tell: the owner decides
@@ -320,7 +334,11 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 			}
 		} else if listOnly {
 			e.pending = append(e.pending, d)
-			if seen, _ := e.St.HasDecision(d.Network, d.Reason, false); seen {
+			seen, _ := e.St.HasDecision(d.Network, d.Reason, false)
+			if !st.RulesDecide() { // the new engine's reasons carry the counts
+				seen = e.St.HasListed(d.Network, d.Rule)
+			}
+			if seen {
 				continue
 			}
 		} else {
@@ -351,8 +369,8 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 		}
 		out = append(out, d)
 	}
-	if mode == triage.On && !listOnly {
-		e.logVerdicts(ds, triage.On, now)
+	if (mode == triage.On || !st.RulesDecide()) && !listOnly {
+		e.logVerdicts(live, triage.On, now)
 	}
 	for _, ev := range evs {
 		e.newestEvent = max(e.newestEvent, ev.ID)
@@ -408,6 +426,36 @@ func (e *Engine) enforced(svc services.Result) func(detect.Stored) bool {
 		s, ok := states[ev.Source]
 		return !ok || (!s.off && ev.Time >= s.onSince)
 	}
+}
+
+// silent says which events come from a service that is Off; nil: none.
+func (e *Engine) silent(svc services.Result) func(detect.Stored) bool {
+	off := map[string]bool{}
+	for src, ports := range e.SourcePorts {
+		for _, p := range ports {
+			if svc.Silent(p.Proto, p.From) {
+				off[src] = true
+			}
+		}
+	}
+	if len(off) == 0 {
+		return nil
+	}
+	return func(ev detect.Stored) bool { return off[ev.Source] }
+}
+
+// heardOnly drops the events of services that are Off.
+func heardOnly(evs []detect.Stored, silent func(detect.Stored) bool) []detect.Stored {
+	if silent == nil {
+		return evs
+	}
+	var out []detect.Stored
+	for _, ev := range evs {
+		if !silent(ev) {
+			out = append(out, ev)
+		}
+	}
+	return out
 }
 
 // offOnly: the decisions of the run with every event that the enforced run

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"bouncer/detect"
 	"bouncer/event"
 	"bouncer/readers"
 	"bouncer/store"
@@ -14,6 +15,7 @@ func triageSetup(t *testing.T, mode string) *env {
 	v := setup(t, false)
 	s, _ := v.st.Settings()
 	s.Triage = mode
+	s.Engine = detect.EngineRules // Triage's own tests: the rules decide, as before 0.23
 	v.st.SaveSettings(s)
 	v.e.Triage = triage.New()
 	v.e.Hosting = func(ip string) bool { return strings.HasPrefix(ip, "198.51.100.") }

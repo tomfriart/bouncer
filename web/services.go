@@ -57,7 +57,7 @@ func (s *Server) setBouncer(ports []services.Port, on *bool) error {
 		case !*on && !o.Off:
 			o.Off, o.Since = true, t
 		case *on && o.Off:
-			o.Off, o.OnSince = false, t
+			o.Off, o.OnSince, o.Silent = false, t, false
 		}
 		offs[p.String()] = o
 	}

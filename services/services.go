@@ -142,12 +142,16 @@ type Off struct {
 	Off     bool  `json:"off"`
 	Since   int64 `json:"since,omitempty"`   // turned off
 	OnSince int64 `json:"onSince,omitempty"` // turned on again: traffic before it never bans
+	// Silent: Off, not Watch: its traffic isn't judged at all (0.23); 0.19.1
+	// never sees it, so it reads a service in Off as off
+	Silent bool `json:"-"`
 }
 
 // portState: a port and the service that decides it
 type portState struct {
 	port    Port
 	off     bool
+	silent  bool
 	onSince int64
 	name    string
 }
@@ -374,6 +378,7 @@ func (r *Result) ApplyOff(offs map[string]Off) {
 		s := &r.Services[i]
 		s.Bouncer, s.OffSince, s.OnSince = true, 0, 0
 		var mine []Port
+		silent := false
 		for _, p := range append(slices.Clone(s.Ports), s.Gone...) {
 			parts := free(p, taken) // the rest of a range another service partly has
 			if len(parts) == 0 {
@@ -385,17 +390,24 @@ func (r *Result) ApplyOff(offs map[string]Off) {
 			if o.Off {
 				s.Bouncer = false
 				s.OffSince = max(s.OffSince, o.Since)
+				silent = silent || o.Silent
 			}
 			s.OnSince = max(s.OnSince, o.OnSince)
 		}
 		for _, p := range mine {
-			r.states = append(r.states, portState{p, !s.Bouncer, s.OnSince, s.Name})
+			r.states = append(r.states, portState{p, !s.Bouncer, silent, s.OnSince, s.Name})
 			if !s.Bouncer {
 				r.Off = append(r.Off, p)
 			}
 		}
 	}
 	sortPorts(r.Off)
+}
+
+// Silent says whether the service of a port is Off: its traffic isn't judged.
+func (r Result) Silent(proto string, port uint16) bool {
+	s := r.stateOf(proto, port)
+	return s != nil && s.silent
 }
 
 func (r Result) stateOf(proto string, port uint16) *portState {
