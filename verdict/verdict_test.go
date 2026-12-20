@@ -1,7 +1,6 @@
 package verdict
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -57,11 +56,30 @@ func TestMultiplierCapped(t *testing.T) {
 	}
 }
 
+// The why reads as the rule's own sentence; bot signs add one clause.
 func TestWhy(t *testing.T) {
-	got := Decide(Input{Evidence: []Evidence{ev("nohost", false, 7, 20)}, Hosting: true, Bot: []string{"hosting network", "plain http only", "no User-Agent"}})
-	for _, w := range []string{"nohost", "×3", "hosting network"} {
-		if !strings.Contains(got.Why, w) {
-			t.Errorf("why %q lacks %q", got.Why, w)
+	say := func(rule string, certain bool, count, need int, reason string) Evidence {
+		e := ev(rule, certain, count, need)
+		e.Reason = reason
+		return e
+	}
+	for _, c := range []struct {
+		in   Input
+		want string
+	}{
+		{Input{Evidence: []Evidence{say("probe", true, 17, 1, "17 probes for known weak spots within 60 minutes")}},
+			"17 probes for known weak spots within 60 minutes"},
+		{Input{Evidence: []Evidence{say("ssh", false, 5, 5, "5 failed SSH logins within 10 minutes")}},
+			"5 failed SSH logins within 10 minutes"},
+		{Input{Evidence: []Evidence{say("nohost", false, 7, 20, "7 requests for sites this server doesn't have within 60 minutes")}, Hosting: true, Bot: []string{"hosting network", "plain http only", "no User-Agent"}},
+			"7 requests for sites this server doesn't have within 60 minutes; ×3 for hosting network, plain http only, no User-Agent: score 105"},
+		{Input{Evidence: []Evidence{say("multi", false, 1, 2, "1 different kind of attack within 60 minutes")}, Hosting: true, Research: true, Bot: []string{"hosting network", "research network"}},
+			"a research scanner network; 1 different kind of attack within 60 minutes; ×2.25 for hosting network, research network: score 112"},
+		{Input{Evidence: []Evidence{say("ssh", false, 3, 5, "3 failed SSH logins within 10 minutes")}},
+			"3 failed SSH logins within 10 minutes: score 60"},
+	} {
+		if got := Decide(c.in).Why; got != c.want {
+			t.Errorf("why\n got %q\nwant %q", got, c.want)
 		}
 	}
 }

@@ -23,7 +23,8 @@ var CertainRules = map[string]bool{"probe": true, "exploit": true, "trap": true,
 // score counts a rule's events in its busiest window among the events kept
 // (the latest of equals), as the rules did: a burst from before a restart
 // still counts. A stretch its accept turns down doesn't count.
-func (e *evaluator) score(k netip.Prefix, rule, setting string, evs []Stored, win int64, need int, key func(Stored) string, accept func([]Stored) bool) {
+// reason says it in the rule's own sentence, from the window and its count.
+func (e *evaluator) score(k netip.Prefix, rule, setting string, evs []Stored, win int64, need int, key func(Stored) string, accept func([]Stored) bool, reason func([]Stored, int) string) {
 	if covers(e.active, k) {
 		return
 	}
@@ -66,5 +67,5 @@ func (e *evaluator) score(k netip.Prefix, rule, setting string, evs []Stored, wi
 	for i, x := range w {
 		ids[i] = x.ID
 	}
-	*e.scores = append(*e.scores, Score{Network: k.String(), Rule: rule, Setting: setting, Count: n, Need: need, Reason: rule, EvidenceIDs: ids})
+	*e.scores = append(*e.scores, Score{Network: k.String(), Rule: rule, Setting: setting, Count: n, Need: need, Reason: reason(w, n), EvidenceIDs: ids})
 }

@@ -69,19 +69,21 @@ func Decide(in Input) Out {
 	uncertain := base * factor
 	o := Out{}
 	why := ""
+	// the rule's own sentence; the score only when it isn't plain from it
 	switch {
 	case certain >= 100:
-		o.Score, o.Certain, why = 100, true, "certain: "+cWhy
+		o.Score, o.Certain, why = 100, true, cWhy
 	default:
 		o.Score = int(math.Floor(math.Max(certain, uncertain) + 1e-9))
 		switch {
 		case certain >= uncertain && certain > 0:
-			why = "certain: " + cWhy
+			why = fmt.Sprintf("%s: score %d", cWhy, o.Score)
+		case uncertain > 0 && len(in.Bot) > 0:
+			why = fmt.Sprintf("%s; ×%s for %s: score %d", uWhy, strings.TrimSuffix(strings.TrimRight(fmt.Sprintf("%.2f", factor), "0"), "."), strings.Join(in.Bot, ", "), o.Score)
+		case uncertain >= 100:
+			why = uWhy
 		case uncertain > 0:
-			why = fmt.Sprintf("%s (%d)", uWhy, int(math.Floor(base+1e-9)))
-			if len(in.Bot) > 0 {
-				why += fmt.Sprintf(" ×%s for %s", strings.TrimSuffix(strings.TrimRight(fmt.Sprintf("%.2f", factor), "0"), "."), strings.Join(in.Bot, ", "))
-			}
+			why = fmt.Sprintf("%s: score %d", uWhy, o.Score)
 		default:
 			why = "no evidence"
 		}

@@ -5,7 +5,6 @@ import (
 
 	"bouncer/event"
 	"bouncer/store"
-	"strings"
 	"testing"
 
 	"bouncer/modes"
@@ -34,7 +33,7 @@ func TestNewEngineBans(t *testing.T) {
 	v.ssh("203.0.113.5", 1)
 	v.round(t)
 	b, _ := v.st.BanByNetwork("203.0.113.5/32")
-	if b == nil || !b.Active || b.Rule != "ssh" || !strings.Contains(b.Reason, "ssh") {
+	if b == nil || !b.Active || b.Rule != "ssh" || b.Reason != "5 failed SSH logins within 10 minutes" {
 		t.Fatalf("ban %+v", b)
 	}
 }
@@ -47,7 +46,7 @@ func TestNewEngineHostingEarlier(t *testing.T) {
 	v.ssh("203.0.113.9", 4) // 80 × 1.5
 	v.round(t)
 	b, _ := v.st.BanByNetwork("203.0.113.9/32")
-	if b == nil || !b.Active || !v.st.Short("203.0.113.9/32") {
+	if b == nil || !b.Active || !v.st.Short("203.0.113.9/32") || b.Reason != "4 failed SSH logins within 10 minutes; ×1.5 for hosting network: score 120" {
 		t.Fatalf("ban %+v short %v", b, v.st.Short("203.0.113.9/32"))
 	}
 }
@@ -256,5 +255,17 @@ func TestNewEngineOlderBurst(t *testing.T) {
 	v.round(t)
 	if b, _ := v.st.BanByNetwork("203.0.113.5/32"); b == nil || !b.Active {
 		t.Fatal("not banned")
+	}
+}
+
+// A probe ban reads as the rule's sentence, with the real count.
+func TestNewEngineProbeReason(t *testing.T) {
+	v := setup(t, false)
+	useEngine(t, v, "new")
+	v.probe("203.0.113.8")
+	v.probe("203.0.113.8")
+	v.round(t)
+	if b, _ := v.st.BanByNetwork("203.0.113.8/32"); b == nil || b.Reason != "2 probes for known weak spots within 60 minutes" {
+		t.Fatalf("ban %+v", b)
 	}
 }

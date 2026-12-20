@@ -41,7 +41,7 @@ func (e *Engine) judgeAll(st store.Settings, in detect.Input, strays []detect.De
 	byNet := map[string][]evidence{}
 	for _, s := range detect.Scores(in) {
 		byNet[s.Network] = append(byNet[s.Network], evidence{verdict.Evidence{Rule: s.Rule, Certain: detect.CertainRules[s.Rule],
-			Count: s.Count, Need: s.Need, Reason: fmt.Sprintf("%s %d of %d", s.Setting, s.Count, s.Need)}, s.Setting, s.EvidenceIDs})
+			Count: s.Count, Need: s.Need, Reason: s.Reason}, s.Setting, s.EvidenceIDs})
 	}
 	for _, d := range strays {
 		byNet[d.Network] = append(byNet[d.Network], evidence{verdict.Evidence{Rule: "stray", Certain: true, Count: 1, Need: 1, Reason: d.Reason}, "stray", d.EvidenceIDs})

@@ -522,7 +522,7 @@ func evaluate(in Input, scores *[]Score) []Decision {
 				if r.accept != nil {
 					accept = func(w []Stored) bool { return r.accept(k, w, win) }
 				}
-				e.score(k, r.name, r.setting, r.evs(k), win, r.th.Count, r.key, accept)
+				e.score(k, r.name, r.setting, r.evs(k), win, r.th.Count, r.key, accept, func(w []Stored, n int) string { return ruleReason(r.name, r.format, r.both, r.th.Minutes, w, n) })
 				continue
 			}
 			var accept func([]Stored) bool
@@ -534,30 +534,15 @@ func evaluate(in Input, scores *[]Score) []Decision {
 			if w == nil {
 				continue
 			}
-			var reason string
-			switch {
-			case r.both:
-				reason = fmt.Sprintf(r.format, len(w), n, r.th.Minutes)
-			default:
-				reason = fmt.Sprintf(r.format, n, r.th.Minutes)
-			}
-			reason = singular(reason)
-			if r.name == "trapname" { // the names asked for, once each
-				var names []string
-				for _, ev := range w {
-					if !slices.Contains(names, ev.Detail) {
-						names = append(names, ev.Detail)
-					}
-				}
-				reason += ": " + strings.Join(names, ", ")
-			}
-			e.add(k, r.name, r.setting, reason, w, max(n, countSince(r.evs(k), in.Now-int64(r.th.Minutes)*60, r.key)), r.th.Count)
+			e.add(k, r.name, r.setting, ruleReason(r.name, r.format, r.both, r.th.Minutes, w, n), w, max(n, countSince(r.evs(k), in.Now-int64(r.th.Minutes)*60, r.key)), r.th.Count)
 		}
 		if b := st.Burst; b.Count > 0 && b.Seconds > 0 && !st.Off("burst") {
 			win := int64(b.Seconds)
 			accept := func(w []Stored) bool { return refusedOver(in.Served, 2)(k, w, win) } // a page with missing images loads others too
 			if scores != nil {
-				e.score(k, "burst", "burst", refused(k), win, b.Count, nil, accept)
+				e.score(k, "burst", "burst", refused(k), win, b.Count, nil, accept, func(_ []Stored, n int) string {
+					return singular(fmt.Sprintf("%d refused web requests within %d seconds", n, b.Seconds))
+				})
 				continue
 			}
 			if w, n := window(refused(k), win, b.Count, nil, accept); w != nil {
@@ -566,6 +551,27 @@ func evaluate(in Input, scores *[]Score) []Decision {
 		}
 	}
 	return e.out
+}
+
+// ruleReason is a rule's sentence for a window and its count.
+func ruleReason(name, format string, both bool, minutes int, w []Stored, n int) string {
+	var s string
+	if both {
+		s = fmt.Sprintf(format, len(w), n, minutes)
+	} else {
+		s = fmt.Sprintf(format, n, minutes)
+	}
+	s = singular(s)
+	if name == "trapname" { // the names asked for, once each
+		var names []string
+		for _, ev := range w {
+			if !slices.Contains(names, ev.Detail) {
+				names = append(names, ev.Detail)
+			}
+		}
+		s += ": " + strings.Join(names, ", ")
+	}
+	return s
 }
 
 type portRange struct {
