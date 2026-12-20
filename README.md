@@ -545,7 +545,7 @@ doesn't exist yet is retried every second.
 |---|---|
 | `network_mode: host` | bouncer sees real client addresses and the host's listening ports. |
 | `cap_add: NET_ADMIN` | Lets it write its own nftables table and read the NAT rules and NFLOG. It changes no other table. |
-| `./bouncer-data:/data` | The database: bans, settings, services, history. |
+| `./bouncer-data:/data` | The database: bans, settings, services, history. Before 0.20 upgrades a database from an older version, it keeps a copy as `bouncer.db.pre-0.20`. |
 | `/var/log:/host/log:ro` | sshd's and UFW's logs. Mount the folder, not `auth.log` itself: logrotate replaces the file, and a file mount would keep showing the old one. |
 | `./config/traefik/logs:/host/traefik:ro` | Traefik's access log. |
 | `./config/logs:/host/pangolin:ro` | Pangolin's log. |
@@ -700,8 +700,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.19.1` | exactly that release |
-| `0.19` | patch releases of 0.19 (recommended while bouncer is 0.x) |
+| `0.20.0` | exactly that release |
+| `0.20` | patch releases of 0.20 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

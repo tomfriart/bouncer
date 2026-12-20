@@ -113,7 +113,15 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	if err := backup(db, path); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrate(db, upgrades); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -406,7 +414,9 @@ func b2i(b bool) int {
 }
 
 // PutBan inserts the ban or replaces the one with the same network, and sets b.ID.
-func (s *Store) PutBan(b *Ban) error { return putBan(s.db, b) }
+func (s *Store) PutBan(b *Ban) error {
+	return s.inTx(func(tx *sql.Tx) error { return putBan(tx, b) })
+}
 
 // PutBans stores several bans in one transaction: all of them or none.
 func (s *Store) PutBans(bans []*Ban) error {
@@ -423,32 +433,48 @@ func (s *Store) PutBans(bans []*Ban) error {
 	return tx.Commit()
 }
 
-func putBan(q interface {
-	QueryRow(string, ...any) *sql.Row
-}, b *Ban) error {
+func putBan(q querier, b *Ban) error {
 	ev, _ := json.Marshal(b.EvidenceIDs)
 	if b.EvidenceIDs == nil {
 		ev = []byte("[]")
 	}
-	return q.QueryRow(`INSERT INTO bans(network,source,rule,reason,note,created,expires,active,unbanned,evidence,strikes,started,handset) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+	if err := q.QueryRow(`INSERT INTO bans(network,source,rule,reason,note,created,expires,active,unbanned,evidence,strikes,started,handset) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
 	  ON CONFLICT(network) DO UPDATE SET source=excluded.source, rule=excluded.rule, reason=excluded.reason, note=excluded.note,
 	  created=excluded.created, expires=excluded.expires, active=excluded.active, unbanned=excluded.unbanned, evidence=excluded.evidence,
 	  strikes=excluded.strikes, started=excluded.started, handset=excluded.handset
 	  RETURNING id`, b.Network, b.Source, b.Rule, b.Reason, b.Note, b.Created, b.Expires, b2i(b.Active), b.Unbanned, string(ev),
-		b.Strikes, b.Started, b2i(b.HandSet)).Scan(&b.ID)
+		b.Strikes, b.Started, b2i(b.HandSet)).Scan(&b.ID); err != nil {
+		return err
+	}
+	why, at := "banned", b.Created
+	if !b.Active {
+		why, at = "ban stored as ended", nowUnix()
+		if b.Unbanned != nil {
+			at = *b.Unbanned
+		}
+	}
+	return syncCase(q, b.Network, at, why, byOld)
 }
 
 // Unban deactivates a ban; at is remembered as the pardon time.
 func (s *Store) Unban(network string, at int64) error {
-	_, err := s.db.Exec(`UPDATE bans SET active=0, unbanned=? WHERE network=?`, at, network)
-	return err
+	return s.inTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE bans SET active=0, unbanned=? WHERE network=?`, at, network); err != nil {
+			return err
+		}
+		return syncCase(tx, network, at, "ban ended", byOld)
+	})
 }
 
 // ResetStrikes starts the escalating ban lengths over for a network (after the
 // owner unbanned it: that ban was a mistake, not a served one).
 func (s *Store) ResetStrikes(network string) error {
-	_, err := s.db.Exec(`UPDATE bans SET strikes=0 WHERE network=?`, network)
-	return err
+	return s.inTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE bans SET strikes=0 WHERE network=?`, network); err != nil {
+			return err
+		}
+		return syncCase(tx, network, nowUnix(), "unbanned by the owner", byOld)
+	})
 }
 
 func (s *Store) Allowlist() ([]string, error) {
@@ -843,6 +869,9 @@ func (s *Store) LiftMany(networks []string, at int64) (int, error) {
 		}
 		c, _ := res.RowsAffected()
 		n += int(c)
+		if err := syncCase(tx, net, at, "unbanned by the owner", byOld); err != nil {
+			return 0, err
+		}
 	}
 	return n, tx.Commit()
 }

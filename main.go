@@ -210,7 +210,7 @@ func run(log *slog.Logger) error {
 
 	st, err := store.Open(filepath.Join(dataDir, "bouncer.db"))
 	if err != nil {
-		return err
+		return fmt.Errorf("opening the database: %w", err)
 	}
 	defer st.Close()
 	if err := seedOpenPorts(st, os.Getenv("OPEN_PORTS")); err != nil {

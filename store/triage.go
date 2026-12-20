@@ -28,8 +28,13 @@ func (s *Store) AddReview(r Review) (bool, error) {
 		return false, nil
 	}
 	ev, _ := json.Marshal(r.Evidence)
-	_, err := s.db.Exec(`INSERT INTO reviews(network, created, rule, reason, why, signs, evidence) VALUES(?,?,?,?,?,?,?)`,
-		r.Network, r.Created, r.Rule, r.Reason, r.Why, r.Signs, string(ev))
+	err := s.inTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO reviews(network, created, rule, reason, why, signs, evidence) VALUES(?,?,?,?,?,?,?)`,
+			r.Network, r.Created, r.Rule, r.Reason, r.Why, r.Signs, string(ev)); err != nil {
+			return err
+		}
+		return syncCase(tx, r.Network, r.Created, "review opened: "+r.Reason, byOld)
+	})
 	return err == nil, err
 }
 
@@ -60,14 +65,16 @@ func (s *Store) OpenReviews() ([]Review, error) {
 
 // DecideReview closes a network's open review.
 func (s *Store) DecideReview(network, outcome string, at int64) error {
-	res, err := s.db.Exec(`UPDATE reviews SET decided=?, outcome=? WHERE decided=0 AND network=?`, at, outcome, network)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return errors.New(network + " has no open review")
-	}
-	return nil
+	return s.inTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE reviews SET decided=?, outcome=? WHERE decided=0 AND network=?`, at, outcome, network)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return errors.New(network + " has no open review")
+		}
+		return syncCase(tx, network, at, "review decided: "+outcome, byOld)
+	})
 }
 
 // Person is an address the owner said is a person.
@@ -190,8 +197,12 @@ func (s *Store) TriageLog(since int64, mode string) ([]TriageEntry, error) {
 
 // AddWrongBan notes a ban the owner said hit a person.
 func (s *Store) AddWrongBan(network, rule string, at int64) error {
-	_, err := s.db.Exec(`INSERT INTO wrong_bans(time, network, rule) VALUES(?,?,?)`, at, network, rule)
-	return err
+	return s.inTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO wrong_bans(time, network, rule) VALUES(?,?,?)`, at, network, rule); err != nil {
+			return err
+		}
+		return syncCase(tx, network, at, "wrong ban: "+rule, byOld)
+	})
 }
 
 // WrongBans counts wrong bans per rule since a time.
@@ -214,12 +225,16 @@ func (s *Store) WrongBans(since int64) (map[string]int, error) {
 // SetShort notes whether a ban got the short lengths although its network is
 // a hosting provider's (Triage was sure by its signs), so new lengths keep it.
 func (s *Store) SetShort(network string, short bool) error {
+	q := `INSERT OR IGNORE INTO short_bans(network) VALUES(?)`
 	if !short {
-		_, err := s.db.Exec(`DELETE FROM short_bans WHERE network=?`, network)
-		return err
+		q = `DELETE FROM short_bans WHERE network=?`
 	}
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO short_bans(network) VALUES(?)`, network)
-	return err
+	return s.inTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(q, network); err != nil {
+			return err
+		}
+		return syncCase(tx, network, nowUnix(), "ban length kind changed", byOld)
+	})
 }
 
 // Short says whether a ban got the short lengths on purpose.

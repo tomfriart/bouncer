@@ -1,0 +1,90 @@
+package store
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"strconv"
+)
+
+// upgrade is one numbered step of the database: upgrades[i] takes version i to i+1.
+type upgrade func(tx *sql.Tx) error
+
+// upgrades never change once released; a new one is added at the end.
+var upgrades = []upgrade{
+	// 1: 0.19's tables, as they are; marks the database as known.
+	func(tx *sql.Tx) error { return nil },
+	// 2: one case per network, filled from 0.19's bans and reviews.
+	func(tx *sql.Tx) error {
+		if _, err := tx.Exec(caseSchema); err != nil {
+			return err
+		}
+		return importCases(tx)
+	},
+}
+
+// version reads the database's version (0: before 0.20, or new).
+func version(q querier) (int, error) {
+	var v string
+	err := q.QueryRow(`SELECT value FROM kv WHERE key='schema_version'`).Scan(&v)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(v)
+}
+
+// migrate runs the steps the database hasn't had, each in its own
+// transaction with its version number: a failed step changes nothing.
+func migrate(db *sql.DB, steps []upgrade) error {
+	v, err := version(db)
+	if err != nil {
+		return fmt.Errorf("reading the database version: %w", err)
+	}
+	if v > len(steps) {
+		return fmt.Errorf("the database is version %d, from a newer bouncer; this one knows up to %d", v, len(steps))
+	}
+	for ; v < len(steps); v++ {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		if err := steps[v](tx); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("upgrading the database to version %d: %w", v+1, err)
+		}
+		if _, err := tx.Exec(`INSERT INTO kv(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, strconv.Itoa(v+1)); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("upgrading the database to version %d: %w", v+1, err)
+		}
+	}
+	return nil
+}
+
+// backup copies a database from before 0.20 next to it, once, before its
+// first upgrade.
+func backup(db *sql.DB, path string) error {
+	v, err := version(db)
+	if err != nil || v >= len(upgrades) {
+		return nil // no kv table yet, or nothing to upgrade
+	}
+	dst := path + ".pre-0.20"
+	if _, err := os.Stat(dst); err == nil {
+		return nil
+	}
+	if _, err := db.Exec(`VACUUM INTO ?`, dst); err != nil {
+		return fmt.Errorf("copying the database before its upgrade: %w", err)
+	}
+	return nil
+}
+
+// SchemaVersion reports the database's version.
+func (s *Store) SchemaVersion() int {
+	v, _ := version(s.db)
+	return v
+}
