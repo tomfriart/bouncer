@@ -218,6 +218,20 @@ Every ban has a **Wrong ban** button: it unbans, marks the address as a
 person, and counts the mistake against the rule. The Review tab lists the
 counts, so you see which rule is too tight.
 
+### The new engine, watching
+
+Since 0.22 a new decision engine runs beside the rules, in Watch: it bans
+nothing. It scores the same events: certain evidence (a probe path, an exploit
+string, a trap, an unused SSH user, a stray page, a range) counts 100 at once;
+the rest counts 100 divided by its rule's count, ×1.5 for each bot sign (×3 at
+most). At 100 it bans, unless person signs say otherwise: a login, your mark or
+a regular visitor sends certain evidence to review and spares the rest; a known
+app or answered pages send uncertain evidence to review.
+
+Every address where it would decide differently from the rules is kept for 30
+days. The daily summary lists them, and `GET /api/v1/shadow?days=7` returns
+them all. After a week of watching, the rules are replaced by it.
+
 ### Services
 
 bouncer needs to know which ports are in use: connections to them are not
@@ -700,8 +714,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.21.0` | exactly that release |
-| `0.21` | patch releases of 0.21 (recommended while bouncer is 0.x) |
+| `0.22.0` | exactly that release |
+| `0.22` | patch releases of 0.22 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

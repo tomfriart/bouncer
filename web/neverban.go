@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"bouncer/detect"
@@ -178,4 +179,24 @@ func (s *Server) putMode(w http.ResponseWriter, r *http.Request) {
 	default:
 		bad(fmt.Errorf("%q is not a scope: all, rule:<rule> or port:<port>/<proto>", in.Scope))
 	}
+}
+
+// shadow lists where the new engine, watching, decided differently from the
+// old one: ?days=1 (the default) to 30.
+func (s *Server) shadow(w http.ResponseWriter, r *http.Request) {
+	days := 1
+	if q := r.URL.Query().Get("days"); q != "" {
+		n, err := strconv.Atoi(q)
+		if err != nil || n < 1 || n > 30 {
+			writeErr(w, 400, "days: 1 to 30")
+			return
+		}
+		days = n
+	}
+	ds, err := s.st.ShadowDiffs(now() - int64(days)*86400)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"diffs": ds})
 }

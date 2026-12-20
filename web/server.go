@@ -74,6 +74,7 @@ func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, g *geo.
 	mux.HandleFunc("GET /api/v1/allow", s.listAllow)
 	mux.HandleFunc("GET /api/v1/neverban", s.neverBan)
 	mux.HandleFunc("GET /api/v1/modes", s.listModes)
+	mux.HandleFunc("GET /api/v1/shadow", s.shadow)
 	mux.HandleFunc("PUT /api/v1/modes", s.putMode)
 	mux.HandleFunc("POST /api/v1/allow", s.addAllow)
 	mux.HandleFunc("DELETE /api/v1/allow", s.delAllow)

@@ -23,11 +23,16 @@ var upgrades = []upgrade{
 	},
 	// 3: the never-ban list and the modes, from the allowlist, people and switches of 0.20.
 	importNeverBan,
+	// 4: where the new engine, in Watch, decides differently from the old one.
+	func(tx *sql.Tx) error {
+		_, err := tx.Exec(shadowSchema)
+		return err
+	},
 }
 
 // upgradeRelease names the release whose upgrade a database of each version
 // gets first: its copy is kept as bouncer.db.pre-<release>.
-var upgradeRelease = []string{"0.20", "0.20", "0.21"}
+var upgradeRelease = []string{"0.20", "0.20", "0.21", "0.22"}
 
 // version reads the database's version (0: before 0.20, or new).
 func version(q querier) (int, error) {

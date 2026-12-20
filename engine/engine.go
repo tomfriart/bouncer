@@ -92,8 +92,9 @@ type Engine struct {
 	Hosting func(ip string) bool
 	// Triage: what each address did lately, for telling people from bots; nil: nothing known
 	Triage        *triage.Profiles
-	reviewAlertAt int64 // when the last review message went out
-	reviewHeld    int   // review messages held back since
+	shadowSt      shadowState // the new engine, in Watch (shadow.go)
+	reviewAlertAt int64       // when the last review message went out
+	reviewHeld    int         // review messages held back since
 
 	hits    banHits // what each ban blocked
 	PageURL string  // the page, for links in messages; "" when unknown
@@ -274,6 +275,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	if use != nil && len(in.Events) != len(evs) {
 		e.offHits = e.offOnly(detect.Evaluate(detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count, Hosting: hostingNet, UsedPath: e.Paths.UsedByOthers, Regular: e.personOrRegular(now)}), ds, evs, use, svc)
 	}
+	e.shadow(st, in, ds, now) // the new engine, watching beside this one
 	// turned off (or unsure): list what would be banned, as in dry run
 	off, oerr := e.offState()
 	listOnly := st.DryRun || off || oerr != nil
@@ -696,6 +698,7 @@ func (e *Engine) summary(since int64, save bool) alerts.Summary {
 	sort.Slice(s.Bans, func(i, j int) bool { return s.Bans[i].Network < s.Bans[j].Network })
 	s.Blocking = e.BlockingSince(since)
 	s.Triage = e.triageLine(st, since)
+	s.Shadow = e.shadowReport(since)
 
 	protected := map[string]int{} // network → index in s.Protected
 	for _, d := range ds {

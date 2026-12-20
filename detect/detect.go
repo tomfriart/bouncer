@@ -243,6 +243,7 @@ type evaluator struct {
 	decided []netip.Prefix        // decisions that ban: nothing inside them is decided again
 	noted   map[netip.Prefix]bool // spared or sent to review: noted once, other rules still run
 	out     []Decision
+	scores  *[]Score // Scores: what each rule sees in its window now, instead of decisions
 }
 
 // Key is the group the rules count an address in: IPv4 alone, IPv6 by its /64.
@@ -333,8 +334,19 @@ func (e *evaluator) add(p netip.Prefix, rule, setting, reason string, ev []Store
 
 // Evaluate returns decisions for networks that are not banned yet; those it
 // would ban but may not carry Protected.
-func Evaluate(in Input) []Decision {
-	e := &evaluator{in: in}
+func Evaluate(in Input) []Decision { return evaluate(in, nil) }
+
+// Scores returns, for every address group not banned yet, what each rule
+// counts in its window ending now (the new engine's evidence). Ranges count
+// as reached.
+func Scores(in Input) []Score {
+	out := []Score{}
+	evaluate(in, &out)
+	return out
+}
+
+func evaluate(in Input, scores *[]Score) []Decision {
+	e := &evaluator{in: in, scores: scores}
 	for _, b := range in.Bans {
 		p, err := ParsePrefix(b.Network)
 		if err != nil {
@@ -348,6 +360,12 @@ func Evaluate(in Input) []Decision {
 	}
 	st := in.Settings
 	e.ranges()
+	if scores != nil { // a range reached is reached
+		for _, d := range e.out {
+			*scores = append(*scores, Score{Network: d.Network, Rule: d.Rule, Setting: d.Setting, Count: st.RangeIPs, Need: st.RangeIPs, Reason: d.Reason})
+		}
+		e.out = nil
+	}
 
 	evs := append([]Stored(nil), in.Events...)
 	sort.SliceStable(evs, func(i, j int) bool {
@@ -494,6 +512,15 @@ func Evaluate(in Input) []Decision {
 			if r.th.Count <= 0 || r.th.Minutes <= 0 || st.Off(r.setting) {
 				continue
 			}
+			if scores != nil {
+				var accept func([]Stored) bool
+				win := int64(r.th.Minutes) * 60
+				if r.accept != nil {
+					accept = func(w []Stored) bool { return r.accept(k, w, win) }
+				}
+				e.score(k, r.name, r.setting, r.evs(k), win, r.th.Count, r.key, accept)
+				continue
+			}
 			var accept func([]Stored) bool
 			if r.accept != nil {
 				win := int64(r.th.Minutes) * 60
@@ -525,6 +552,10 @@ func Evaluate(in Input) []Decision {
 		if b := st.Burst; b.Count > 0 && b.Seconds > 0 && !st.Off("burst") {
 			win := int64(b.Seconds)
 			accept := func(w []Stored) bool { return refusedOver(in.Served, 2)(k, w, win) } // a page with missing images loads others too
+			if scores != nil {
+				e.score(k, "burst", "burst", refused(k), win, b.Count, nil, accept)
+				continue
+			}
 			if w, n := window(refused(k), win, b.Count, nil, accept); w != nil {
 				e.add(k, "burst", "burst", singular(fmt.Sprintf("%d refused web requests within %d seconds", n, b.Seconds)), w, max(n, countSince(refused(k), in.Now-win, nil)), b.Count)
 			}

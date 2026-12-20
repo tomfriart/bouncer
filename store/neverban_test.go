@@ -44,7 +44,7 @@ func TestUpgradeFrom020(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "t.db")
 	old020(t, path)
 	st := openAt(t, path)
-	if v := st.SchemaVersion(); v != 3 {
+	if v := st.SchemaVersion(); v != len(upgrades) {
 		t.Fatalf("version %d", v)
 	}
 	if _, err := os.Stat(path + ".pre-0.21"); err != nil {

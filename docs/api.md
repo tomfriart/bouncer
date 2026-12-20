@@ -220,6 +220,12 @@ Every switch has three positions: `off` (nothing is banned; for everything, the 
 
 `{"scope": "rule:ssh", "mode": "watch"}`. The older switches still work and are the same switches: dry run is `all` in Watch, `POST /api/v1/power` is `all` Off (turning it on goes back to the mode before), `rulesOff` and `rulesWatch` in the settings are the rules, and a service's `bouncer` switch is its ports' Watch.
 
+## The new engine, watching
+
+### `GET /api/v1/shadow?days=1`
+
+`{"diffs": [{"day", "network", "old", "new", "oldWhy", "newWhy", "score", "first", "last"}]}`: the addresses where the new engine, which bans nothing yet, decided differently from the rules, last seen in the given days (1 to 30). `old` is `ban`, `review` or `leave`; `new` is `ban`, `review`, `spared`, `watching` or `never`; `score` is its bot evidence (100 bans).
+
 ## Services
 
 A service is a set of ports. Connections to them are never scans. Each says whether country
