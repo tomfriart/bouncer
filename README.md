@@ -724,7 +724,7 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.27.1` | exactly that release |
+| `0.27.2` | exactly that release |
 | `0.26` | patch releases of 0.26 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 

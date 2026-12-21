@@ -1,8 +1,17 @@
-import { el, api, num, when, ago, ends, addr, addrHref, chip, place, stamp, card, pager, rowsFor, setPref, go, loading, failed, toast, confirmDo } from "./lib.js";
+import { el, api, num, when, ago, ends, addr, addrHref, chip, place, stamp, card, pager, rowsFor, setPref, go, loading, failed, toast, confirmDo, plural } from "./lib.js";
 import { kindWord, eventLine } from "./overview.js";
 import { seg, banKind } from "./bans.js";
 
 const stateChip = { banned: ["banned", "bad"], review: ["waiting for review", "warn"], watching: ["watching", "info"], ended: ["ban ended", "mute"], pardoned: ["pardoned", "mute"] };
+
+// what it did when there is no ban and no case: never banned, too little to
+// decide on, or nothing at all
+function quiet(a) {
+  if (a.never && a.never.listed) return "Never banned: " + a.never.why + ". Its log lines are kept, nothing counts against it.";
+  const n = (a.events && a.events.total) || 0;
+  if (n) return `${plural(n, "log line")} from it, too few to count as evidence (or too long ago). Nothing happened.`;
+  return "Nothing from this address in the logs bouncer keeps.";
+}
 
 export default async function address(main, r) {
   const target = r.parts[1] || "";
@@ -64,8 +73,8 @@ export default async function address(main, r) {
     : el("section", { class: "card pad col", "aria-labelledby": "why", style: "gap: 14px" },
       el("h2", { id: "why" }, banned ? "Why it was banned" : "What it did"),
       a.ban && a.ban.source === "rule" ? meter(100, banKind(a.ban).textContent === "certain") : a.case && !a.ban && !a.coveredBy ? meter(a.case.score, false) : null,
-      el("p", { class: "wrap" }, a.coveredBy ? "Banned as part of " + addr(a.coveredBy) + ". Open the range to see why." : a.ban ? a.ban.reason || a.ban.note || "banned by hand" : a.case ? `Evidence ${a.case.score}: below 100, nothing happens yet.` : "bouncer hasn't judged this address."),
-      a.protected ? el("p", { class: "small", style: "color: var(--warn)" }, "Not applied: " + a.protected) : null);
+      el("p", { class: "wrap" }, a.coveredBy ? "Banned as part of " + addr(a.coveredBy) + ". Open the range to see why." : a.ban ? a.ban.reason || a.ban.note || "banned by hand" : a.case ? `Evidence ${a.case.score}: below 100, nothing happens yet.` : quiet(a)),
+      a.protected && (a.ban || a.case) ? el("p", { class: "small", style: "color: var(--warn)" }, "Not applied: " + a.protected) : null);
 
   // timeline: all of it, its decisions, or its log lines; log lines come a page at a time
   const lines = a.events;
