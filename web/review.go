@@ -31,18 +31,10 @@ type reviewCard struct {
 	Requests []reviewRequest `json:"requests"`
 }
 
-// review is the Review tab: open reviews, what Triage did or would have done,
-// people marks and wrong bans.
+// review is the Review tab: open reviews, what Triage did, people marks and
+// wrong bans.
 func (s *Server) review(w http.ResponseWriter, r *http.Request) {
-	st, err := s.st.Settings()
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	mode := st.Triage
-	if mode == "" {
-		mode = "trial"
-	}
+	mode := "on" // the engine always weighs people and bots (0.26)
 	p, err := readPage(r)
 	if err != nil {
 		writeErr(w, 400, err.Error())
@@ -82,11 +74,7 @@ func (s *Server) review(w http.ResponseWriter, r *http.Request) {
 		cards = append(cards, s.reviewCard(rv))
 	}
 	since := now() - 7*86400
-	logMode := mode
-	if mode == "off" {
-		logMode = ""
-	}
-	entries, _ := s.st.TriageLog(since, logMode)
+	entries, _ := s.st.TriageLog(since, mode)
 	counts := map[string]int{}
 	for _, e := range entries {
 		counts[e.Verdict]++

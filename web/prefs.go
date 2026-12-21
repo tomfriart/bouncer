@@ -37,7 +37,7 @@ var prefs = []pref{
 
 // rows per page on the new page, per list ("": the default, 25 or 15 on phones)
 func init() {
-	for _, l := range []string{"Bans", "Review", "Activity", "Address", "Never", "Shadow"} {
+	for _, l := range []string{"Bans", "Review", "Activity", "Address", "Never"} {
 		prefs = append(prefs, pref{"rows" + l, "", oneOf([]string{"", "25", "50", "100", "200"}), "rows are 25, 50, 100 or 200"})
 	}
 }

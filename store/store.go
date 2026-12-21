@@ -88,7 +88,6 @@ CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY, time INTEGER, netwo
 CREATE INDEX IF NOT EXISTS bans_unbanned ON bans(unbanned);
 CREATE INDEX IF NOT EXISTS decisions_network ON decisions(network, reason);
 CREATE INDEX IF NOT EXISTS decisions_time ON decisions(time);
-CREATE TABLE IF NOT EXISTS allow(network TEXT PRIMARY KEY, note TEXT, on_ INTEGER);
 CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), json TEXT);
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS sites(host TEXT PRIMARY KEY, last INTEGER NOT NULL);
@@ -99,7 +98,6 @@ CREATE TABLE IF NOT EXISTS blocklists(id INTEGER PRIMARY KEY, name TEXT, url TEX
 CREATE TABLE IF NOT EXISTS reviews(id INTEGER PRIMARY KEY, network TEXT NOT NULL, created INTEGER NOT NULL, rule TEXT NOT NULL,
   reason TEXT NOT NULL, why TEXT NOT NULL, signs TEXT NOT NULL, evidence TEXT NOT NULL, decided INTEGER NOT NULL DEFAULT 0, outcome TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS reviews_open ON reviews(decided, network);
-CREATE TABLE IF NOT EXISTS people(network TEXT PRIMARY KEY, why TEXT NOT NULL, until INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS triage_log(id INTEGER PRIMARY KEY, time INTEGER NOT NULL, network TEXT NOT NULL, rule TEXT NOT NULL,
   verdict TEXT NOT NULL, why TEXT NOT NULL, mode TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS triage_log_time ON triage_log(time);
@@ -133,7 +131,6 @@ func Open(path string) (*Store, error) {
 		db.Exec(`INSERT OR IGNORE INTO blocklists(name,url,on_,builtin) VALUES(?,?,?,1)`, b.Name, b.URL, b2i(b.On))
 	}
 	s := &Store{db: db}
-	s.mirror() // what 0.21 and 0.22 didn't copy (rollback.go); a failure here only matters for a rollback
 	return s, nil
 }
 
@@ -565,7 +562,7 @@ func (s *Store) SaveSettings(st Settings) error {
 		if err := saveModes(tx, st, nowUnix()); err != nil {
 			return err
 		}
-		return mirror019(tx)
+		return nil
 	})
 }
 

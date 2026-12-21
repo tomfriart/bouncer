@@ -99,7 +99,7 @@ func bulk(t *testing.T, st *store.Store, n int, q string, args func(i int) []any
 	}
 }
 
-func TestReviewNeverShadowPaged(t *testing.T) {
+func TestReviewNeverPaged(t *testing.T) {
 	v := setup(t)
 	at := now()
 	bulk(t, v.st, 5000, `INSERT INTO reviews(network,created,rule,reason,why,signs,evidence) VALUES(?,?,?,?,?,?,?)`, func(i int) []any {
@@ -107,10 +107,6 @@ func TestReviewNeverShadowPaged(t *testing.T) {
 	})
 	bulk(t, v.st, 5000, `INSERT INTO never_ban(entry,kind,note,until,added) VALUES(?,?,?,?,?)`, func(i int) []any {
 		return []any{fmt.Sprintf("2001:db8:2::%x/128", i+1), store.KindPerson, fmt.Sprintf("person %d", i), at + 86400, at}
-	})
-	day := time.Unix(at, 0).UTC().Format("2006-01-02")
-	bulk(t, v.st, 5000, `INSERT INTO shadow_diffs(day,network,old,new,old_why,new_why,score,first,last) VALUES(?,?,?,?,?,?,?,?,?)`, func(i int) []any {
-		return []any{day, fmt.Sprintf("2001:db8:3::%x/128", i+1), "leave", "ban", "", fmt.Sprintf("why %d", i), 100, at - int64(i), at - int64(i)}
 	})
 	start := time.Now()
 	var rv pageResp[reviewCard]
@@ -131,12 +127,7 @@ func TestReviewNeverShadowPaged(t *testing.T) {
 	if nb.Total != 1 {
 		t.Errorf("never ban search: %d", nb.Total)
 	}
-	var sd pageResp[store.ShadowDiff]
-	v.get(t, "/api/v1/shadow?days=7&limit=25&offset=4990", &sd)
-	if len(sd.Items) != 10 || sd.Total != 5000 {
-		t.Errorf("shadow: %d of %d", len(sd.Items), sd.Total)
-	}
-	if d := time.Since(start); !raceOn && d > 5*time.Second { // 5 requests
+	if d := time.Since(start); !raceOn && d > 4*time.Second { // 4 requests
 		t.Errorf("took %v", d)
 	}
 }
@@ -206,7 +197,6 @@ func TestExportCSV(t *testing.T) {
 		"/api/v1/bans?export=csv&state=pardoned":    {"network,state,rule,reason,created,ends,country,owner", 120},
 		"/api/v1/activity?export=csv&kind=probe":    {"time,kind,address,detail,source,country", 300},
 		"/api/v1/neverban?export=csv&kind=reserved": {"entry,kind,note,until,on", -1},
-		"/api/v1/shadow?export=csv&days=7":          {"day,network,old,new,why,score", 0},
 		"/api/v1/review?export=csv":                 {"network,created,rule,reason,why", 0},
 	} {
 		w := v.do("GET", path, "", lan, nil)

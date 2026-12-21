@@ -112,23 +112,14 @@ type Summary struct {
 	Protected []SummaryBan // would have been banned, but protected
 	WouldBan  []SummaryBan // dry run: would have been banned
 	DryRun    bool
-	Problems  []string      // what is wrong right now, in a sentence each
-	Suggested int           // probe patterns waiting in Settings
-	Active    int           // bans in force now
-	Ended     int           // bans that ended in the 24 hours
-	Dropped   uint64        // packets dropped in the 24 hours; 0 when unknown
-	Blocking  int           // active bans that blocked something in the 24 hours
-	Triage    string        // Triage's line: what it did in the 24 hours; "": nothing
-	Shadow    *ShadowReport // the new engine in Watch; nil: not running
+	Problems  []string // what is wrong right now, in a sentence each
+	Suggested int      // probe patterns waiting in Settings
+	Active    int      // bans in force now
+	Ended     int      // bans that ended in the 24 hours
+	Dropped   uint64   // packets dropped in the 24 hours; 0 when unknown
+	Blocking  int      // active bans that blocked something in the 24 hours
+	Triage    string   // Triage's line: what it did in the 24 hours; "": nothing
 	PageURL   string
-}
-
-// ShadowReport: where the new engine, watching, decided differently from the
-// old one in the 24 hours.
-type ShadowReport struct {
-	Watching string   // "rules": the old rules watch, the new engine decides; "": the other way round
-	Total    int      // addresses
-	Lines    []string // the first few, in a sentence each
 }
 
 // MaybeDaily sends the summary of the last 24 hours once a day, at or after Hour.
@@ -320,7 +311,7 @@ func FormatSummary(s Summary) (title, text string) {
 		look = append(look, plural(s.Suggested, "suggested probe pattern waits", "suggested probe patterns wait")+" in Settings.")
 	}
 	all := append(append([]SummaryBan{}, s.Bans...), s.WouldBan...)
-	if len(all) == 0 && len(look) == 0 && (s.Shadow == nil || s.Shadow.Total == 0) {
+	if len(all) == 0 && len(look) == 0 {
 		return "", ""
 	}
 
@@ -463,25 +454,6 @@ func FormatSummary(s Summary) (title, text string) {
 	b.WriteString(now + "\n")
 	if s.Triage != "" {
 		b.WriteString(s.Triage + "\n")
-	}
-	if sh := s.Shadow; sh != nil {
-		who, agrees, differs := "New engine (watching, bans nothing)", "agrees with the old one", "where it decides differently"
-		if sh.Watching == "rules" {
-			who, agrees, differs = "Old rules (watching, ban nothing)", "agree with the new engine", "where they decide differently"
-		}
-		if sh.Total == 0 {
-			b.WriteString(who + ": " + agrees + "\n")
-		} else {
-			fmt.Fprintf(&b, "\n%s: %s %s\n", who, plural(sh.Total, "address", "addresses"), differs)
-			for _, l := range sh.Lines {
-				b.WriteString("• " + l + "\n")
-			}
-			if rest := sh.Total - len(sh.Lines); rest > 0 {
-				fmt.Fprintf(&b, "and %d more: GET /api/v1/shadow\n", rest)
-			} else {
-				b.WriteString("All of them: GET /api/v1/shadow\n")
-			}
-		}
 	}
 	if s.PageURL != "" {
 		b.WriteString("Open bouncer: " + s.PageURL + "\n")

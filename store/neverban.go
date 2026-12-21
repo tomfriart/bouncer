@@ -41,6 +41,11 @@ type NeverBanEntry struct {
 // into the never-ban list and the modes.
 func importNeverBan(tx *sql.Tx) error {
 	at := nowUnix()
+	// 0.19's tables; a database made by 0.26 or later never had them
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS allow(network TEXT PRIMARY KEY, note TEXT, on_ INTEGER);
+CREATE TABLE IF NOT EXISTS people(network TEXT PRIMARY KEY, why TEXT NOT NULL, until INTEGER NOT NULL);`); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(neverBanSchema); err != nil {
 		return err
 	}
@@ -136,7 +141,7 @@ func (s *Store) SetAllow(network, note string, on bool) error {
 	if err := s.setAllow0(network, note, on); err != nil {
 		return err
 	}
-	return s.mirror()
+	return nil
 }
 
 func (s *Store) setAllow0(network, note string, on bool) error {
@@ -149,7 +154,7 @@ func (s *Store) DeleteAllow(network string) error {
 	if err := s.deleteAllow0(network); err != nil {
 		return err
 	}
-	return s.mirror()
+	return nil
 }
 
 func (s *Store) deleteAllow0(network string) error {
@@ -161,7 +166,7 @@ func (s *Store) MarkPerson(network, why string, until int64) error {
 	if err := s.markPerson0(network, why, until); err != nil {
 		return err
 	}
-	return s.mirror()
+	return nil
 }
 
 func (s *Store) markPerson0(network, why string, until int64) error {
@@ -174,7 +179,7 @@ func (s *Store) UnmarkPerson(network string) error {
 	if err := s.unmarkPerson0(network); err != nil {
 		return err
 	}
-	return s.mirror()
+	return nil
 }
 
 func (s *Store) unmarkPerson0(network string) error {
@@ -298,7 +303,7 @@ func (s *Store) SetMode(scope, mode string, at int64) error {
 	if err := s.setMode0(scope, mode, at); err != nil {
 		return err
 	}
-	return s.mirror()
+	return nil
 }
 
 func (s *Store) setMode0(scope, mode string, at int64) error {
@@ -358,7 +363,7 @@ func (s *Store) SetAllOff(off bool, at int64) error {
 	if err := s.setAllOff0(off, at); err != nil {
 		return err
 	}
-	return s.mirror()
+	return nil
 }
 
 func (s *Store) setAllOff0(off bool, at int64) error {
@@ -467,7 +472,7 @@ func (s *Store) SavePortOff(p map[string]services.Off) error {
 	if err := s.savePortOff0(p); err != nil {
 		return err
 	}
-	return s.mirror()
+	return nil
 }
 
 func (s *Store) savePortOff0(p map[string]services.Off) error {

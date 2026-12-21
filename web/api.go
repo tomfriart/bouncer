@@ -994,9 +994,9 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 		return fmt.Errorf("triage is off, trial or on")
 	}
 	switch st.Engine {
-	case "", detect.EngineNew, detect.EngineRules:
+	case "", detect.EngineNew:
 	default:
-		return fmt.Errorf("engine is new or rules")
+		return fmt.Errorf("the rules engine was removed in 0.26: engine is new")
 	}
 	switch st.BotSigns {
 	case "", "less", "normal", "more":

@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -28,11 +29,48 @@ var upgrades = []upgrade{
 		_, err := tx.Exec(shadowSchema)
 		return err
 	},
+	// 5: the rules engine and the way back to 0.19.1 are gone: their tables,
+	// 0.19.1's switches, and the engine setting "rules".
+	cleanup026,
+}
+
+// The disagreements of the rules and the new engine, 0.22 to 0.25.
+const shadowSchema = `
+CREATE TABLE shadow_diffs(day TEXT NOT NULL, network TEXT NOT NULL, old TEXT NOT NULL, new TEXT NOT NULL,
+  old_why TEXT NOT NULL, new_why TEXT NOT NULL, score INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL,
+  PRIMARY KEY(day, network));
+CREATE INDEX shadow_diffs_last ON shadow_diffs(last);
+`
+
+func cleanup026(tx *sql.Tx) error {
+	if _, err := tx.Exec(`DROP TABLE IF EXISTS allow; DROP TABLE IF EXISTS people; DROP TABLE IF EXISTS shadow_diffs;
+DELETE FROM kv WHERE key IN ('off','portoff');`); err != nil {
+		return err
+	}
+	raw := ""
+	switch err := tx.QueryRow(`SELECT json FROM settings WHERE id=1`).Scan(&raw); err {
+	case nil:
+	case sql.ErrNoRows:
+		return nil
+	default:
+		return err
+	}
+	m := map[string]json.RawMessage{}
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return err
+	}
+	if string(m["engine"]) == `"rules"` {
+		m["engine"] = json.RawMessage(`"new"`)
+		b, _ := json.Marshal(m)
+		_, err := tx.Exec(`UPDATE settings SET json=? WHERE id=1`, string(b))
+		return err
+	}
+	return nil
 }
 
 // upgradeRelease names the release whose upgrade a database of each version
 // gets first: its copy is kept as bouncer.db.pre-<release>.
-var upgradeRelease = []string{"0.20", "0.20", "0.21", "0.22"}
+var upgradeRelease = []string{"0.20", "0.20", "0.21", "0.22", "0.26"}
 
 // version reads the database's version (0: before 0.20, or new).
 func version(q querier) (int, error) {

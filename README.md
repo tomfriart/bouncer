@@ -183,73 +183,51 @@ and servers can make mistakes:
   behind a proxy or CDN such as Cloudflare, the address that connects is the
   proxy's, and bouncer would ban the proxy.
 
-### Triage: people or bots
+### How bouncer decides: people or bots
 
-When a rule that needs a count trips (failed logins, unknown names, error
-answers, refused requests, several kinds), Triage looks at what the address
-did in the last 24 hours and decides. Logins and known apps are kept in the
-database for that day, so a restart doesn't forget them.
+Every address gets a score from what it did; at 100 it is banned.
 
-- **Bot**: banned. Two or more bot signs and no answer from your sites: a
-  hosting network, never HTTP/2, plain http only, a crawler or tool
-  User-Agent or none, port scans or SSH tries, three or more unknown names
-  under your domains. Research scanners (Censys, Shodan, Palo Alto…) are bots
-  outright. A ban from signs alone gets the short (home network) lengths.
-- **Person**: spared. It logged in at one of your apps, got answers from your
-  sites with their page assets, is a known app or server (Matrix servers,
-  Let's Encrypt, mail, calendar and the Jellyfin, Bitwarden, Home Assistant and
-  Immich apps), is a regular visitor, or you marked it as a person.
-- **Unsure**: left alone and put on the **Review** tab, with one alert (at
-  most one every 10 minutes). You choose *Ban* or *It's a person*. If it keeps
-  going, 3 times the rule's count, it is banned anyway.
+- **Certain evidence** counts 100 at once: a probe path, an exploit string, a
+  trap port or trap name, an unused SSH user name, a stray page (below), or a
+  range ban.
+- **Uncertain evidence** counts 100 divided by its rule's count: failed
+  logins, unknown names, error answers, refused bursts, port knocks, SSH
+  failures, several kinds. With the SSH count at 5, each failed login adds 20.
+- **Bot signs** multiply the uncertain evidence by 1.5 each, 3 at most: a
+  hosting network, never HTTP/2, plain http only, a crawler or tool User-Agent
+  or none, port scans or SSH tries, three or more unknown names under your
+  domains. Research scanners (Censys, Shodan, Palo Alto…) are bots outright.
+  The `botSigns` setting makes that less (×1.25, up to ×2) or more (×1.75, up
+  to ×3.5). A ban on a hosting network that needed the signs to reach 100
+  gets the short lengths.
+- **Person signs** change what 100 does. A strong one (it logged in at one of
+  your apps, you marked it as a person, a regular visitor) sends certain
+  evidence to review and spares the rest. A weak one (a known app or server:
+  Matrix servers, Let's Encrypt, mail, calendar and the Jellyfin, Bitwarden,
+  Home Assistant and Immich apps; or answers from your sites with their page
+  assets) sends uncertain evidence to review.
 
-With Triage on, a request that reaches none of your sites, on the bare IP or a
-name that isn't yours, for anything but `/`, favicon, robots, sitemap or
-`/.well-known/`, bans at once (the *stray* rule). Your own domains are left
-out: a phone with an old bookmark asks those.
+An address on the **Review** tab is left alone, with one alert (at most one
+every 10 minutes); only certain evidence bans it while it waits. You choose
+*Ban* or *It's a person*. *It's a person* spares it for 90 days. Logins and
+known apps are kept in the database for 24 hours, so a restart doesn't forget
+them.
 
-Settings → Enforcement has three positions: **Off** (the rules ban as before),
-**Trial** (the default: the rules ban as before, and the Review tab shows what
-Triage would have done) and **On**. Switch whenever you like; bans, reviews
-and marks stay. *It's a person* protects an address from the uncertain rules
-for 90 days in every position.
+A request that reaches none of your sites, on the bare IP or a name that isn't
+yours, for anything but `/`, favicon, robots, sitemap or `/.well-known/`, bans
+at once (the *stray* rule). Your own domains are left out: a phone with an old
+bookmark asks those.
 
 Every ban has a **Wrong ban** button: it unbans, marks the address as a
 person, and counts the mistake against the rule. The Review tab lists the
 counts, so you see which rule is too tight.
 
-### The new engine
+Every address with a score of 50 or more gets a record with its score, shown
+on its address page; one that stays quiet is forgotten after 30 days.
 
-Since 0.23 a new decision engine decides; the rules above run beside it in
-Watch and ban nothing. It scores the same events: certain evidence (a probe path, an exploit
-string, a trap, an unused SSH user, a stray page, a range) counts 100 at once;
-the rest counts 100 divided by its rule's count, ×1.5 for each bot sign (×3 at
-most; the `botSigns` setting makes that less, ×1.25 up to ×2, or more, ×1.75 up to ×3.5). At 100 it bans, unless person signs say otherwise: a login, your mark or
-a regular visitor sends certain evidence to review and spares the rest; a known
-app or answered pages send uncertain evidence to review.
-
-Three things differ from the rules: an address waiting for a review is never
-banned for going on (only certain evidence bans it); a stray page always
-counts, Triage on or not; and the Triage setting only applies when the rules
-decide.
-
-Every address where the two would decide differently is kept for 30 days. The
-daily summary lists them, and `GET /api/v1/shadow?days=7` returns them all.
-To let the rules decide again, at once: `PUT /api/v1/settings` with
-`{"engine": "rules"}` (and `"new"` to switch back).
-
-Every address with a score of 50 or more gets a record with its score, for the
-address page to come; one that stays quiet is forgotten after 30 days.
-
-### Going back to 0.19.1
-
-Until the redesign is finished, every setting is also kept where 0.19.1 reads
-it: the allowlist, the people you marked, the Off button, the service switches,
-dry run and the rules switched off. A rule or service in Watch is off to
-0.19.1. To go back, run the `0.19.1` image on the same database; what 0.19.1
-doesn't know (Watch per rule, the records, the new engine) is left alone and
-comes back with a newer version. Each upgrade also left a copy of the database
-from before it (`bouncer.db.pre-0.20` and on).
+Until 0.25 the old rules ran beside this engine and could take over; 0.26
+removed them, with the way back to 0.19.1. Each database upgrade leaves a copy
+of the database from before it (`bouncer.db.pre-0.26` and older ones).
 
 ### Services
 
@@ -662,7 +640,7 @@ list URLs, and the countries to block. See [Blocklists](#blocklists) and
 0.25 has a new page at `/new/`, next to the current one. It has the overview, bans, one page per
 address, review and activity; the other screens still open the current page. Lists show 25 rows at a
 time (15 on a phone); pick up to 200 under Rows. Light, dark or your system's choice: bottom left.
-The new page replaces the current one in 0.26.
+The new page replaces the current one in a later release.
 
 ### Page access
 
@@ -740,8 +718,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.25.0` | exactly that release |
-| `0.25` | patch releases of 0.25 (recommended while bouncer is 0.x) |
+| `0.26.0` | exactly that release |
+| `0.26` | patch releases of 0.26 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

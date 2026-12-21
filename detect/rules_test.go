@@ -12,7 +12,7 @@ func evalOpen(t *testing.T, evs []Stored, open func(string, uint16) bool) []Deci
 	t.Helper()
 	st := DefaultSettings
 	st.DryRun = false
-	return Evaluate(Input{Now: now, Events: evs, Settings: st, IsOpen: open})
+	return reached(Input{Now: now, Events: evs, Settings: st, IsOpen: open})
 }
 
 func TestTrapOneHit(t *testing.T) {
@@ -196,17 +196,17 @@ func TestNoHostOwnDomains(t *testing.T) {
 		}
 		return evs
 	}
-	if ds := Evaluate(Input{Now: now, Events: own(3), Settings: st}); len(ds) != 0 {
+	if ds := reached(Input{Now: now, Events: own(3), Settings: st}); len(ds) != 0 {
 		t.Fatalf("3 requests for own names banned: %+v", ds)
 	}
-	if ds := Evaluate(Input{Now: now, Events: own(10), Settings: st}); len(ds) != 1 || ds[0].Rule != "owndomain" {
+	if ds := reached(Input{Now: now, Events: own(10), Settings: st}); len(ds) != 1 || ds[0].Rule != "owndomain" {
 		t.Fatalf("10 within 10 minutes not banned: %+v", ds)
 	}
 	other := own(2)
 	for i := range other {
 		other[i].Detail = "198.51.100.1"
 	}
-	if ds := Evaluate(Input{Now: now, Events: other, Settings: st}); len(ds) != 1 {
+	if ds := reached(Input{Now: now, Events: other, Settings: st}); len(ds) != 1 {
 		t.Fatalf("bare IP twice not banned: %+v", ds)
 	}
 }
@@ -232,7 +232,7 @@ func TestKnownSiteNotUnknown(t *testing.T) {
 		}
 		return 0
 	}
-	if ds := Evaluate(Input{Now: now, Events: evs, Settings: st, Seen: seen}); len(ds) != 0 {
+	if ds := reached(Input{Now: now, Events: evs, Settings: st, Seen: seen}); len(ds) != 0 {
 		t.Fatalf("a visitor of a known site was banned: %+v", ds)
 	}
 	// with a port and in capitals it is the same name
@@ -265,7 +265,7 @@ func TestRoutingDownPausesNoHost(t *testing.T) {
 	if at := RoutingDown(evs, seen, now); at != visitor[0].Time {
 		t.Fatalf("routing down at %d", at)
 	}
-	if ds := Evaluate(Input{Now: now, Events: evs, Settings: st, Seen: seen}); len(ds) != 0 {
+	if ds := reached(Input{Now: now, Events: evs, Settings: st, Seen: seen}); len(ds) != 0 {
 		t.Fatalf("banned while routing was down: %+v", ds)
 	}
 	// 15 minutes after the last such request, the rules count again
@@ -274,7 +274,7 @@ func TestRoutingDownPausesNoHost(t *testing.T) {
 	if RoutingDown(evs, seen, now) != 0 {
 		t.Fatal("still down after 15 minutes")
 	}
-	if ds := Evaluate(Input{Now: now, Events: evs, Settings: st, Seen: seen}); len(ds) == 0 {
+	if ds := reached(Input{Now: now, Events: evs, Settings: st, Seen: seen}); len(ds) == 0 {
 		t.Fatalf("rules did not come back: %+v", ds)
 	}
 }

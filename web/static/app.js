@@ -922,7 +922,6 @@ async function loadSettings() {
     f.webCodes.value = (s.webCodes || []).join(", ");
     f.dryRun.checked = s.dryRun;
     f.escalate.checked = s.escalate;
-    for (const r of f.querySelectorAll('input[name="triage"]')) r.checked = r.value === (s.triage || "trial");
     f.updateCheck.checked = !s.noUpdateCheck;
     f.learnAuto.checked = !!s.learnAuto;
     const off = new Set(s.rulesOff || []);
@@ -935,7 +934,7 @@ async function loadSettings() {
 $("#settings").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = ev.target;
-  const body = { dryRun: f.dryRun.checked, escalate: f.escalate.checked, learnAuto: f.learnAuto.checked, noUpdateCheck: !f.updateCheck.checked, triage: f.querySelector('input[name="triage"]:checked')?.value || "trial",
+  const body = { dryRun: f.dryRun.checked, escalate: f.escalate.checked, learnAuto: f.learnAuto.checked, noUpdateCheck: !f.updateCheck.checked,
     webCodes: f.webCodes.value.split(",").map((x) => x.trim()).filter(Boolean).map(Number) };
   for (const k of LISTS) body[k] = f[k].value.split("\n").filter((x) => x.trim());
   for (const k of THRESHOLDS) body[k] = { count: Number(f[k + ".count"].value), minutes: Number(f[k + ".minutes"].value) };
@@ -1583,7 +1582,7 @@ async function loadReview() {
   $("#triageMode").innerHTML = r.mode === "on" ? `Triage is on. In the last 7 days it ${sum}.`
     : r.mode === "trial" ? `Triage is in trial: it decides nothing, it notes what it would do. In the last 7 days it would have ${sum}. Turn it on in Settings, under Enforcement.`
     : "Triage is off: the rules ban as they always did. Turn it on in Settings, under Enforcement.";
-  $("#triageLogTitle").textContent = r.mode === "trial" ? "What Triage would have done, last 7 days" : "What Triage did, last 7 days";
+  $("#triageLogTitle").textContent = "What Triage did, last 7 days";
   $("#reviewCards").innerHTML = r.open.length ? r.open.map((x) => {
     const s = x.signs || {};
     const where = [x.country, x.owner ? `${x.owner} (${x.hosting ? "hosting network" : "home or mobile network"})` : ""].filter(Boolean).join(" · ");

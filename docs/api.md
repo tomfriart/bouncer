@@ -31,7 +31,7 @@ yet. It is tried again within 30 seconds.
 
 ## Lists in pages
 
-`bans`, `review`, `activity`, `neverban` and `shadow` answer one page when `offset` is given:
+`bans`, `review`, `activity` and `neverban` answer one page when `offset` is given:
 `{"items": [...], "total", "offset", "limit"}`. `limit` is 25 when left out and 200 at most. `q` searches
 (case ignored), `hours` (1 to 720) keeps the last hours. Without `offset` they answer as before.
 `export=csv` sends the whole filtered list as a CSV download instead of a page. A page of `review` also has
@@ -80,7 +80,7 @@ The page's choices bouncer keeps: `{"statsPeriod": "90", "activityKind": "", "ac
 `statsPeriod` is `24h`, `7`, `30`, `90`, `365` or `3650`; `activityView` and `logView` `plain` or `raw`; `activityKind` one of the Activity filters
 (`""` for everything); `logName` a log bouncer reads (`""` for the first). PUT takes the fields to
 change, checks them all before keeping any, and answers with all of them. For the new page: `theme` (`auto`, `light`
-or `dark`) and the rows per list `rowsBans`, `rowsReview`, `rowsActivity`, `rowsAddress`, `rowsNever`, `rowsShadow`
+or `dark`) and the rows per list `rowsBans`, `rowsReview`, `rowsActivity`, `rowsAddress`, `rowsNever`
 (`""` for the default, `25`, `50`, `100` or `200`).
 
 ### `GET /api/v1/logs`
@@ -124,7 +124,7 @@ logs a new event. 404 when it isn't in the list.
 `open`: reviews waiting for a decision, with `network`, `created`, `rule`, `reason`, `why`, `evidence`,
 `signs` (`verdict`, `why`, `personSigns`, `botSigns`), `country`, `owner`, `hosting` and `requests`
 (`time`, `host`, `path`, `method`, `status`, `proto`, `ua`). `log`: Triage's verdicts of the last 7 days
-(in trial: what it would have done), newest first. `people`: addresses marked as people (`network`,
+newest first. `people`: addresses marked as people (`network`,
 `why`, `until`). `wrongBans`: wrong bans per rule in the last 90 days.
 
 ### `POST /api/v1/review`
@@ -140,7 +140,7 @@ ban for its rule. 404 when it isn't banned.
 
 Removes a person mark.
 
-`GET /api/v1/summary` carries `reviews`: how many wait. Settings carry `triage`: `off`, `trial` or `on`, and `engine`: `new` (the default) or `rules`, who decides; `triage` only applies with `rules`.
+`GET /api/v1/summary` carries `reviews`: how many wait. Since 0.26 the engine always weighs people and bots: the `triage` setting is ignored and `engine` can only be `new`.
 
 ## Bans
 
@@ -245,12 +245,6 @@ Every switch has three positions: `off` (nothing is banned; for everything, the 
 ### `PUT /api/v1/modes`
 
 `{"scope": "rule:ssh", "mode": "watch"}`. The older switches still work and are the same switches: dry run is `all` in Watch, `POST /api/v1/power` is `all` Off (turning it on goes back to the mode before), `rulesOff` and `rulesWatch` in the settings are the rules, and a service's `bouncer` switch is its ports' Watch.
-
-## The engine that watches
-
-### `GET /api/v1/shadow?days=1`
-
-`{"diffs": [{"day", "network", "old", "new", "oldWhy", "newWhy", "score", "first", "last"}]}`: the addresses where the new engine and the rules decided differently (the one the `engine` setting doesn't name bans nothing), last seen in the given days (1 to 30). `old` is `ban`, `review` or `leave`; `new` is `ban`, `review`, `spared`, `watching` or `never`; `score` is its bot evidence (100 bans).
 
 ## Services
 

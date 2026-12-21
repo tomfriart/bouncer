@@ -92,8 +92,7 @@ type Engine struct {
 	Hosting func(ip string) bool
 	// Triage: what each address did lately, for telling people from bots; nil: nothing known
 	Triage        *triage.Profiles
-	shadowSt      shadowState // where the engines disagree (shadow.go)
-	recordAt      int64       // when the scores were last noted on the address records
+	recordAt      int64 // when the scores were last noted on the address records
 	judgedMu      sync.Mutex
 	lastJudged    map[string]*judged // the last round's judgements, for the address page
 	reviewAlertAt int64              // when the last review message went out
@@ -244,13 +243,9 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	}
 	e.routingDown.Store(detect.RoutingDown(evs, seen, now))
 	hostingNet := func(p netip.Prefix) bool { return e.hosting(p.Addr().String()) }
-	in := detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count, Hosting: hostingNet, UsedPath: e.Paths.UsedByOthers, Regular: e.personOrRegular(now)}
-	mode := triageMode(st)
-	if mode == triage.On {
-		in.Judge = e.judge(st, now)
-	}
+	in := detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count, Hosting: hostingNet, UsedPath: e.Paths.UsedByOthers}
 	// traffic of services with bouncer off, or from before it was turned on
-	// again, never bans: the rules run without it, and what they would ban
+	// again, never bans: the engine judges without it, and what it would ban
 	// with it is listed
 	e.closeSettled(infos, allow, now)
 	use := e.enforced(svc)
@@ -263,39 +258,29 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 		}
 		in.Events = kept
 	}
-	ds := detect.Evaluate(in) // the old rules
-	switch {
-	case !st.RulesDecide(): // the new engine decides; Triage is part of it
-	case mode == triage.Trial: // what Triage would do; the rules ban as they always did
-		shadow := in
-		shadow.Judge = e.judge(st, now)
-		trial := detect.Evaluate(shadow)
-		trial = append(trial, e.strays(st, evs, infos, allow, trial, use, now)...)
-		e.logVerdicts(trial, triage.Trial, now)
-	case mode == triage.On:
-		ds = append(ds, e.strays(st, evs, infos, allow, ds, use, now)...)
-	}
-	// the new engine; the one that doesn't decide watches beside the other
-	js, jerr := e.judgeRound(st, in, evs, infos, allow, ds, use, now)
+	// the engine; a fault in it bans nothing this round
+	js, jerr := e.judgeRound(st, in, evs, infos, allow, use, now)
+	var live []detect.Decision
 	if jerr == nil {
 		e.judgedMu.Lock()
 		e.lastJudged = js
 		e.judgedMu.Unlock()
-	}
-	live := ds
-	switch {
-	case jerr == nil:
-		e.shadow(ds, js, now)
-		if !st.RulesDecide() {
-			live = newDecisions(js, now)
-		}
-	case !st.RulesDecide() && mode != triage.On: // the rules stand in, with the stray pages the new engine bans for
-		live = append(slices.Clone(ds), e.strays(st, evs, infos, allow, ds, use, now)...)
+		live = newDecisions(js, now)
 	}
 	e.offHits = nil
 	heard := heardOnly(evs, e.silent(svc)) // a service Off isn't judged at all, nor listed
-	if use != nil && len(in.Events) != len(heard) {
-		e.offHits = e.offOnly(detect.Evaluate(detect.Input{Now: now, Events: heard, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count, Hosting: hostingNet, UsedPath: e.Paths.UsedByOthers, Regular: e.personOrRegular(now)}), live, evs, use, svc)
+	if use != nil && jerr == nil && len(in.Events) != len(heard) {
+		hin := in
+		hin.Events = heard
+		var heardUse func(detect.Stored) bool // a stray page of a service that is Off isn't judged either
+		if silent := e.silent(svc); silent != nil {
+			heardUse = func(ev detect.Stored) bool { return !silent(ev) }
+		}
+		if hj, err := e.judgeSafe(st, hin, e.strays(st, heard, infos, allow, nil, heardUse, now), now); err == nil {
+			e.offHits = e.offOnly(newDecisions(hj, now), live, evs, use, svc)
+		} else {
+			e.Log.Error("the engine failed on the off-service list", "err", err)
+		}
 	}
 	// turned off (or unsure): list what would be banned, as in dry run
 	off, oerr := e.offState()
@@ -341,11 +326,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 			}
 		} else if listOnly {
 			e.pending = append(e.pending, d)
-			seen, _ := e.St.HasDecision(d.Network, d.Reason, false)
-			if !st.RulesDecide() { // the new engine's reasons carry the counts
-				seen = e.St.HasListed(d.Network, d.Rule)
-			}
-			if seen {
+			if e.St.HasListed(d.Network, d.Rule) { // its reasons carry the counts: listed once per rule
 				continue
 			}
 		} else {
@@ -376,7 +357,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 		}
 		out = append(out, d)
 	}
-	if (mode == triage.On || !st.RulesDecide()) && !listOnly {
+	if !listOnly {
 		e.logVerdicts(live, triage.On, now)
 	}
 	for _, ev := range evs {
@@ -394,7 +375,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	return out, nil
 }
 
-// OffHit is what the rules would ban but for services with bouncer off.
+// OffHit is what the engine would ban but for services with bouncer off.
 type OffHit struct {
 	store.Decision
 	Services []string `json:"services"` // the services with bouncer off whose traffic counted
@@ -478,7 +459,7 @@ func (e *Engine) offOnly(all []detect.Decision, ds []detect.Decision, evs []dete
 	}
 	var out []OffHit
 	for _, d := range all {
-		if made[d.Network] || d.Protected != "" {
+		if made[d.Network] || d.Protected != "" || d.Review != "" { // spared or a review: no ban either way
 			continue
 		}
 		h := OffHit{Decision: store.Decision{Decision: d}}
@@ -752,8 +733,7 @@ func (e *Engine) summary(since int64, save bool) alerts.Summary {
 	}
 	sort.Slice(s.Bans, func(i, j int) bool { return s.Bans[i].Network < s.Bans[j].Network })
 	s.Blocking = e.BlockingSince(since)
-	s.Triage = e.triageLine(st, since)
-	s.Shadow = e.shadowReport(since)
+	s.Triage = e.triageLine(since)
 
 	protected := map[string]int{} // network → index in s.Protected
 	for _, d := range ds {

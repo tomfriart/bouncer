@@ -35,7 +35,7 @@ func eval(t *testing.T, evs []Stored, bans []BanInfo, mod func(*Settings)) []Dec
 	if mod != nil {
 		mod(&st)
 	}
-	return Evaluate(Input{Now: now, Events: evs, Bans: bans, Settings: st})
+	return reached(Input{Now: now, Events: evs, Bans: bans, Settings: st})
 }
 
 func one(t *testing.T, ds []Decision, network, rule string) Decision {
@@ -265,7 +265,7 @@ func servedAt(times map[string][]int64) func(netip.Prefix, int64, int64) int {
 func evalServed(evs []Stored, served func(netip.Prefix, int64, int64) int) []Decision {
 	st := DefaultSettings
 	st.DryRun = false
-	return Evaluate(Input{Now: now, Events: evs, Settings: st, Served: served})
+	return reached(Input{Now: now, Events: evs, Settings: st, Served: served})
 }
 
 // Refused requests ban only when they are most of what the address asked for:
@@ -425,11 +425,11 @@ func TestRangeHostingOnly(t *testing.T) {
 		bans = append(bans, BanInfo{Network: fmt.Sprintf("198.51.100.%d/32", i), Source: "rule", Created: now - 86400, Active: true})
 	}
 	in := Input{Now: now, Bans: bans, Settings: DefaultSettings, Hosting: func(p netip.Prefix) bool { return false }}
-	if ds := Evaluate(in); len(ds) != 0 {
+	if ds := reached(in); len(ds) != 0 {
 		t.Fatalf("home range banned: %+v", ds)
 	}
 	in.Hosting = func(p netip.Prefix) bool { return p.Contains(netip.MustParseAddr("198.51.100.1")) }
-	if ds := Evaluate(in); len(ds) != 1 || ds[0].Network != "198.51.100.0/24" {
+	if ds := reached(in); len(ds) != 1 || ds[0].Network != "198.51.100.0/24" {
 		t.Fatalf("hosting range: %+v", ds)
 	}
 }
@@ -442,68 +442,8 @@ func TestProbeUsedPath(t *testing.T) {
 	b.burst(1, 0, event.Probe, "203.0.113.6", same("/.env"))
 	in := Input{Now: now, Events: b.evs, Settings: DefaultSettings,
 		UsedPath: func(path, ip string) bool { return path == "/admin/login" || path == "/.env" }}
-	ds := Evaluate(in)
+	ds := reached(in)
 	if len(ds) != 1 || ds[0].Network != "203.0.113.6/32" {
 		t.Fatalf("decisions %+v", ds)
-	}
-}
-
-// A regular visitor is not banned by the rules a real person can set off by
-// mistake, only by those that show a scanner.
-func TestRegularVisitor(t *testing.T) {
-	var b evb
-	b.burst(3, 60, event.NoHost, "203.0.113.5", same("old.example.org"))
-	b.burst(1, 0, event.Probe, "203.0.113.6", same("/.env"))
-	in := Input{Now: now, Events: b.evs, Settings: DefaultSettings,
-		Regular: func(k netip.Prefix) (string, bool) { return "regular visitor (answered on 5 days)", true }}
-	got := map[string]string{}
-	for _, d := range Evaluate(in) {
-		got[d.Network+" "+d.Rule] = d.Protected
-	}
-	if got["203.0.113.5/32 nohost"] != "regular visitor (answered on 5 days)" || got["203.0.113.6/32 probe"] != "" {
-		t.Fatalf("decisions %q", got)
-	}
-}
-
-// With a judge, an uncertain rule asks it: a person is spared, an unsure
-// address goes to review, a bot is banned with the judge's reason. Certain
-// rules don't ask.
-func TestJudge(t *testing.T) {
-	var b evb
-	b.burst(3, 60, event.NoHost, "203.0.113.5", same("old.example.org"))
-	b.burst(3, 60, event.NoHost, "203.0.113.7", same("old.example.org"))
-	b.burst(3, 60, event.NoHost, "203.0.113.8", same("old.example.org"))
-	b.burst(1, 0, event.Probe, "203.0.113.6", same("/.env"))
-	var asked []string
-	in := Input{Now: now, Events: b.evs, Settings: DefaultSettings,
-		Regular: func(k netip.Prefix) (string, bool) { t.Fatal("Regular asked with a judge"); return "", false },
-		Judge: func(k netip.Prefix, rule string, count, need int) Judgement {
-			asked = append(asked, fmt.Sprintf("%s %s %d/%d", k, rule, count, need))
-			switch k.Addr().String() {
-			case "203.0.113.5":
-				return Judgement{Verdict: "person", Why: "a person: logged in at Jellyfin", Signs: "{}"}
-			case "203.0.113.7":
-				return Judgement{Verdict: "unsure", Why: "no clear sign either way", Signs: "{}"}
-			}
-			return Judgement{Verdict: "bot", Why: "a bot: never HTTP/2, no User-Agent", Short: true, Signs: "{}"}
-		}}
-	got := map[string]Decision{}
-	for _, d := range Evaluate(in) {
-		got[d.Network] = d
-	}
-	if d := got["203.0.113.5/32"]; d.Protected != "a person: logged in at Jellyfin" || d.Verdict != "person" {
-		t.Fatalf("person %+v", d)
-	}
-	if d := got["203.0.113.7/32"]; d.Review != "no clear sign either way" || d.Protected != "" || d.Verdict != "unsure" {
-		t.Fatalf("unsure %+v", d)
-	}
-	if d := got["203.0.113.8/32"]; !strings.HasSuffix(d.Reason, "; a bot: never HTTP/2, no User-Agent") || !d.Short || d.Review != "" || d.Protected != "" {
-		t.Fatalf("bot %+v", d)
-	}
-	if d := got["203.0.113.6/32"]; d.Verdict != "" || d.Protected != "" {
-		t.Fatalf("probe asked the judge %+v", d)
-	}
-	if len(asked) != 3 || !strings.HasSuffix(asked[0], fmt.Sprintf(" nohost 3/%d", DefaultSettings.NoHost.Count)) {
-		t.Fatalf("asked %q", asked)
 	}
 }

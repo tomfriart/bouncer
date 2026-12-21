@@ -13,11 +13,10 @@ import (
 	"bouncer/verdict"
 )
 
-// The new engine (0.23 decides by default; Settings.Engine). Each round it
-// counts every rule's evidence in its window now (detect.Scores), adds
-// Triage's stray pages as certain evidence, weighs each address's signs and
-// decides with verdict.Decide. Its decisions go the same way as the rules'
-// did: bans, reviews, the spared list, Watch and the daily summary.
+// The engine (the only one since 0.26). Each round it counts every rule's
+// evidence in its window now (detect.Scores), adds Triage's stray pages as
+// certain evidence, weighs each address's signs and decides with
+// verdict.Decide: bans, reviews, the spared list, Watch and the daily summary.
 
 // judged is one network the new engine weighed in a round.
 type judged struct {
@@ -37,7 +36,6 @@ type evidence struct {
 // judgeAll weighs every network whose evidence could reach from (a score)
 // with the most bot signs, and the networks in also whatever their evidence.
 func (e *Engine) judgeAll(st store.Settings, in detect.Input, strays []detect.Decision, from int, also []string, now int64) map[string]*judged {
-	in.Judge = nil
 	byNet := map[string][]evidence{}
 	for _, s := range detect.Scores(in) {
 		byNet[s.Network] = append(byNet[s.Network], evidence{verdict.Evidence{Rule: s.Rule, Certain: detect.CertainRules[s.Rule],
@@ -204,21 +202,28 @@ const (
 	recordFrom  = 50 // the score from which an address gets a record
 )
 
-// judgeRound runs the new engine on a round: its verdicts on the networks it
-// would act on and on the ones the old rules decided about ds. Every
-// recordEvery seconds it notes the scores on the address records too. A
-// fault in it is an error: the rules decide that round.
-func (e *Engine) judgeRound(st store.Settings, in detect.Input, evs []detect.Stored, infos []detect.BanInfo, allow []string, ds []detect.Decision, use func(detect.Stored) bool, now int64) (js map[string]*judged, err error) {
+// judgeSafe judges a round's networks that reach 100; a fault in the engine
+// is an error, not a crash.
+func (e *Engine) judgeSafe(st store.Settings, in detect.Input, strays []detect.Decision, now int64) (js map[string]*judged, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			e.Log.Error("new engine failed; the rules decide this round", "panic", fmt.Sprint(r))
-			js, err = nil, fmt.Errorf("new engine: %v", r)
+			js, err = nil, fmt.Errorf("engine: %v", r)
+		}
+	}()
+	return e.judgeAll(st, in, strays, 100, nil, now), nil
+}
+
+// judgeRound runs the engine on a round: its verdicts on the networks it
+// would act on. Every recordEvery seconds it notes the scores on the address
+// records too. A fault in it is an error: nothing is banned that round.
+func (e *Engine) judgeRound(st store.Settings, in detect.Input, evs []detect.Stored, infos []detect.BanInfo, allow []string, use func(detect.Stored) bool, now int64) (js map[string]*judged, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			e.Log.Error("the engine failed; nothing is banned this round", "panic", fmt.Sprint(r))
+			js, err = nil, fmt.Errorf("engine: %v", r)
 		}
 	}()
 	var also []string
-	for _, d := range ds {
-		also = append(also, d.Network)
-	}
 	from := 100
 	record := now-e.recordAt >= recordEvery
 	if record {

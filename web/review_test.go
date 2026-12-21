@@ -30,7 +30,7 @@ func TestReviewAPI(t *testing.T) {
 		} `json:"open"`
 	}
 	v.get(t, "/api/v1/review", &got)
-	if got.Mode != "trial" || len(got.Open) != 2 || len(got.Open[0].Requests) != 1 || got.Open[0].Requests[0].Path != "/x" ||
+	if got.Mode != "on" || len(got.Open) != 2 || len(got.Open[0].Requests) != 1 || got.Open[0].Requests[0].Path != "/x" ||
 		got.Open[0].Requests[0].Status != 404 || got.Open[0].Requests[0].UA != "Mozilla/5.0 (iPhone)" || string(got.Open[0].Signs) == "" {
 		t.Fatalf("review %+v", got)
 	}

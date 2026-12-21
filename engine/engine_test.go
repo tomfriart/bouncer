@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -103,9 +102,6 @@ func setup(t *testing.T, dryRun bool) *env {
 	t.Cleanup(func() { st.Close() })
 	s, _ := st.Settings()
 	s.DryRun = dryRun
-	if e := os.Getenv("BOUNCER_TEST_ENGINE"); e != "" { // CI runs the tests again with the rules deciding
-		s.Engine = e
-	}
 	st.SaveSettings(s)
 	v := &env{st: st, src: &fakeSource{name: "sshd"}, fw: &fakeRunner{}, now: 1_800_000_000, ctx: context.Background()}
 	sent := []sentMsg{}

@@ -22,8 +22,7 @@ jobs:
           if [ -n "$unformatted" ]; then echo "not gofmt-formatted:"; echo "$unformatted"; exit 1; fi
       - run: go vet ./...
       - run: go test -race ./...
-      - run: BOUNCER_TEST_ENGINE=rules go test ./engine/ # the rules still decide as before
       - name: page scripts parse
-        run: node --check web/static/app.js && node --check web/static/plainlog.js
+        run: node --check web/static/app.js && node --check web/static/plainlog.js && for f in web/static/new/*.js; do node --check "$f"; done
       - name: plain log view
         run: node --test web/plainlog_test.js

@@ -423,12 +423,7 @@
       <legend>Enforcement</legend>
       <label class="check"><input name="dryRun" type="checkbox"> Dry run: rules only list what they would ban</label>
       <p class="muted">Bans you add by hand and the blocklists always take effect.</p>
-      <p>Triage tells people from bots when a rule that needs a count trips:</p>
-      <p class="radios" role="radiogroup" aria-label="Triage">
-        <label class="check"><input type="radio" name="triage" value="off"> Off: the rules ban as before</label>
-        <label class="check"><input type="radio" name="triage" value="trial"> Trial: the rules ban as before; the Review tab shows what Triage would do</label>
-        <label class="check"><input type="radio" name="triage" value="on"> On: bots are banned, people spared, the rest go to the Review tab</label>
-      </p>
+      <p class="muted">Triage always tells people from bots: bots are banned, people spared, the rest go to the Review tab.</p>
       <label class="check"><input name="updateCheck" type="checkbox"> Tell me when a newer bouncer is out (asks GitHub 4 times a day)</label>
     </fieldset>
     <p class="muted">Untick a rule to switch it off; its numbers are kept. A count of 0 also turns a rule off.</p>

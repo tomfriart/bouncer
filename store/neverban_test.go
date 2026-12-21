@@ -20,7 +20,8 @@ func old020(t *testing.T, path string) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + `CREATE TABLE allow(network TEXT PRIMARY KEY, note TEXT, on_ INTEGER);
+CREATE TABLE people(network TEXT PRIMARY KEY, why TEXT NOT NULL, until INTEGER NOT NULL);`); err != nil { // with 0.19's tables, gone from the schema in 0.26
 		t.Fatal(err)
 	}
 	if err := migrate(db, upgrades[:2]); err != nil {

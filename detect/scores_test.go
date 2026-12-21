@@ -42,10 +42,6 @@ func TestScores(t *testing.T) {
 			t.Errorf("a banned address scored: %+v", s)
 		}
 	}
-	// Evaluate is unchanged by it: the same decisions either way.
-	if d := Evaluate(Input{Now: now, Events: b.evs, Settings: st}); len(d) == 0 {
-		t.Error("no decisions")
-	}
 }
 
 // Multi counts different kinds of attack: one kind is none of it.

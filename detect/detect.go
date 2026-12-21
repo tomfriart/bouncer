@@ -40,11 +40,10 @@ type Settings struct {
 	RangeDays  int       `json:"rangeDays"`
 	// Escalate: rule bans last FirstDays, then SecondDays when the address comes back, then for good
 	Escalate bool `json:"escalate"`
-	// Triage: "off", "trial" or "on" (see package triage); "": trial. Only
-	// with Engine "rules".
+	// Triage: ignored since 0.26 (the engine always weighs people and bots);
+	// kept so older settings still load.
 	Triage string `json:"triage"`
-	// Engine: who decides. "new" (the default, 0.23): the new engine, the old
-	// rules watching beside it; "rules": the rules, the new engine watching.
+	// Engine: "new", the only one left since 0.26.
 	Engine string `json:"engine"`
 	// BotSigns: how much bot signs weigh in the new engine: less, normal or more.
 	BotSigns string `json:"botSigns"`
@@ -162,25 +161,7 @@ type Input struct {
 	// UsedPath says whether sites answered a path for other visitors (the site
 	// has it); a probe for one doesn't count, unless it is a hidden file; nil: none
 	UsedPath func(path, ip string) bool
-	// Regular says whether an address group is a regular visitor of the sites,
-	// and why: those aren't banned by the uncertain rules (UncertainRules); nil: none
-	Regular func(k netip.Prefix) (string, bool)
-	// Judge, when set, decides about an uncertain rule's address instead of
-	// Regular (Triage): count is what the rule saw, need its count
-	Judge func(k netip.Prefix, rule string, count, need int) Judgement
 }
-
-// Judgement is Triage's answer: Verdict "bot", "person" or "unsure".
-type Judgement struct {
-	Verdict, Why string
-	Short        bool   // a judgement call: the short ban lengths
-	Signs        string // the signs both ways, as JSON
-}
-
-// UncertainRules can be set off by a real person by mistake: refused requests,
-// failed logins, unknown names, several kinds. A regular visitor isn't banned
-// by them. The others show a scanner.
-var UncertainRules = map[string]bool{"web": true, "burst": true, "login": true, "nohost": true, "owndomain": true, "multi": true}
 
 // RoutingPause: how long the unknown-name rules wait after a known site last
 // found no route
@@ -246,10 +227,7 @@ type evaluator struct {
 	in      Input
 	active  []netip.Prefix
 	pardons []pardon
-	decided []netip.Prefix        // decisions that ban: nothing inside them is decided again
-	noted   map[netip.Prefix]bool // spared or sent to review: noted once, other rules still run
-	out     []Decision
-	scores  *[]Score // Scores: what each rule sees in its window now, instead of decisions
+	scores  *[]Score // what each rule sees in its window now
 }
 
 // Key is the group the rules count an address in: IPv4 alone, IPv6 by its /64.
@@ -295,53 +273,6 @@ func covers(list []netip.Prefix, p netip.Prefix) bool {
 	return false
 }
 
-func (e *evaluator) add(p netip.Prefix, rule, setting, reason string, ev []Stored, count, need int) {
-	if covers(e.active, p) || covers(e.decided, p) {
-		return
-	}
-	ids := make([]int64, len(ev))
-	for i, x := range ev {
-		ids[i] = x.ID
-	}
-	why, _ := Protected(p.String(), e.in.Allow)
-	d := Decision{Time: e.in.Now, Network: p.String(), Rule: rule, Setting: setting, Reason: reason, EvidenceIDs: ids}
-	switch {
-	case why != "" || !UncertainRules[rule]:
-	case e.in.Judge != nil:
-		j := e.in.Judge(p, rule, count, need)
-		d.Verdict, d.Signs = j.Verdict, j.Signs
-		switch j.Verdict {
-		case "person":
-			why = j.Why
-		case "bot":
-			d.Reason += "; " + j.Why
-			d.Short = j.Short
-		default:
-			d.Review = j.Why
-		}
-	case e.in.Regular != nil:
-		if r, ok := e.in.Regular(p); ok {
-			why = r
-		}
-	}
-	d.Protected = why
-	if why == "" && d.Review == "" {
-		e.decided = append(e.decided, p)
-	} else if e.noted[p] { // already noted: a certain rule may still ban it
-		return
-	} else {
-		if e.noted == nil {
-			e.noted = map[netip.Prefix]bool{}
-		}
-		e.noted[p] = true
-	}
-	e.out = append(e.out, d)
-}
-
-// Evaluate returns decisions for networks that are not banned yet; those it
-// would ban but may not carry Protected.
-func Evaluate(in Input) []Decision { return evaluate(in, nil) }
-
 // Scores returns, for every address group not banned yet, what each rule
 // counts in its window ending now (the new engine's evidence). Ranges count
 // as reached.
@@ -351,7 +282,7 @@ func Scores(in Input) []Score {
 	return out
 }
 
-func evaluate(in Input, scores *[]Score) []Decision {
+func evaluate(in Input, scores *[]Score) {
 	e := &evaluator{in: in, scores: scores}
 	for _, b := range in.Bans {
 		p, err := ParsePrefix(b.Network)
@@ -366,12 +297,6 @@ func evaluate(in Input, scores *[]Score) []Decision {
 	}
 	st := in.Settings
 	e.ranges()
-	if scores != nil { // a range reached is reached
-		for _, d := range e.out {
-			*scores = append(*scores, Score{Network: d.Network, Rule: d.Rule, Setting: d.Setting, Count: st.RangeIPs, Need: st.RangeIPs, Reason: d.Reason})
-		}
-		e.out = nil
-	}
 
 	evs := append([]Stored(nil), in.Events...)
 	sort.SliceStable(evs, func(i, j int) bool {
@@ -518,41 +443,21 @@ func evaluate(in Input, scores *[]Score) []Decision {
 			if r.th.Count <= 0 || r.th.Minutes <= 0 || st.Off(r.setting) {
 				continue
 			}
-			if scores != nil {
-				var accept func([]Stored) bool
-				win := int64(r.th.Minutes) * 60
-				if r.accept != nil {
-					accept = func(w []Stored) bool { return r.accept(k, w, win) }
-				}
-				e.score(k, r.name, r.setting, r.evs(k), win, r.th.Count, r.key, accept, func(w []Stored, n int) string { return ruleReason(r.name, r.format, r.both, r.th.Minutes, w, n) })
-				continue
-			}
 			var accept func([]Stored) bool
+			win := int64(r.th.Minutes) * 60
 			if r.accept != nil {
-				win := int64(r.th.Minutes) * 60
 				accept = func(w []Stored) bool { return r.accept(k, w, win) }
 			}
-			w, n := window(r.evs(k), int64(r.th.Minutes)*60, r.th.Count, r.key, accept)
-			if w == nil {
-				continue
-			}
-			e.add(k, r.name, r.setting, ruleReason(r.name, r.format, r.both, r.th.Minutes, w, n), w, max(n, countSince(r.evs(k), in.Now-int64(r.th.Minutes)*60, r.key)), r.th.Count)
+			e.score(k, r.name, r.setting, r.evs(k), win, r.th.Count, r.key, accept, func(w []Stored, n int) string { return ruleReason(r.name, r.format, r.both, r.th.Minutes, w, n) })
 		}
 		if b := st.Burst; b.Count > 0 && b.Seconds > 0 && !st.Off("burst") {
 			win := int64(b.Seconds)
 			accept := func(w []Stored) bool { return refusedOver(in.Served, 2)(k, w, win) } // a page with missing images loads others too
-			if scores != nil {
-				e.score(k, "burst", "burst", refused(k), win, b.Count, nil, accept, func(_ []Stored, n int) string {
-					return singular(fmt.Sprintf("%d refused web requests within %d seconds", n, b.Seconds))
-				})
-				continue
-			}
-			if w, n := window(refused(k), win, b.Count, nil, accept); w != nil {
-				e.add(k, "burst", "burst", singular(fmt.Sprintf("%d refused web requests within %d seconds", n, b.Seconds)), w, max(n, countSince(refused(k), in.Now-win, nil)), b.Count)
-			}
+			e.score(k, "burst", "burst", refused(k), win, b.Count, nil, accept, func(_ []Stored, n int) string {
+				return singular(fmt.Sprintf("%d refused web requests within %d seconds", n, b.Seconds))
+			})
 		}
 	}
-	return e.out
 }
 
 // ruleReason is a rule's sentence for a window and its count.
@@ -630,43 +535,6 @@ func scanPort(d string) (string, uint16, bool) {
 	return proto, uint16(n), true
 }
 
-// window finds the first stretch shorter than win holding count events (with
-// key: count different keys) for which accept (when set) holds, and returns it
-// with the number counted.
-func window(evs []Stored, win int64, count int, key func(Stored) string, accept func([]Stored) bool) ([]Stored, int) {
-	if len(evs) < count {
-		return nil, 0
-	}
-	if key == nil {
-		seen := 0
-		for i, j := 0, 0; j < len(evs); j++ {
-			seen++
-			for evs[j].Time-evs[i].Time >= win {
-				seen--
-				i++
-			}
-			if seen >= count && (accept == nil || accept(evs[i:j+1])) {
-				return evs[i : j+1], seen
-			}
-		}
-		return nil, 0
-	}
-	seen := map[string]int{}
-	for i, j := 0, 0; j < len(evs); j++ {
-		seen[key(evs[j])]++
-		for evs[j].Time-evs[i].Time >= win {
-			if seen[key(evs[i])]--; seen[key(evs[i])] == 0 {
-				delete(seen, key(evs[i]))
-			}
-			i++
-		}
-		if len(seen) >= count && (accept == nil || accept(evs[i:j+1])) {
-			return evs[i : j+1], len(seen)
-		}
-	}
-	return nil, 0
-}
-
 // ranges bans a /24 in which several single addresses got a rule ban recently.
 func (e *evaluator) ranges() {
 	st := e.in.Settings
@@ -700,8 +568,9 @@ func (e *evaluator) ranges() {
 		if e.in.Hosting != nil && !e.in.Hosting(g) {
 			continue
 		}
-		if n := len(groups[g]); n >= st.RangeIPs {
-			e.add(g, "range", "range", fmt.Sprintf("%d banned addresses in this /24 within %d days", n, st.RangeDays), nil, n, st.RangeIPs)
+		if n := len(groups[g]); n >= st.RangeIPs && !covers(e.active, g) { // a range reached is reached
+			*e.scores = append(*e.scores, Score{Network: g.String(), Rule: "range", Setting: "range", Count: st.RangeIPs, Need: st.RangeIPs,
+				Reason: fmt.Sprintf("%d banned addresses in this /24 within %d days", n, st.RangeDays)})
 		}
 	}
 }
@@ -772,29 +641,5 @@ func hiddenFile(path string) bool {
 	return false
 }
 
-// countSince counts events from a time on.
-// countSince counts events since a time; with key, the distinct keys (as the rule counts).
-func countSince(evs []Stored, since int64, key func(Stored) string) int {
-	n, seen := 0, map[string]bool{}
-	for _, e := range evs {
-		if e.Time < since {
-			continue
-		}
-		if key == nil {
-			n++
-		} else if k := key(e); !seen[k] {
-			seen[k] = true
-			n++
-		}
-	}
-	return n
-}
-
-// The engines (Settings.Engine).
-const (
-	EngineNew   = "new"
-	EngineRules = "rules"
-)
-
-// RulesDecide: the old rules decide, the new engine watches.
-func (s Settings) RulesDecide() bool { return s.Engine == EngineRules }
+// EngineNew is the only engine left (Settings.Engine; the rules engine went in 0.26).
+const EngineNew = "new"

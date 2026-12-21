@@ -276,27 +276,3 @@ func TestFormatSummaryTriage(t *testing.T) {
 		t.Fatalf("text\n%s", text)
 	}
 }
-
-func TestFormatSummaryShadow(t *testing.T) {
-	s := Summary{Active: 3, Shadow: &ShadowReport{Total: 12, Lines: []string{"203.0.113.5: old ban, new review (certain: probe; but person signs)"}}}
-	title, text := FormatSummary(s)
-	if title == "" {
-		t.Fatal("a summary with only disagreements isn't sent")
-	}
-	for _, w := range []string{"New engine (watching, bans nothing): 12 addresses where it decides differently", "203.0.113.5: old ban, new review", "and 11 more", "/api/v1/shadow"} {
-		if !strings.Contains(text, w) {
-			t.Errorf("no %q in:\n%s", w, text)
-		}
-	}
-	_, text = FormatSummary(Summary{Active: 3, Bans: []SummaryBan{{Network: "198.51.100.1/32", Rule: "ssh"}}, Shadow: &ShadowReport{}})
-	if !strings.Contains(text, "New engine (watching, bans nothing): agrees with the old one") {
-		t.Errorf("no agreement line:\n%s", text)
-	}
-}
-
-func TestFormatSummaryRulesWatching(t *testing.T) {
-	_, text := FormatSummary(Summary{Active: 3, Shadow: &ShadowReport{Watching: "rules", Total: 2, Lines: []string{"a", "b"}}})
-	if !strings.Contains(text, "Old rules (watching, ban nothing): 2 addresses where they decide differently") {
-		t.Errorf("no rules line:\n%s", text)
-	}
-}

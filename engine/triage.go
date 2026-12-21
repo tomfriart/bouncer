@@ -20,61 +20,12 @@ const reviewEvery = 600
 // PersonDays: how long "It's a person" protects an address.
 const PersonDays = 90
 
-func triageMode(st store.Settings) string {
-	switch st.Triage {
-	case triage.Off, triage.On:
-		return st.Triage
-	}
-	return triage.Trial
-}
-
 // personOrRegular spares an address the owner marked as a person, or a
 // regular visitor, from the uncertain rules (detect.Input.Regular).
 func (e *Engine) personOrRegular(now int64) func(netip.Prefix) (string, bool) {
 	return func(k netip.Prefix) (string, bool) {
 		h, ok := e.personOrRegularHit(k, now)
 		return h.Why, ok
-	}
-}
-
-// facts gathers what Triage weighs about an address group.
-func (e *Engine) facts(st store.Settings, k netip.Prefix, now int64) triage.Facts {
-	addr := k.Addr().String()
-	f := triage.Facts{}
-	if e.Triage != nil {
-		f.Profile = e.Triage.Get(k, now)
-	}
-	f.Hosting = e.hosting(addr)
-	if e.Owner != nil {
-		f.Owner = e.Owner(addr)
-	}
-	if e.Served != nil {
-		f.Regular, _ = e.Served.Regular(k)
-	}
-	f.Marked, _ = e.St.Marked(k.String(), now)
-	evs, _ := e.St.Events(store.EventQuery{Network: k.String(), Since: now - triage.Window, NoRaw: true})
-	var names []string
-	for _, ev := range evs {
-		switch {
-		case ev.Kind == event.Scan || ev.Kind == event.SSH:
-			f.ScanOrSSH = true
-		case ev.Kind == event.NoHost && ev.Time >= now-3600 && triage.Own(ev.Detail, st.OwnDomains) && !slices.Contains(names, ev.Detail):
-			names = append(names, ev.Detail)
-		}
-	}
-	f.UnknownNames = len(names)
-	return f
-}
-
-// judge is detect.Input.Judge: Triage's verdict on an uncertain rule's address.
-func (e *Engine) judge(st store.Settings, now int64) func(netip.Prefix, string, int, int) detect.Judgement {
-	return func(k netip.Prefix, rule string, count, need int) detect.Judgement {
-		f := e.facts(st, k, now)
-		f.Count, f.Need = count, need
-		f.Reviewing = e.St.Reviewing(k.String())
-		r := triage.Judge(f)
-		signs, _ := json.Marshal(r)
-		return detect.Judgement{Verdict: string(r.Verdict), Why: r.Why, Short: r.Short, Signs: string(signs)}
 	}
 }
 
@@ -260,12 +211,8 @@ func (e *Engine) sendReview(ctx context.Context, m *reviewMsg) {
 }
 
 // triageLine sums up Triage's day for the morning summary.
-func (e *Engine) triageLine(st store.Settings, since int64) string {
-	mode := triageMode(st)
-	if mode == triage.Off {
-		return ""
-	}
-	l, _ := e.St.TriageLog(since, mode)
+func (e *Engine) triageLine(since int64) string {
+	l, _ := e.St.TriageLog(since, triage.On)
 	n := map[string]int{}
 	for _, x := range l {
 		n[x.Verdict]++
@@ -276,13 +223,6 @@ func (e *Engine) triageLine(st store.Settings, since int64) string {
 			return "1 " + one
 		}
 		return fmt.Sprintf("%d %s", c, many)
-	}
-	if mode == triage.Trial {
-		if len(l) == 0 {
-			return ""
-		}
-		return fmt.Sprintf("Triage (trial) would have: %s, %s, %s", pl(n["bot"], "bot banned", "bots banned"),
-			pl(n["person"], "person spared", "people spared"), pl(n["unsure"], "address to review", "addresses to review"))
 	}
 	if len(l) == 0 && len(open) == 0 {
 		return ""

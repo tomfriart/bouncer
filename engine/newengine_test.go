@@ -108,22 +108,6 @@ func TestNewEngineRuleWatch(t *testing.T) {
 	}
 }
 
-// The rules can decide again: one setting, and the marked person with a
-// probe is banned as before.
-func TestEngineBackToRules(t *testing.T) {
-	v := setup(t, false)
-	useEngine(t, v, "rules")
-	v.st.MarkPerson("203.0.113.7/32", "you marked it as a person", v.now+86400)
-	v.probe("203.0.113.7")
-	v.round(t)
-	if b, _ := v.st.BanByNetwork("203.0.113.7/32"); b == nil || !b.Active {
-		t.Fatal("the rules didn't ban")
-	}
-	if d := shadowDiffs(t, v); d["203.0.113.7/32"] != [2]string{"ban", "review"} {
-		t.Fatalf("disagreements %v", d)
-	}
-}
-
 // SSH tries from an address your sites answered 10 times: a review, where
 // the rules banned.
 func TestNewEngineWeakSignReviews(t *testing.T) {
