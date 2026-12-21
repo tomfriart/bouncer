@@ -28,22 +28,65 @@ function buckets(perDay) {
 }
 const label = (b) => b.from === b.to ? long(b.from) : `${long(b.from)} to ${long(b.to)}`;
 
-// a bar chart: each bar stacks its series from the bottom; series: [[name, colour, value(b)]]
+// a round top for the scale and its step: 0, 5, 10, 15, 20
+function scale(max) {
+  const raw = max / 4, p = 10 ** Math.floor(Math.log10(raw));
+  const step = Math.max(1, [1, 2, 5, 10].map((m) => m * p).find((x) => x >= raw));
+  return { step, top: step * Math.ceil(max / step) };
+}
+
+// a bar chart: each bar stacks its series from the bottom; series: [[name, colour, value(b)]].
+// A scale on the left; pointing at a bar (or tapping it) shows what it holds.
 function chart(name, bars, series) {
-  const max = Math.max(1, ...bars.map((b) => series.reduce((a, s) => a + s[2](b), 0)));
+  const total = (b) => series.reduce((a, s) => a + s[2](b), 0);
+  const { step, top } = scale(Math.max(1, ...bars.map(total)));
+  const ticks = [];
+  for (let v = 0; v <= top; v += step) ticks.push(v);
   const every = Math.ceil(bars.length / 10);
   const cols = `repeat(${bars.length}, minmax(0, 1fr))`, gap = bars.length > 31 ? "2px" : bars.length > 14 ? "6px" : "12px";
-  const text = bars.map((b) => short(b.from) + ": " + num(series.reduce((a, s) => a + s[2](b), 0))).join(", ");
-  return [
-    el("div", { role: "img", "aria-label": `${name}: ${text}`, style: `display: grid; grid-template-columns: ${cols}; gap: ${gap}; align-items: end; height: 200px` },
-      bars.map((b) => {
+  const text = bars.map((b) => short(b.from) + ": " + num(total(b))).join(", ");
+  const H = 200;
+
+  const tip = el("div", { class: "tip small", hidden: true });
+  let shown = -1;
+  const show = (i, col) => {
+    if (i === shown) return;
+    shown = i;
+    plot.querySelectorAll(".cbar.on").forEach((x) => x.classList.remove("on"));
+    col.classList.add("on");
+    const bar = bars[i], parts = series.filter((s) => s[2](bar) > 0);
+    tip.replaceChildren(el("div", { style: "font-weight: 600; margin-bottom: 4px" }, label(bar)),
+      ...(parts.length ? parts : [["nothing", "transparent", () => 0]]).map((s) => el("div", { class: "row", style: "gap: 8px; flex-wrap: nowrap" },
+        el("i", { style: `width: 10px; height: 10px; border-radius: 2px; background: ${s[1]}; flex: none` }), el("span", { style: "flex: 1" }, s[0]), el("b", {}, num(s[2](bar))))),
+      parts.length > 1 ? el("div", { class: "row", style: "gap: 8px; flex-wrap: nowrap; border-top: 1px solid var(--ln); margin-top: 4px; padding-top: 4px" },
+        el("span", { style: "flex: 1" }, "Total"), el("b", {}, num(total(bar)))) : null);
+    tip.hidden = false;
+    const x = (i + 0.5) / bars.length;
+    tip.style.left = x <= 0.5 ? `calc(${x * 100}% + 10px)` : "auto";
+    tip.style.right = x > 0.5 ? `calc(${(1 - x) * 100}% + 10px)` : "auto";
+  };
+  const hide = () => { shown = -1; tip.hidden = true; plot.querySelectorAll(".cbar.on").forEach((x) => x.classList.remove("on")); };
+
+  const plot = el("div", { style: `position: relative; height: ${H}px` },
+    ticks.map((v) => el("div", { "aria-hidden": "true", style: `position: absolute; left: 0; right: 0; bottom: ${(v / top) * 100}%; border-top: 1px ${v ? "dashed" : "solid"} var(--ln)` })),
+    el("div", { role: "img", "aria-label": `${name}: ${text}`, style: `position: absolute; inset: 0; display: grid; grid-template-columns: ${cols}; gap: ${gap}; align-items: end` },
+      bars.map((b, i) => {
         const parts = series.filter((s) => s[2](b) > 0);
-        return el("div", { class: "col", title: label(b) + "\n" + (parts.map((s) => `${s[0]}: ${num(s[2](b))}`).join("\n") || "none"), style: "gap: 2px; justify-content: flex-end; height: 100%" },
-          parts.slice().reverse().map((s, j) => el("i", { style: `display: block; height: ${(s[2](b) / max) * 100}%; min-height: 2px; background: ${s[1]}` + (j === 0 ? "; border-radius: 4px 4px 0 0" : "") })));
+        const col = el("div", { class: "col cbar", style: "gap: 2px; justify-content: flex-end; height: 100%; cursor: pointer",
+          onpointerenter: (e) => { if (e.pointerType === "mouse") show(i, col); },
+          onclick: () => (shown === i ? hide() : show(i, col)) },
+          parts.slice().reverse().map((s, j) => el("i", { style: `display: block; height: ${(s[2](b) / top) * 100}%; min-height: 2px; background: ${s[1]}` + (j === 0 ? "; border-radius: 4px 4px 0 0" : "") })));
+        return col;
       })),
-    el("div", { class: "small muted", "aria-hidden": "true", style: `display: grid; grid-template-columns: ${cols}; gap: ${gap}; text-align: center; white-space: nowrap` },
-      bars.map((b, i) => el("span", { style: "overflow: visible" }, i % every === 0 ? (b.from.length > 10 ? b.from.slice(11, 13) : bars.length <= 14 && b.from.slice(5, 7) === bars[0].from.slice(5, 7) ? String(Number(b.from.slice(8))) : short(b.from)) : ""))),
-  ];
+    tip);
+  plot.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") hide(); });
+
+  const axis = el("div", { "aria-hidden": "true", class: "small muted", style: `position: relative; height: ${H}px; min-width: ${num(top).length + 1}ch` },
+    ticks.map((v) => el("span", { style: `position: absolute; right: 0; bottom: ${(v / top) * 100}%; transform: translateY(50%); line-height: 1` }, num(v))));
+  const dates = el("div", { class: "small muted", "aria-hidden": "true", style: `display: grid; grid-template-columns: ${cols}; gap: ${gap}; white-space: nowrap` },
+    bars.map((b, i) => el("span", { style: i === bars.length - 1 && bars.length > 14 ? "display: flex; justify-content: flex-end" : "overflow: visible; text-align: center" }, // the last one ends at the edge
+      i % every === 0 || i === bars.length - 1 && bars.length > 14 && (bars.length - 1) % every > every / 2 ? (b.from.length > 10 ? b.from.slice(11, 13) : bars.length <= 14 && b.from.slice(5, 7) === bars[0].from.slice(5, 7) ? String(Number(b.from.slice(8))) : short(b.from)) : "")));
+  return [el("div", { style: "display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; row-gap: 6px" }, axis, plot, el("span"), dates)];
 }
 
 // the numbers behind a chart, newest first, for screen readers and copying

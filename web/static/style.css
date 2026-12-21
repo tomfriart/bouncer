@@ -53,3 +53,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 #main:focus{outline:none}
 [hidden]{display:none!important}
+
+/* a chart's info box, and the bar it is about */
+.tip{position:absolute;top:6px;z-index:2;min-width:170px;max-width:260px;background:var(--sf);border:1px solid var(--ln2);border-radius:8px;padding:8px 10px;box-shadow:0 4px 14px rgba(16,24,40,.16);pointer-events:none}
+.cbar.on{background:var(--sf2);border-radius:4px}
