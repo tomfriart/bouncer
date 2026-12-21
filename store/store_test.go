@@ -355,3 +355,42 @@ func TestOpenDeletesPangolinKey(t *testing.T) {
 		t.Fatalf("pangolin rows %d, other %q", n, v)
 	}
 }
+
+// An allowed entry can end on a date; once it ends it is no longer allowed.
+func TestAllowUntil(t *testing.T) {
+	s := open(t)
+	now := nowUnix()
+	if err := s.SetAllowUntil("203.0.113.0/24", "for a week", now+7*86400); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetAllowUntil("198.51.100.1/32", "ended", now-10); err != nil {
+		t.Fatal(err)
+	}
+	s.SetAllow("192.0.2.5/32", "always", true)
+	if l, _ := s.Allowlist(); strings.Join(l, ",") != "192.0.2.5/32,203.0.113.0/24" {
+		t.Fatalf("list %v", l)
+	}
+	es, _ := s.AllowEntries()
+	if len(es) != 2 {
+		t.Fatalf("entries %+v", es)
+	}
+	for _, e := range es {
+		if e.Network == "203.0.113.0/24" && e.Until != now+7*86400 {
+			t.Fatalf("until %+v", e)
+		}
+	}
+	nb, _ := s.NeverBanEntries(now)
+	for _, e := range nb {
+		if e.Entry == "198.51.100.1/32" {
+			t.Fatalf("ended entry listed %+v", e)
+		}
+	}
+	// adding it again for always clears the end
+	s.SetAllowUntil("203.0.113.0/24", "", 0)
+	es, _ = s.AllowEntries()
+	for _, e := range es {
+		if e.Network == "203.0.113.0/24" && (e.Until != 0 || e.Note != "for a week") {
+			t.Fatalf("again %+v", e)
+		}
+	}
+}

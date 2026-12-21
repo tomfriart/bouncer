@@ -26,22 +26,24 @@ type detected struct {
 	// whether the latest listing of each kind worked; until it does, the stored
 	// ports of that kind keep their time (a failed listing never closes a port)
 	fwdOK, listenOK bool
-	natRules        int // rules read in the last good NAT listing
+	natRules        int   // rules read in the last good NAT listing
+	checked         int64 // when Detect last ran
 }
 
 // Read is what the last detection read, for the page.
 type Read struct {
-	Listed    bool `json:"listed"`    // the NAT tables were listed
-	NATRules  int  `json:"natRules"`  // rules read in them
-	Forwarded int  `json:"forwarded"` // forwarded ports found
-	Listening int  `json:"listening"` // listening ports found
+	Listed    bool  `json:"listed"`            // the NAT tables were listed
+	NATRules  int   `json:"natRules"`          // rules read in them
+	Forwarded int   `json:"forwarded"`         // forwarded ports found
+	Listening int   `json:"listening"`         // listening ports found
+	Checked   int64 `json:"checked,omitempty"` // when the last search ran (unix seconds)
 }
 
 // Read returns what the last detection read.
 func (e *Engine) Read() Read {
 	e.smu.Lock()
 	defer e.smu.Unlock()
-	r := Read{Listed: e.det.fwdOK, NATRules: e.det.natRules, Listening: len(e.det.listening)}
+	r := Read{Listed: e.det.fwdOK, NATRules: e.det.natRules, Listening: len(e.det.listening), Checked: e.det.checked}
 	for _, f := range e.det.fwd {
 		r.Forwarded += len(f.Ports)
 	}
@@ -74,6 +76,7 @@ func (e *Engine) Detect(ctx context.Context) {
 	e.smu.Lock()
 	defer e.smu.Unlock()
 	e.det.fwdOK, e.det.listenOK = fwdOK, listenOK || e.Listening == nil
+	e.det.checked = e.now()
 	if fwdOK {
 		e.det.fwd, e.det.natRules = fwd, natRules
 	}

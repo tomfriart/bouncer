@@ -77,6 +77,7 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 		rows.Close()
 	}
 	lastCheck, lastNew := s.eng.LastCheck()
+	dropped := s.dropped()
 	fwErr, fwErrAt := s.eng.Table.LastError()
 	out := map[string]any{
 		"version": s.info.Version, "now": now(), "dryRun": st.DryRun, "off": s.eng.Off(),
@@ -86,7 +87,8 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 		"sources": s.eng.Health(), "loopAt": s.eng.LoopAt(),
 		"home":     []any{},
 		"firewall": map[string]any{"error": fwErr, "errorAt": fwErrAt, "applied": s.eng.Table.Applied(), "listEntries": s.eng.ListCount()},
-		"dropped":  s.dropped(),
+		"dropped":  dropped,
+		"watching": s.watching(), "sparedToday": s.sparedToday(), "droppedToday": s.eng.DayDropped(time.Now(), dropped),
 	}
 	if s.x.Update != nil && !st.NoUpdateCheck {
 		u := s.x.Update.State()
@@ -117,21 +119,23 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 
 // dropped is the packets the ban rules dropped and the scans logged: the totals
 // saved before each rewrite plus the live table's counters.
-func (s *Server) dropped() map[string]uint64 {
-	out := map[string]uint64{"ban": 0, "scan": 0, "country": 0}
-	for k := range out {
-		if v, _ := s.st.Get("dropped:" + k); v != "" {
-			var n uint64
-			fmt.Sscan(v, &n)
-			out[k] = n
-		}
-	}
-	if c, err := s.eng.Table.Counters(); err == nil {
-		out["ban"] += c["ban"]
-		out["scan"] += c["scan"]
-		out["country"] += c["country"]
-	}
-	return out
+func (s *Server) dropped() map[string]uint64 { return s.eng.DroppedTotals() }
+
+// watching is how many addresses carry evidence below a ban now.
+func (s *Server) watching() int {
+	var n int
+	s.st.DB().QueryRow(`SELECT count(*) FROM cases WHERE state='watching' AND score>0`).Scan(&n)
+	return n
+}
+
+// sparedToday is how many addresses the engine spared since the local day began:
+// bot evidence, but person signs.
+func (s *Server) sparedToday() int {
+	t := time.Now()
+	mid := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.Local).Unix()
+	var n int
+	s.st.DB().QueryRow(`SELECT count(DISTINCT network) FROM triage_log WHERE time>=? AND verdict='person' AND mode<>'trial'`, mid).Scan(&n)
+	return n
 }
 
 type kv struct {
@@ -179,6 +183,9 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		Day    string         `json:"day"`
 		ByKind map[string]int `json:"byKind"`
 		Bans   int            `json:"bans"`
+		// of the bans: by a certain rule, and by hand; the rest were uncertain
+		Certain int `json:"bansCertain"`
+		ByHand  int `json:"bansByHand"`
 	}
 	byDay := map[string]*dayRow{}
 	get := func(d string) *dayRow {
@@ -196,15 +203,41 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		}
 		rows.Close()
 	}
-	if rows, err := db.Query(`SELECT `+fmt.Sprintf(bucket, "created")+` d, count(*) FROM bans WHERE created>=? GROUP BY d`, since); err == nil {
+	banRules, banCountries := map[string]int{}, map[string]int{}
+	if rows, err := db.Query(`SELECT `+fmt.Sprintf(bucket, "created")+` d, network, coalesce(source,''), coalesce(rule,'') FROM bans WHERE created>=?`, since); err == nil {
 		for rows.Next() {
-			var d string
-			var n int
-			rows.Scan(&d, &n)
-			get(d).Bans += n
+			var d, network, source, rule string
+			rows.Scan(&d, &network, &source, &rule)
+			x := get(d)
+			x.Bans++
+			if source == "manual" {
+				x.ByHand++
+				rule = "manual"
+			} else if rule != "range" && detect.CertainRules[rule] { // as the Bans filter counts them
+				x.Certain++
+			}
+			banRules[rule]++
+			banCountries[s.geo.Country(network)]++
 		}
 		rows.Close()
 	}
+	// what went to review in the period and how you decided; Triage's own
+	// verdicts (not trial ones); the wrong bans you marked
+	var reviews struct {
+		Sent   int `json:"sent"`
+		Bot    int `json:"bot"`
+		Person int `json:"person"`
+	}
+	db.QueryRow(`SELECT count(*), coalesce(sum(decided>0 AND outcome<>'person'),0), coalesce(sum(decided>0 AND outcome='person'),0) FROM reviews WHERE created>=?`, since).
+		Scan(&reviews.Sent, &reviews.Bot, &reviews.Person)
+	var triage struct {
+		Bot    int `json:"bot"`
+		Person int `json:"person"`
+	}
+	db.QueryRow(`SELECT coalesce(sum(verdict='bot'),0), coalesce(sum(verdict='person'),0) FROM triage_log WHERE time>=? AND mode<>'trial'`, since).
+		Scan(&triage.Bot, &triage.Person)
+	wrong := 0
+	db.QueryRow(`SELECT count(*) FROM wrong_bans WHERE time>=?`, since).Scan(&wrong)
 	perDay := make([]*dayRow, 0, days+1)
 	if step > 0 {
 		for _, l := range hourLabels(time.Unix(since, 0), time.Now()) {
@@ -241,10 +274,42 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 			nets[netip.PrefixFrom(a, bits).Masked().String()] += x.Count
 		}
 	}
+	// who runs them: hosting providers by name, other networks and unknown owners counted
+	type ownerRow struct {
+		Owner     string `json:"owner"`
+		Addresses int    `json:"addresses"`
+	}
+	byOwner, homeAddrs, unknownAddrs := map[string]int{}, 0, 0
+	for _, x := range perIP {
+		switch o := s.owner(x.Key); {
+		case o == "":
+			unknownAddrs++
+		case s.hosting(x.Key):
+			byOwner[o]++
+		default:
+			homeAddrs++
+		}
+	}
+	owners := []ownerRow{}
+	for o, n := range byOwner {
+		owners = append(owners, ownerRow{o, n})
+	}
+	sort.Slice(owners, func(i, j int) bool {
+		if owners[i].Addresses != owners[j].Addresses {
+			return owners[i].Addresses > owners[j].Addresses
+		}
+		return owners[i].Owner < owners[j].Owner
+	})
+	if len(owners) > 10 {
+		owners = owners[:10]
+	}
 	writeJSON(w, 200, map[string]any{
+		"owners": owners, "homeAddrs": homeAddrs, "unknownAddrs": unknownAddrs,
 		"days": days, "unit": unit, "perDay": perDay, "topIPs": topIPs, "kinds": kinds, "ports": ports, "paths": paths, "users": users,
 		"topNets": topMap(nets, 15, s), "topCountries": topMap(countries, 15, nil), "uniqueIPs": len(perIP),
-		"suggest": s.suggest(),
+		"suggest":  s.suggest(),
+		"banRules": topMap(banRules, 15, nil), "banCountries": topMap(banCountries, 15, nil),
+		"reviews": reviews, "triage": triage, "wrongBans": wrong,
 	})
 }
 
@@ -329,6 +394,8 @@ type banRow struct {
 	Kinds     map[string]int `json:"kinds"`
 	CoveredBy string         `json:"coveredBy,omitempty"`
 	Protected string         `json:"protected,omitempty"` // why the table leaves it out
+	Category  string         `json:"category"`            // certain, uncertain, range or manual
+	Hosting   bool           `json:"hosting"`             // its network hosts servers
 }
 
 // listBans returns the active bans with their numbers. It reads only the
@@ -373,6 +440,15 @@ func (s *Server) pagedBans(w http.ResponseWriter, r *http.Request, p pageQ) {
 		writeErr(w, 400, "state is banned, ended or pardoned")
 		return
 	}
+	category, network := r.URL.Query().Get("category"), r.URL.Query().Get("network")
+	if category != "" && category != "certain" && category != "uncertain" && category != "range" && category != "manual" {
+		writeErr(w, 400, "category is certain, uncertain, range or manual")
+		return
+	}
+	if network != "" && network != "hosting" && network != "home" {
+		writeErr(w, 400, "network is hosting or home")
+		return
+	}
 	all, err := s.st.AllBans()
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -380,7 +456,7 @@ func (s *Server) pagedBans(w http.ResponseWriter, r *http.Request, p pageQ) {
 	}
 	at := func(b store.Ban) int64 { // when it got into this state
 		switch {
-		case state == "pardoned" && b.Unbanned != nil:
+		case state == "pardoned" && b.Unbanned != nil && !ranOut(b):
 			return *b.Unbanned
 		case state == "ended" && b.Expires != nil:
 			return *b.Expires
@@ -392,11 +468,14 @@ func (s *Server) pagedBans(w http.ResponseWriter, r *http.Request, p pageQ) {
 		if b.Active {
 			act = append(act, b)
 		}
-		in := b.Active && state == "banned" || !b.Active && b.Unbanned != nil && state == "pardoned" || !b.Active && b.Unbanned == nil && state == "ended"
+		in := b.Active && state == "banned" || !b.Active && !ranOut(b) && state == "pardoned" || ranOut(b) && state == "ended"
 		if !in || at(b) < p.Since {
 			continue
 		}
 		if p.Q != "" && !matches(p.Q, b.Network, b.Reason, b.Rule, b.Note, b.Source, s.geo.Country(b.Network), s.owner(b.Network)) {
+			continue
+		}
+		if category != "" && banCategory(b) != category || network != "" && s.hosting(b.Network) != (network == "hosting") {
 			continue
 		}
 		keep = append(keep, b)
@@ -450,7 +529,7 @@ func (s *Server) banRows(bans, act []store.Ban) ([]banRow, error) {
 	out := []banRow{}
 	for _, b := range bans {
 		hit := s.eng.BanHit(b.Network)
-		row := banRow{Ban: b, Country: s.geo.Country(b.Network), Owner: s.owner(b.Network), Blocked: hit.Packets, LastBlock: hit.Last, Kinds: map[string]int{}}
+		row := banRow{Ban: b, Country: s.geo.Country(b.Network), Owner: s.owner(b.Network), Blocked: hit.Packets, LastBlock: hit.Last, Kinds: map[string]int{}, Category: banCategory(b), Hosting: s.hosting(b.Network)}
 		if p, err := detect.ParsePrefix(b.Network); err == nil {
 			for _, o := range ranges {
 				if o.Bits() < p.Bits() && o.Contains(p.Addr()) {
@@ -513,6 +592,25 @@ func (s *Server) banDetail(w http.ResponseWriter, r *http.Request) {
 		"country": s.geo.Country(n), "owner": s.owner(n), "protected": why, "blocked": s.eng.BanHit(n)})
 }
 
+// banCategory is how sure a ban is: by hand (manual), a range, certain
+// evidence (one hit is proof) or uncertain (a count reached).
+func banCategory(b store.Ban) string {
+	switch {
+	case b.Source == "manual":
+		return "manual"
+	case b.Rule == "range":
+		return "range"
+	case detect.CertainRules[b.Rule]:
+		return "certain"
+	}
+	return "uncertain"
+}
+
+// hosting says whether a network (its first address) belongs to a hosting provider.
+func (s *Server) hosting(n string) bool {
+	return s.eng != nil && s.eng.Hosting != nil && s.eng.Hosting(strings.SplitN(n, "/", 2)[0])
+}
+
 // owner says who runs a network, "" when unknown.
 func (s *Server) owner(n string) string {
 	if s.eng == nil || s.eng.Owner == nil {
@@ -554,12 +652,24 @@ func (s *Server) checkBannable(raw string) (string, error) {
 	return n, nil
 }
 
+// ranOut: an inactive ban that reached its end date (the engine lifts those
+// too, so Unbanned alone doesn't tell); the others were lifted: pardoned.
+func ranOut(b store.Ban) bool {
+	return !b.Active && (b.Unbanned == nil || b.Expires != nil && *b.Unbanned >= *b.Expires)
+}
+
 func (s *Server) addBan(w http.ResponseWriter, r *http.Request) {
 	var req banReq
 	if !decode(w, r, &req) {
 		return
 	}
 	n, err := s.checkBannable(req.Network)
+	if err == nil && req.Widen { // the /24 or /48 around it
+		p, _ := detect.ParsePrefix(n)
+		if bits := map[bool]int{false: 24, true: 48}[p.Addr().Is6()]; p.Bits() > bits {
+			n, err = s.checkBannable(netip.PrefixFrom(p.Addr(), bits).Masked().String())
+		}
+	}
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -804,7 +914,18 @@ func (s *Server) addAllow(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "the note is too long")
 		return
 	}
+	var until int64
+	if req.Expires != nil {
+		if until = *req.Expires; until <= now() {
+			writeErr(w, 400, "the end date has passed")
+			return
+		}
+	}
 	if name, ok := hostName(req.Network); ok {
+		if until > 0 {
+			writeErr(w, 400, "a host name can't have an end date")
+			return
+		}
 		s.addAllowName(w, r, name, req.Note)
 		return
 	}
@@ -826,7 +947,7 @@ func (s *Server) addAllow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err == nil {
-		err = s.st.SetAllow(n, req.Note, true)
+		err = s.st.SetAllowUntil(n, req.Note, until)
 	}
 	s.eng.Unlock()
 	if err != nil {
@@ -1292,7 +1413,7 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	} else if p.On {
-		s.pagedActivity(w, p, event.Kind(kind))
+		s.pagedActivity(w, p, event.Kind(kind), q.Get("result"))
 		return
 	}
 	evs, err := s.st.Events(store.EventQuery{Limit: limit, Kind: event.Kind(kind), AfterID: after})

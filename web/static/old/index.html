@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bouncer</title>
+<link rel="stylesheet" href="/old/style.css">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="icon" href="/icon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#1b2a41">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <img class="logo" src="/logo.svg" alt="" width="80" height="80">
+    <div>
+      <h1>bouncer</h1>
+      <p class="sub">Keeps repeat attackers off your network</p>
+    </div>
+  </div>
+  <div class="health">
+    <p id="homeLine" class="muted"></p>
+    <p id="sources" class="sources" aria-label="Log readers"></p>
+  </div>
+  <p id="status" class="status" role="status"></p>
+</header>
+
+<section id="dry" class="dry" hidden>
+  <div>
+    <h2>Dry run: nothing is blocked by the rules yet</h2>
+    <p id="dryText"></p>
+  </div>
+  <div class="dry-actions">
+    <button class="ghost" data-goto="bans" data-scroll="pending">Review them</button>
+    <button id="enforce" class="primary">Start enforcing</button>
+  </div>
+</section>
+
+<section id="fwBanner" class="notice" hidden>
+  <div>
+    <h2>The firewall table could not be written</h2>
+    <p id="fwText"></p>
+  </div>
+</section>
+
+<section id="newPorts" class="notice" hidden>
+  <div>
+    <h2>New forwarded ports</h2>
+    <p id="newPortsText"></p>
+  </div>
+  <div class="dry-actions">
+    <button id="keepPorts" class="ghost">Keep country blocking</button>
+    <button id="exemptPorts" class="primary">Exempt them</button>
+  </div>
+</section>
+
+<section id="offBanner" class="notice" hidden>
+  <div>
+    <h2>bouncer is turned off</h2>
+    <p>Its firewall table is removed: nothing is banned, blocked or logged as a scan. Logs are still read, and the rules list what they would ban.</p>
+  </div>
+  <div class="dry-actions">
+    <button type="button" class="primary" data-power="on">Turn on</button>
+  </div>
+</section>
+
+<section id="svcOffBanner" class="notice" hidden>
+  <div>
+    <h2>bouncer is off for some services</h2>
+    <p id="svcOffText"></p>
+  </div>
+  <div class="dry-actions">
+    <button type="button" class="ghost" data-goto="bans" data-scroll="svcOff">See what got through</button>
+  </div>
+</section>
+
+<section id="noAgent" class="notice" hidden>
+  <div>
+    <h2>Traefik logs no User-Agent</h2>
+    <p>The scanner tool rule sees nothing until Traefik keeps that header in its access log. See the README.</p>
+  </div>
+</section>
+
+<section id="updateBanner" class="notice" hidden>
+  <div>
+    <h2 id="updateTitle"></h2>
+    <p id="updateText"></p>
+  </div>
+</section>
+
+<section class="counters" aria-label="Summary">
+  <div><b id="cBans">–</b><span>bans</span></div>
+  <div><b id="cNew">–</b><span>new bans in 24 h</span></div>
+  <div><b id="cEvents">–</b><span>attempts in 24 h</span></div>
+  <div><b id="cDropped">–</b><span>packets dropped from banned addresses</span></div>
+</section>
+
+<nav class="tabs" role="tablist">
+  <button role="tab" data-tab="activity" aria-selected="true">Activity</button>
+  <button role="tab" data-tab="stats" aria-selected="false">Statistics</button>
+  <button role="tab" data-tab="bans" aria-selected="false">Ban list</button>
+  <button role="tab" data-tab="review" aria-selected="false">Review <span id="reviewCount" class="count" hidden></span></button>
+  <button role="tab" data-tab="logs" aria-selected="false">Logs</button>
+  <button role="tab" data-tab="services" aria-selected="false">Services</button>
+  <button role="tab" data-tab="allow" aria-selected="false">Allowlist</button>
+  <button role="tab" data-tab="blocklists" aria-selected="false">Blocklists</button>
+  <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
+</nav>
+
+<main>
+<!-- Ban list -->
+<section id="tab-bans" class="tab" hidden>
+  <form id="addBan" class="bar">
+    <label>Address or range <input name="network" placeholder="203.0.113.7 or 203.0.113.0/24" required autocomplete="off"></label>
+    <label>Until <input name="until" type="date" title="Leave empty to ban forever"></label>
+    <label class="grow">Note <input name="note" placeholder="optional"></label>
+    <button class="primary">Ban</button>
+  </form>
+
+  <div id="pending" class="pending" hidden>
+    <h2>Would be banned once you start enforcing</h2>
+    <div class="scroll"><table id="pendingTable"><thead><tr><th>Address or range</th><th>Rule</th><th>Why</th><th>Found</th></tr></thead><tbody></tbody></table></div>
+  </div>
+  <div id="svcOff" class="pending" hidden>
+    <h2>Services with bouncer off</h2>
+    <p id="svcOffList" class="muted"></p>
+    <h3>Would be banned</h3>
+    <div class="scroll"><table id="offBanTable"><thead><tr><th>Address or range</th><th>Rule</th><th>Why</th><th>Service</th></tr></thead><tbody></tbody></table></div>
+    <h3>Got through in the last 24 hours</h3>
+    <p class="muted small">Connections to these services that a ban, a blocklist or country blocking would have dropped (at most 6 a minute per address are logged).</p>
+    <p id="offNoLog" class="muted small" hidden>Not logged: OFF_LOG_GROUP is 0.</p>
+    <div class="scroll"><table id="offBlockTable"><thead><tr><th>Address</th><th>Would have been blocked by</th><th>Service</th><th class="num">Connections</th><th>Last</th></tr></thead><tbody></tbody></table></div>
+  </div>
+  <div id="protHits" class="pending" hidden>
+    <h2>Would be banned, but protected</h2>
+    <p class="muted">Dismiss a row to hide it until that address does something new.</p>
+    <div class="scroll"><table id="protTable"><thead><tr><th>Address or range</th><th>Rule</th><th>Why</th><th>Protected by</th><th><span class="sr">Actions</span></th></tr></thead><tbody></tbody></table></div>
+  </div>
+
+  <div class="bar filters">
+    <label>Source <select id="fSource"><option value="">any</option><option value="rule">rule</option><option value="manual">by hand</option></select></label>
+    <label>Rule <select id="fRule"><option value="">any</option><option>scan</option><option>ssh</option><option>probe</option><option>web</option><option>login</option><option>trap</option><option>nohost</option><option>owndomain</option><option>exploit</option><option>agent</option><option>sshuser</option><option>multi</option><option>range</option><option>trapname</option><option>burst</option></select></label>
+    <label>Banned <select id="fAge"><option value="">any time</option><option value="3600">last hour</option><option value="86400">last 24 hours</option><option value="604800">last 7 days</option><option value="2592000">last 30 days</option></select></label>
+    <label class="grow">Search <input id="fText" type="search" placeholder="address, country, reason or note"></label>
+    <span id="banCount" class="muted"></span>
+    <button id="unbanShown" class="small danger" type="button" hidden>Unban all shown</button>
+    <button id="banExport" class="small" type="button">Download list</button>
+    <button id="banImport" class="small" type="button">Import list</button>
+    <input id="banImportFile" type="file" accept=".json,.txt,.csv,application/json,text/plain" hidden>
+  </div>
+  <div class="scroll">
+    <table id="banTable" class="bans">
+      <thead><tr>
+        <th>Address or range</th><th>Why it is banned</th><th class="num">Events</th><th>What it did</th>
+        <th>Last seen</th><th>Ends</th><th>Note</th><th><span class="sr">Actions</span></th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</section>
+
+<!-- Statistics -->
+<section id="tab-review" class="tab" hidden>
+  <p id="triageMode" class="intro"></p>
+  <h2>Waiting for you</h2>
+  <p class="muted">Triage couldn't tell whether these are people or bots. Nothing is blocked while they wait. If one keeps going (3 times a rule's count), it is banned anyway.</p>
+  <div id="reviewCards"></div>
+  <h2 id="triageLogTitle">The last 7 days</h2>
+  <div class="scroll"><table id="triageLog"><thead><tr><th>Time</th><th>Address</th><th>Rule</th><th>Verdict</th><th>Why</th></tr></thead><tbody></tbody></table></div>
+  <h2>Marked as people</h2>
+  <p class="muted">The uncertain rules (failed logins, unknown names, error answers, refused requests, several kinds) don't ban these for 90 days. Probes, exploit strings and the other certain rules still do.</p>
+  <ul id="peopleList" class="clist"></ul>
+  <h2>Wrong bans per rule, last 90 days</h2>
+  <p class="muted">Counted when you press <i>Wrong ban</i> on a ban. A rule with many is set too tight.</p>
+  <ul id="wrongList" class="clist"></ul>
+</section>
+
+<section id="tab-stats" class="tab" hidden>
+  <div class="bar">
+    <label>Period <select id="days"><option value="24h">24 hours</option><option value="7">7 days</option><option value="30">30 days</option><option value="90" selected>90 days</option><option value="365">1 year</option><option value="3650">everything</option></select></label>
+    <span id="statsNote" class="muted"></span>
+  </div>
+  <figure class="chart">
+    <figcaption><h2 id="attHead">Attempts per day, by kind</h2>
+      <button class="link" data-table="attTable">Show as table</button></figcaption>
+    <div id="legend" class="legend"></div>
+    <div id="attChart" class="plot"></div>
+    <div id="attTable" class="scroll" hidden></div>
+  </figure>
+  <figure class="chart">
+    <figcaption><h2 id="banHead">New bans per day</h2>
+      <button class="link" data-table="banDayTable">Show as table</button></figcaption>
+    <div id="banChart" class="plot"></div>
+    <div id="banDayTable" class="scroll" hidden></div>
+  </figure>
+  <div class="tops">
+    <figure><h2>Most active addresses</h2><ol id="topIPs" class="hbars"></ol></figure>
+    <figure><h2>Most active ranges</h2><ol id="topNets" class="hbars"></ol></figure>
+    <figure><h2 id="portsHead">Closed ports tried (7 days)</h2><ol id="topPorts" class="hbars"></ol>
+      <div id="suggestBox" hidden><p class="muted small">Many addresses tried these in the last day. If one is a service of yours, add it so its connections stop counting as scans.</p>
+      <ul id="suggest" class="plain"></ul></div></figure>
+    <figure><h2>Probe paths</h2><ol id="topPaths" class="hbars"></ol></figure>
+    <figure><h2>Usernames tried</h2><ol id="topUsers" class="hbars"></ol></figure>
+    <figure><h2>Countries</h2><ol id="topCountries" class="hbars"></ol></figure>
+    <figure><h2>What they tried</h2><ol id="topKinds" class="hbars"></ol></figure>
+  </div>
+</section>
+
+<!-- Activity -->
+<section id="tab-activity" class="tab">
+  <div class="bar">
+    <label>Show <select id="aKind"><option value="">everything</option><option value="decision">rule decisions</option>
+      <option value="scan">port scans</option><option value="ssh">SSH</option><option value="probe">probes</option><option value="exploit">exploit strings</option><option value="agent">scanner tools</option><option value="nohost">no matching site</option><option value="trapname">trap names</option><option value="web">web errors</option><option value="login">failed logins</option><option value="wouldblock">let through, bouncer off</option></select></label>
+    <button id="actPlain" type="button" aria-pressed="true" title="Each event as a short sentence; click one for the raw line">Plain</button>
+    <span class="muted">Refreshes every 10 seconds</span>
+  </div>
+  <ol id="feed" class="feed"></ol>
+</section>
+
+<!-- Logs -->
+<section id="tab-logs" class="tab" hidden>
+  <div class="bar">
+    <div id="logPick" class="logpick" role="group" aria-label="Log"></div>
+    <label class="grow">Filter <input id="logFilter" type="search" placeholder="an address, a path or a word" autocomplete="off"></label>
+    <button id="logPlain" aria-pressed="true" title="Each line as a short sentence; click one for the raw line">Plain</button>
+    <button id="logPause" aria-pressed="false">Pause</button>
+  </div>
+  <p id="logSize" class="muted"></p>
+  <div id="logBig" class="notice" hidden><p id="logBigText"></p></div>
+  <pre id="logLines" class="logview" tabindex="0" aria-label="Log lines"></pre>
+  <details id="rotate" class="rotate">
+    <summary>Rotate Traefik's log</summary>
+    <p>Traefik writes its access log without end. Let the server's logrotate keep it small: save this as <code>/etc/logrotate.d/traefik</code> on the server, with the path to your Traefik log folder. It rotates daily, or sooner once the log passes 100 MB when logrotate runs, and keeps 7 compressed copies. <code>copytruncate</code> empties the file in place, so Traefik needs no restart, and bouncer carries on reading from the start.</p>
+    <pre id="rotateRule"></pre>
+    <p class="muted small">Check it with <code>logrotate -d /etc/logrotate.d/traefik</code>. sshd's and UFW's logs are rotated by the system already, and Pangolin rotates its own.</p>
+  </details>
+</section>
+
+<!-- Allowlist -->
+<section id="tab-services" class="tab" hidden>
+  <div id="services" class="settings">
+    <fieldset>
+      <legend>Services</legend>
+      <p class="muted">Ports in use on this server. Connections to them are never port scans. Choose per service whether country blocking and the blocklists apply to new connections. Bans apply to every port, unless bouncer is off for the service.</p>
+      <p class="muted small">With <b>bouncer</b> off, nothing bouncer does applies to the service: banned and blocked addresses can reach it. Its traffic only shows on the Ban list as what it would ban, with who got through, until you turn bouncer on again. Traffic from while it was off never leads to a ban.</p>
+      <p id="svcRead" class="muted small"></p>
+      <p id="svcError" class="err" hidden></p>
+      <div class="scroll"><table id="svcTable"><thead><tr>
+        <th>Service</th><th>Ports</th><th>Found</th><th>bouncer</th><th>Country blocking</th><th>Blocklists</th><th><span class="sr">Actions</span></th>
+      </tr></thead><tbody></tbody></table></div>
+      <form id="addSvc" class="bar">
+        <label>Name <input name="name" placeholder="Mail" required autocomplete="off"></label>
+        <label class="grow">Ports <input name="ports" placeholder="25/tcp, 587/tcp, 8000-8010/tcp" required autocomplete="off"></label>
+        <label class="check"><input name="bouncer" type="checkbox" checked> bouncer</label>
+        <label class="check"><input name="country" type="checkbox" checked> Country blocking</label>
+        <label class="check"><input name="lists" type="checkbox" checked> Blocklists</label>
+        <button type="button" id="mailPreset">Mail preset</button>
+        <button class="primary">Add service</button>
+      </form>
+    </fieldset>
+  </div>
+</section>
+
+<section id="tab-allow" class="tab" hidden>
+  <p class="intro">Addresses here are never banned or blocked. Adding one lifts any ban that overlaps it.</p>
+  <form id="addAllow" class="bar">
+    <label>Address, range or host name <input name="network" required placeholder="198.51.100.0/24 or home.example.com" autocomplete="off"></label>
+    <label class="grow">Note <input name="note" placeholder="who is this?"></label>
+    <button class="primary">Add to allowlist</button>
+  </form>
+  <p class="muted small">A host name, such as a dynamic DNS name, is looked up every 5 minutes. Its address is allowed (IPv6: its /64 range); after it changes, the old one stays allowed for 24 hours.</p>
+  <table id="allowTable"><thead><tr><th>Address or range</th><th>Note</th><th><span class="sr">Actions</span></th></tr></thead><tbody></tbody></table>
+  <h2 class="sub-h">Mail providers</h2>
+  <p id="mailState" class="muted"></p>
+  <div class="scroll"><table id="mailTable"><thead><tr><th>Allowed</th><th>Provider</th><th>Networks</th><th>Checked</th></tr></thead><tbody></tbody></table></div>
+  <p><button id="mailRefresh" class="link" type="button">Look them up now</button></p>
+  <h2 class="sub-h">Always protected</h2>
+  <p class="muted">Your home connection, the protection settings and private ranges. Change what you protected yourself on the Settings tab; the rest comes from the container settings.</p>
+  <table id="protList"><thead><tr><th>Address or range</th><th>Why</th></tr></thead><tbody></tbody></table>
+</section>
+
+<!-- Blocklists -->
+<section id="tab-blocklists" class="tab" hidden>
+  <p id="fwStatus" class="muted"></p>
+  <div class="scroll"><table id="blTable"><thead><tr>
+    <th>On</th><th>List</th><th class="num">Entries</th><th>Updated</th><th class="num" title="New connections dropped from addresses on this list">Dropped</th><th><span class="sr">Actions</span></th>
+  </tr></thead><tbody></tbody></table></div>
+  <form id="addList" class="bar">
+    <label>Name <input name="name" placeholder="my list" autocomplete="off"></label>
+    <label class="grow">List address <input name="url" type="url" placeholder="https://example.com/bad-ips.txt" required autocomplete="off"></label>
+    <button class="primary">Add list</button>
+  </form>
+  <p class="muted">A list is any text file with one address or network per line; comments after # or ; are ignored. Lists are fetched once a day.
+    Protected networks and the allowlist are never blocked, even when a list names them.
+    <button id="blRefresh" class="link" type="button">Fetch all lists now</button></p>
+
+  <h2 class="sub-h">Countries</h2>
+  <form id="countries" class="settings">
+    <fieldset>
+      <legend>Countries</legend>
+      <p class="radios" role="radiogroup" aria-label="Country mode">
+        <label class="check"><input type="radio" name="countryMode" value="block" checked> Block these countries</label>
+        <label class="check"><input type="radio" name="countryMode" value="allow"> Allow only these countries</label>
+      </p>
+      <p id="cHelp" class="muted">Block new connections from these countries, except to services where country blocking is off (Services tab). Your home connection, the allowlist and protected networks are never blocked.</p>
+      <p id="cExempt" class="muted" hidden></p>
+      <p id="chosen" class="chosen"></p>
+      <div class="bar">
+        <label class="grow">Find a country <input id="cFind" type="search" placeholder="name or code, like NL" autocomplete="off"></label>
+        <button type="button" id="cAll">Select all</button>
+        <button type="button" id="cNone">Select none</button>
+      </div>
+      <div id="cList" class="clist"></div>
+      <p id="cState" class="muted small"></p>
+    </fieldset>
+    <button class="primary">Save countries</button>
+  </form>
+</section>
+
+<!-- Settings -->
+<section id="tab-settings" class="tab" hidden>
+  <section id="newDefaults" class="notice" hidden>
+    <div>
+      <h2>Newer defaults</h2>
+      <p>Newer versions of bouncer changed these defaults. An update never changes saved settings, so yours still hold the old values:</p>
+      <ul id="newDefaultsList"></ul>
+    </div>
+    <div class="dry-actions">
+      <button id="keepDefaults" class="ghost">Keep mine</button>
+      <button id="useDefaults" class="primary">Use the new values</button>
+    </div>
+  </section>
+  <section id="learnBox" class="notice" hidden>
+    <div>
+      <h2>Suggested probe patterns</h2>
+      <p>Paths that banned scanners from at least 3 networks asked for, that none of your users asked for and none of your sites answered. Add one to ban the next scanner that asks for it at once.</p>
+      <ul id="learnList" class="learn"></ul>
+    </div>
+  </section>
+  <form id="settings" class="settings">
+    <fieldset>
+      <legend>One is enough</legend>
+      <p class="muted">These show a scanner: nobody does them by accident.</p>
+      <p data-rule="probe">Ban after <input name="probe.count" type="number" min="0" max="100000"> requests for probe paths within <input name="probe.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p data-rule="exploit">Ban after <input name="exploit.count" type="number" min="0" max="100000"> requests with exploit strings within <input name="exploit.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p data-rule="agent">Ban after <input name="agent.count" type="number" min="0" max="100000"> requests from scanner tools within <input name="agent.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p data-rule="trap">Ban after <input name="trap.count" type="number" min="0" max="100000"> connections to trap ports within <input name="trap.minutes" type="number" min="1" max="10080"> minutes. A trap port that is one of your services never counts.</p>
+      <p data-rule="trapName">Ban after <input name="trapName.count" type="number" min="0" max="100000"> requests for a trap name within <input name="trapName.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p data-rule="sshUser">Ban after <input name="sshUser.count" type="number" min="0" max="100000"> logins as an unused user name within <input name="sshUser.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p data-rule="stray">Ban an address that asks the bare IP or a name that isn't yours for a page (anything but /, favicon, robots, sitemap and /.well-known). Only with Triage on.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Needs a count</legend>
+      <p class="muted">A real person can set these off by mistake. An address your sites answered on 3 different days within 30 days isn't banned for failed logins, unknown names, error answers, refused requests or several kinds: you get an alert instead.</p>
+      <p data-rule="ssh">Ban after <input name="ssh.count" type="number" min="0" max="100000"> failed SSH logins within <input name="ssh.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p data-rule="login">Ban after <input name="login.count" type="number" min="0" max="100000"> failed logins (Pangolin and your apps) within <input name="login.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p data-rule="scanPorts">Ban an address that tries <input name="scanPorts.count" type="number" min="0" max="100000"> different closed ports within <input name="scanPorts.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p data-rule="scanEvents">Ban an address that connects to closed ports <input name="scanEvents.count" type="number" min="0" max="100000"> times within <input name="scanEvents.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p data-rule="nohost">Ban after <input name="nohost.count" type="number" min="0" max="100000"> requests for sites this server doesn't have within <input name="nohost.minutes" type="number" min="1" max="10080"> minutes.</p>
+      <p data-rule="nohostOwn">Ban after <input name="nohostOwn.count" type="number" min="0" max="100000"> requests for unknown names under your domains within <input name="nohostOwn.minutes" type="number" min="1" max="10080"> minutes. Mail servers and phones ask for names like <code>mta-sts.</code> or <code>autodiscover.</code> on their own, so this bar is higher.</p>
+      <p data-rule="web">Ban after <input name="web.count" type="number" min="0" max="100000"> error answers within <input name="web.minutes" type="number" min="1" max="10080"> minutes, when they are more than the answered requests of that address. Error answers: <input name="webCodes" class="codes" placeholder="400, 401, 403, 404" autocomplete="off"></p>
+      <p data-rule="burst">Ban after <input name="burst.count" type="number" min="0" max="1000"> refused web requests of any kind within <input name="burst.seconds" type="number" min="1" max="60"> seconds, when they are more than twice the answered requests of that address.</p>
+      <p data-rule="multi">Ban an address that tries <input name="multi.count" type="number" min="0" max="100000"> different kinds of attack within <input name="multi.minutes" type="number" min="1" max="10080"> minutes: port scans, SSH, probes, exploit strings, scanner tools and requests for unknown sites. They count here even when their own rule is off.</p>
+      <p data-rule="range">Ban a hosting provider's whole /24 when <input name="rangeIPs" type="number" min="0" max="256"> addresses in it were banned by the rules within <input name="rangeDays" type="number" min="1" max="365"> days.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Port scans</legend>
+      <p>Log at most <input name="scanRate" type="number" min="1" max="1000"> connections a minute per address, in bursts of up to <input name="scanBurst" type="number" min="1" max="5000">.</p>
+      <div class="lists">
+        <label>Trap ports, one per line <textarea name="trapPorts" rows="6" spellcheck="false"></textarea>
+          <span class="muted small">Like 23/tcp or 8000-8010/tcp: ports nobody has a reason to try here.</span></label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>SSH</legend>
+      <div class="lists">
+        <label>Unused user names, one per line <textarea name="sshUsers" rows="6" spellcheck="false"></textarea>
+          <span class="muted small">Only counts when the user doesn't exist on this server.</span></label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Web</legend>
+      <div class="lists">
+        <label>Probe paths, one per line <textarea name="probePaths" rows="8" spellcheck="false"></textarea>
+          <span class="muted small">/path matches the start, *.ext the end, anything else matches anywhere.</span>
+          <span id="learnedLine" class="muted small" hidden></span></label>
+        <label>Paths that never count as web errors or probes <textarea name="webIgnore" rows="8" spellcheck="false"></textarea></label>
+        <label>Exploit strings, one per line <textarea name="exploits" rows="8" spellcheck="false"></textarea>
+          <span class="muted small">Matched anywhere in the path and query, after decoding.</span></label>
+        <label>Scanner tools, one per line <textarea name="agents" rows="8" spellcheck="false"></textarea>
+          <span class="muted small">Matched anywhere in the User-Agent.</span></label>
+        <label>Your domains, one per line <textarea name="ownDomains" rows="3" spellcheck="false" placeholder="example.com"></textarea>
+          <span class="muted small">Unknown names under these count at the bar above, not as other sites. Covers every name under them.</span></label>
+        <div>
+          <label>Trap names, one per line <textarea name="trapNames" rows="3" spellcheck="false" placeholder="test.example.com"></textarea>
+          <span class="muted small">Names nobody has a reason to ask for. *.test.example.com covers every name under it. To catch bots, the name needs DNS pointing here and a certificate of its own: bots read new certificates.</span></label>
+          <p class="small"><button type="button" class="link" id="trapFind">Find unused names in the certificate logs</button></p>
+          <ul id="trapFound" class="small" hidden></ul>
+        </div>
+        <label>Catch-all routers, one per line <textarea name="catchAll" rows="3" spellcheck="false"></textarea>
+          <span class="muted small">Traefik router names that answer requests for unknown sites. A request no router took always counts.</span></label>
+      </div>
+      <label class="check"><input name="learnAuto" type="checkbox"> Add suggested probe patterns by themselves: only hidden files and scanner targets such as .env or .sql, 5 at a time</label>
+    </fieldset>
+    <fieldset>
+      <legend>Ban length</legend>
+      <label class="check"><input name="escalate" type="checkbox"> Rule bans end, and last longer each time an address comes back</label>
+      <p>At hosting providers (Google, DigitalOcean, OVH…), the first ban lasts <input name="firstDays" type="number" min="1" max="3650"> days, the second <input name="secondDays" type="number" min="1" max="3650"> days, and the third is for good.</p>
+      <p>Home and mobile networks, unknown owners and banned /24s: the first ban lasts <input name="homeFirstDays" type="number" min="1" max="3650"> days, later ones <input name="homeSecondDays" type="number" min="1" max="3650"> days, never for good. Their addresses go to someone else.</p>
+      <p class="muted">Bans you add by hand never end unless you give them an end date. Changing these lengths moves the end dates of current rule bans. Unbanning an address starts its count over.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Protection</legend>
+      <p class="muted">These are never banned or blocked, on top of your home connection and private ranges.</p>
+      <p id="envProtect" class="muted small"></p>
+      <div class="lists">
+        <label>Addresses, networks and host names, one per line <textarea name="protect" rows="4" spellcheck="false"></textarea>
+          <span class="muted small">Host names are looked up every few minutes, like a dynamic DNS name.</span></label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Enforcement</legend>
+      <label class="check"><input name="dryRun" type="checkbox"> Dry run: rules only list what they would ban</label>
+      <p class="muted">Bans you add by hand and the blocklists always take effect.</p>
+      <p class="muted">Triage always tells people from bots: bots are banned, people spared, the rest go to the Review tab.</p>
+      <label class="check"><input name="updateCheck" type="checkbox"> Tell me when a newer bouncer is out (asks GitHub 4 times a day)</label>
+    </fieldset>
+    <p class="muted">Untick a rule to switch it off; its numbers are kept. A count of 0 also turns a rule off.</p>
+    <button class="primary">Save settings</button>
+  </form>
+  <form id="notify" class="settings">
+    <fieldset>
+      <legend>Alerts</legend>
+      <p class="muted">bouncer sends a message when a log can't be read, the firewall table can't be written or your home name stops resolving, right away when it bans an address that could be legitimate (failed logins, web errors, unknown names under your domains, a whole range), and a summary every morning. Saved addresses are not shown again; leave a field empty to keep it.</p>
+      <label>ntfy topic URL <input name="ntfyURL" type="url" placeholder="https://ntfy.sh/your-topic" autocomplete="off"></label>
+      <label>ntfy access token (optional) <input name="ntfyToken" type="password" autocomplete="off"></label>
+      <p id="ntfyState" class="muted"></p>
+      <label>Discord webhook URL <input name="discordURL" type="url" placeholder="https://discord.com/api/webhooks/…" autocomplete="off"></label>
+      <p id="discordState" class="muted"></p>
+    </fieldset>
+    <div class="bar">
+      <button class="primary">Save alerts</button>
+      <button type="button" data-test="ntfy">Send ntfy test</button>
+      <button type="button" data-test="discord">Send Discord test</button>
+      <button type="button" data-summary="ntfy">Send summary to ntfy</button>
+      <button type="button" data-summary="discord">Send summary to Discord</button>
+      <button type="button" data-clear="ntfy" class="danger">Remove ntfy</button>
+      <button type="button" data-clear="discord" class="danger">Remove Discord</button>
+    </div>
+  </form>
+  <div id="remove" class="settings">
+    <fieldset>
+      <legend>Remove bouncer</legend>
+      <p class="muted">bouncer changes one thing on this server by itself: its firewall table, <code>inet bouncer</code>. It stays in place when the container stops, so bans keep working through a restart.</p>
+      <p id="powerState"></p>
+      <div class="bar">
+        <button type="button" class="danger" data-power="off">Turn off</button>
+        <button type="button" data-power="on">Turn on</button>
+      </div>
+      <p>To remove bouncer completely, run the uninstall script on the server, in the folder with <code>bouncer.yml</code>. It asks before each step, and backs up every file it changes:</p>
+      <pre><code>curl -fsSLO https://raw.githubusercontent.com/tomfriart/bouncer/main/uninstall.sh
+less uninstall.sh
+sudo sh uninstall.sh</code></pre>
+      <p class="muted">It stops and removes the container, deletes the firewall table, removes the UFW rules for this page, reverts the Traefik access log and Pangolin failed-login settings made for bouncer, and deletes <code>bouncer-data</code>, <code>bouncer.yml</code> and the image.</p>
+    </fieldset>
+  </div>
+</section>
+</main>
+
+<aside id="drawer" class="drawer" hidden aria-labelledby="dTitle">
+  <div class="drawer-head">
+    <h2 id="dTitle"></h2>
+    <button id="dClose" class="ghost" aria-label="Close details">Close</button>
+  </div>
+  <div id="dBody"></div>
+</aside>
+
+<dialog id="editDlg">
+  <form method="dialog" id="editForm">
+    <h2>Change ban on <span id="eNet"></span></h2>
+    <label>Until <input name="until" type="date"> <span class="muted">empty = forever</span></label>
+    <label>Note <input name="note"></label>
+    <label class="check"><input name="widen" type="checkbox"> <span id="eWiden">Widen to the whole /24</span></label>
+    <div class="dlg-actions">
+      <button type="button" class="ghost" data-close="editDlg">Cancel</button>
+      <button value="save" class="primary">Save changes</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="tip" class="tip" role="tooltip" hidden></div>
+<div id="toast" class="toast" role="alert" hidden></div>
+<footer><span id="version"></span> Country data: <a href="https://db-ip.com" rel="noreferrer">IP Geolocation by DB-IP</a></footer>
+<script src="/plainlog.js"></script>
+<script src="/old/app.js"></script>
+</body>
+</html>

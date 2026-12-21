@@ -55,11 +55,12 @@ type EventQuery struct {
 	Network string // IP or CIDR; events whose address lies inside it
 	Since   int64
 	Kind    event.Kind
-	Limit   int    // 0 = no limit
-	AfterID int64  // > 0: events with a larger id, oldest first
-	NoRaw   bool   // leave the raw log line out (the rules never read it)
-	Offset  int    // skip this many matches (a page)
-	Search  string // in the address or the detail, case ignored
+	Limit   int                    // 0 = no limit
+	AfterID int64                  // > 0: events with a larger id, oldest first
+	NoRaw   bool                   // leave the raw log line out (the rules never read it)
+	Offset  int                    // skip this many matches (a page)
+	Search  string                 // in the address or the detail, case ignored
+	Keep    func(addr string) bool // when set, only events whose address it keeps (read in Go)
 }
 
 type Decision struct {
@@ -71,6 +72,7 @@ type AllowEntry struct {
 	Network string `json:"network"`
 	Note    string `json:"note"`
 	On      bool   `json:"on"`
+	Until   int64  `json:"until,omitempty"` // 0: no end
 }
 
 const schema = `
@@ -322,6 +324,13 @@ func eventWhere(q EventQuery) (string, []any, func(string) bool, error) {
 		like := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(strings.ToLower(q.Search)) + "%"
 		where = append(where, `(lower(addr) LIKE ? ESCAPE '\' OR lower(detail) LIKE ? ESCAPE '\')`)
 		args = append(args, like, like)
+	}
+	if q.Keep != nil {
+		if net := keep; net != nil {
+			keep = func(a string) bool { return net(a) && q.Keep(a) }
+		} else {
+			keep = q.Keep
+		}
 	}
 	return strings.Join(where, " AND "), args, keep, nil
 }

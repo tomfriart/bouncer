@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
 
 	"bouncer/modes"
@@ -94,5 +95,51 @@ func TestModesAPI(t *testing.T) {
 	// The old page turns a rule in Watch off: off wins.
 	if w := v.do("PUT", "/api/v1/settings", `{"rulesOff":["ssh"],"rulesWatch":["ssh"]}`, lan, nil); w.Code != 200 || v.st.Mode("rule:ssh") != modes.Off {
 		t.Errorf("a rule both off and in watch: %d %q", w.Code, v.st.Mode("rule:ssh"))
+	}
+}
+
+// An allowed address can be given an end; the never-ban list shows it.
+func TestAllowWithEnd(t *testing.T) {
+	v := setup(t)
+	end := now() + 86400
+	if w := v.do("POST", "/api/v1/allow", `{"network":"203.0.113.9","note":"a day","expires":`+strconv.FormatInt(end, 10)+`}`, lan, nil); w.Code != 201 {
+		t.Fatalf("add: %d %s", w.Code, w.Body)
+	}
+	if w := v.do("POST", "/api/v1/allow", `{"network":"203.0.113.10","expires":`+strconv.FormatInt(now()-5, 10)+`}`, lan, nil); w.Code != 400 {
+		t.Fatalf("past end: %d", w.Code)
+	}
+	if w := v.do("POST", "/api/v1/allow", `{"network":"friend.example.org","expires":`+strconv.FormatInt(end, 10)+`}`, lan, nil); w.Code != 400 {
+		t.Fatalf("host name with an end: %d", w.Code)
+	}
+	var out struct {
+		Entries []struct {
+			Entry, Kind string
+			Until       int64
+		} `json:"entries"`
+	}
+	v.get(t, "/api/v1/neverban", &out)
+	var found bool
+	for _, e := range out.Entries {
+		if e.Entry == "203.0.113.9/32" && e.Kind == "allowed" {
+			found = true
+			if e.Until != end {
+				t.Errorf("until %d, want %d", e.Until, end)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("not listed: %+v", out.Entries)
+	}
+	var al struct {
+		List []struct {
+			Network string
+			Until   int64
+		}
+	}
+	v.get(t, "/api/v1/allow", &al)
+	for _, e := range al.List {
+		if e.Network == "203.0.113.9/32" && e.Until != end {
+			t.Errorf("allow until %+v", e)
+		}
 	}
 }

@@ -158,6 +158,10 @@ export function showMore(shown, total, onMore, onNext) {
   return el("div", { class: "li", style: "justify-content: center" }, el("button", { type: "button", class: "btn", style: "width: 100%", onclick: onMore }, "Show more"));
 }
 
+// leave.dirty, set by a screen with changes not saved, makes moving to
+// another screen ask first
+export const leave = { dirty: null };
+
 export function confirmDo(question, yes, action) {
   const d = el("dialog", { "aria-label": question },
     el("div", { class: "pad col" }, el("p", {}, question),

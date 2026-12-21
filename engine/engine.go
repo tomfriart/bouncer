@@ -635,6 +635,56 @@ func (e *Engine) SaveDropped(c firewall.Counters) {
 	e.St.AddDropped(lists)
 }
 
+// DroppedTotals are the packets dropped since bouncer started counting: the
+// totals saved before each rewrite plus the live table's counters.
+func (e *Engine) DroppedTotals() map[string]uint64 {
+	out := map[string]uint64{"ban": 0, "scan": 0, "country": 0}
+	for k := range out {
+		if v, _ := e.St.Get("dropped:" + k); v != "" {
+			var n uint64
+			fmt.Sscan(v, &n)
+			out[k] = n
+		}
+	}
+	if e.Table != nil {
+		if c, err := e.Table.Counters(); err == nil {
+			for k := range out {
+				out[k] += c[k]
+			}
+		}
+	}
+	return out
+}
+
+const droppedDayKey = "dropped:day" // "2026-12-21 <ban> <scan> <country>": the totals when the day began
+
+// DroppedToday is what was dropped since the local day of t began. The first
+// call of a day keeps the totals as that day's start; main calls it every minute.
+func (e *Engine) DroppedToday(t time.Time) map[string]uint64 {
+	return e.DayDropped(t, e.DroppedTotals())
+}
+
+// DayDropped is DroppedToday from totals already read (DroppedTotals).
+func (e *Engine) DayDropped(t time.Time, tot map[string]uint64) map[string]uint64 {
+	day := t.Format("2006-01-02")
+	var d string
+	var b, s, c uint64
+	if v, _ := e.St.Get(droppedDayKey); v != "" {
+		fmt.Sscan(v, &d, &b, &s, &c)
+	}
+	if d != day {
+		d, b, s, c = day, tot["ban"], tot["scan"], tot["country"]
+		e.St.Put(droppedDayKey, fmt.Sprint(d, " ", b, " ", s, " ", c))
+	}
+	sub := func(x, y uint64) uint64 {
+		if x < y {
+			return 0
+		}
+		return x - y
+	}
+	return map[string]uint64{"ban": sub(tot["ban"], b), "scan": sub(tot["scan"], s), "country": sub(tot["country"], c)}
+}
+
 // ListCount returns how many blocklist networks the table holds.
 func (e *Engine) ListCount() int {
 	e.mu.Lock()

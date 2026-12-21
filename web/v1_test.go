@@ -344,7 +344,7 @@ func TestCountriesEmptyWithoutDB(t *testing.T) {
 
 func TestPageHasServicesAndCountries(t *testing.T) {
 	v := setup(t)
-	page := v.do("GET", "/", "", lan, nil).Body.String()
+	page := v.do("GET", "/old/", "", lan, nil).Body.String()
 	for _, want := range []string{`id="services"`, `id="countries"`, `Mail preset`, `id="newPorts"`, `name="trap.count"`, `name="multi.count"`, `name="protect"`, `id="suggest"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %s", want)
@@ -353,7 +353,7 @@ func TestPageHasServicesAndCountries(t *testing.T) {
 	if strings.Contains(page, "OPEN_PORTS") {
 		t.Error("page still sends people to OPEN_PORTS")
 	}
-	js := v.do("GET", "/app.js", "", lan, nil).Body.String()
+	js := v.do("GET", "/old/app.js", "", lan, nil).Body.String()
 	if strings.Contains(js, `"/api/`+`summary`) {
 		t.Error("app.js calls the old API")
 	}
@@ -423,10 +423,11 @@ func TestServicesRead(t *testing.T) {
 		Read struct {
 			Listed                         bool
 			NATRules, Forwarded, Listening int
+			Checked                        int64
 		}
 	}
 	v.get(t, "/api/v1/services", &got)
-	if r := got.Read; !r.Listed || r.NATRules != 2 || r.Forwarded != 1 {
+	if r := got.Read; !r.Listed || r.NATRules != 2 || r.Forwarded != 1 || r.Checked == 0 {
 		t.Fatalf("read %+v", r)
 	}
 }
@@ -622,7 +623,7 @@ func TestStats24Hours(t *testing.T) {
 // Activity is the first tab; Logs follows the ban list.
 func TestPageTabsOrder(t *testing.T) {
 	v := setup(t)
-	page := v.do("GET", "/", "", lan, nil).Body.String()
+	page := v.do("GET", "/old/", "", lan, nil).Body.String()
 	a, s, b, l := strings.Index(page, `data-tab="activity"`), strings.Index(page, `data-tab="stats"`), strings.Index(page, `data-tab="bans"`), strings.Index(page, `data-tab="logs"`)
 	if a < 0 || !(a < s && s < b && b < l) || !strings.Contains(page, `id="tab-logs"`) {
 		t.Fatalf("order %d %d %d %d", a, s, b, l)

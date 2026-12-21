@@ -54,7 +54,9 @@ The header of the page: `version`, `now`, `dryRun`, `off` (turned off: no firewa
 `check` (`ok`, `down`, `none`: nothing to check, or empty: not checked yet), `checkText`, `checkSince`, `light`: `green` running, `red` not running or unreadable, `grey` not checked), `home` (each protected
 host name: `name`, `addrs`, `lastOK`, `error`, `failingSince`), `firewall`
 (`error`, `errorAt`, `applied`, `listEntries`), `dropped` (`ban`, `scan`, `country` packet
-counts), `nflogDropped`, `traefikNoAgent` (Traefik logs lines but never a User-Agent).
+counts), `nflogDropped`, `traefikNoAgent` (Traefik logs lines but never a User-Agent). For the Overview: `watching` (addresses with evidence below a ban now),
+`sparedToday` (addresses the engine spared since midnight: bot evidence, but person signs) and `droppedToday` (`ban`, `scan`,
+`country`: packets since midnight; counted from when bouncer first saw the day).
 
 ### `GET /api/v1/health`
 
@@ -64,8 +66,13 @@ route for 2 or more addresses in the last 15 minutes (Pangolin restarting; the u
 ### `GET /api/v1/stats?days=90` or `?hours=24`
 
 `unit` (`day`, or `hour` for `hours=24`), `perDay` (`day`: `2026-12-17`, or `2026-12-17 13:00` per hour; `byKind`, `bans`), `topIPs`, `kinds`, `ports` (last 7 days), `paths`, `users`,
-`topNets`, `topCountries`, `uniqueIPs` and `suggest`: closed ports that 20 or more addresses
+`topNets`, `topCountries`, `uniqueIPs`, `owners` (who runs the addresses seen, hosting providers only: `owner`, `addresses`; the 10 with most),
+`homeAddrs` (addresses on other networks, homes and phones), `unknownAddrs` (owner unknown) and `suggest`: closed ports that 20 or more addresses
 tried in the last day, `[{"port": "8443/tcp", "addresses": 37}]`.
+For the bans made in the period: each `perDay` entry also has `bansCertain` (by a certain rule) and
+`bansByHand` (the rest of `bans` were uncertain); `banRules` and `banCountries` (`key`, `count`;
+the rule `manual` is by hand); `reviews` (`sent` to review, and decided `bot` or `person`);
+`triage` (the engine's own `bot` and `person` verdicts; its log keeps 30 days) and `wrongBans`.
 
 ### `GET /api/v1/off`
 
@@ -105,7 +112,9 @@ id, oldest first; use the last id you got as the next `after`. `kind` is one of 
 
 With `offset` (a page, see Lists in pages): events newest first without `raw`, each with `result` (what its address is now:
 `banned`, `review`, `watching`, `would ban`, `ended`, `pardoned`, or empty), `score` and `worth` (what this one event adds:
-100 for certain kinds, else 100 ÷ its rule's count). `kind`, `q` (address or detail) and `hours` filter.
+100 for certain kinds, else 100 ÷ its rule's count). `kind`, `q` (address or detail), `hours` and `result` (one of `banned`, `review`,
+`spared`, `watching`, `would ban`, `ended`, `pardoned`) filter. `spared`: a watched address the engine spared in the last 7 days.
+`results` counts the addresses seen in the last hour by what they are now (`banned`, `review`, `spared`, `watching`, `would ban`).
 
 ### `GET /api/v1/pending`
 
@@ -151,7 +160,8 @@ Active bans, each with `network`, `source` (`rule` or `manual`), `rule`, `reason
 `coveredBy` and `protected` (why it can't be applied).
 
 With `offset`: one page of `state` `banned` (the default), `ended` or `pardoned`, newest first by when it got there;
-`q` searches the network, reason, rule, note, country and owner.
+`q` searches the network, reason, rule, note, country and owner. `category` (`certain`, `uncertain`, `range`, `manual`: by hand)
+and `network` (`hosting`, `home`) filter; each row has its `category` and `hosting`.
 
 ### `GET /api/v1/bans/detail?network=203.0.113.5/32`
 
@@ -160,10 +170,15 @@ One ban with its `evidence`, `events` and `decisions`.
 ### `GET /api/v1/address?network=203.0.113.5&offset=0&limit=25`
 
 Everything about one address or range: `network`, `country`, `owner`, `hosting`, `case` (its record: `state`, `score`,
-`strikes`…), `history` (newest first), `ban`, `decisions`, `blocked`, `protected`, `judgement` (the new engine's last
+`strikes`…), `history` (newest first), `ban`, `decisions`, `blocked`, `protected`, `note` (yours; a banned address's ban note until you write one), `judgement` (the new engine's last
 weighing, or null: `evidence`, `bot`, `strong`, `weak`, `result`, `score`, `why`), `never` (`listed`, `kind`, `why`),
 `range` (its /24 or /64: `network`, `banned`, `need`), `coveredBy` (the banned range a single address lies in, or
 "") and `events`: one page of its log lines (`q`, `hours`).
+
+### `PUT /api/v1/address/note`
+
+`{"network": "203.0.113.5", "note": "my phone?"}` keeps your note on an address (at most 2000 characters; `""` clears it). On a
+banned address it is also the ban's note.
 
 ### `POST /api/v1/bans`
 
@@ -216,11 +231,11 @@ suggested again. 404 when it isn't suggested.
 
 ### `GET /api/v1/allow`
 
-`{"list": [{"network", "note", "on", "addrs", "checked", "error"}], "protected": [{"network", "why"}]}`: the allowlist and, read-only, what else is protected. For a host name, `addrs` holds the networks it resolved to (`/32`, IPv6 `/64`), `checked` its last good lookup and `error` why the last one failed.
+`{"list": [{"network", "note", "on", "until", "addrs", "checked", "error"}], "protected": [{"network", "why"}]}`: the allowlist and, read-only, what else is protected. For a host name, `addrs` holds the networks it resolved to (`/32`, IPv6 `/64`), `checked` its last good lookup and `error` why the last one failed.
 
 ### `POST /api/v1/allow`
 
-`{"network": "198.51.100.0/24", "note": "office"}`, or a host name: `{"network": "home.example.com"}`, looked up now and every 5 minutes. Lifts any ban it overlaps.
+`{"network": "198.51.100.0/24", "note": "office"}`, or a host name: `{"network": "home.example.com"}`, looked up now and every 5 minutes. Lifts any ban it overlaps. `expires` (unix seconds, optional) ends an address or range on that date; left out or null: always. A date that has passed, or a date on a host name, is a 400. An entry that ended is removed.
 
 ### `DELETE /api/v1/allow?network=198.51.100.0/24`
 
@@ -228,7 +243,7 @@ suggested again. 404 when it isn't suggested.
 
 ### `GET /api/v1/neverban`
 
-`{"entries": [{"entry", "kind", "note", "until", "on", "addrs"}]}`: everything bouncer never bans, in one list. Kinds: `allowed` (the allowlist, PROTECT and the page's protected entries), `person` (you said so, until `until`), `home`, `mail provider` (while this server receives mail), `regular` (answered on 3 days in 30) and `reserved` (private ranges). Allowed, home, mail provider and reserved are never banned or reviewed; a person or a regular visitor is spared by the uncertain rules and goes to review on a certain one.
+`{"entries": [{"entry", "kind", "note", "until", "on", "addrs"}]}`: everything bouncer never bans, in one list. Kinds: `allowed` (the allowlist, until `until` when it has an end; PROTECT and the page's protected entries), `person` (you said so, until `until`), `home`, `mail provider` (while this server receives mail), `regular` (answered on 3 days in 30) and `reserved` (private ranges). Allowed, home, mail provider and reserved are never banned or reviewed; a person or a regular visitor is spared by the uncertain rules and goes to review on a certain one.
 
 ### `GET /api/v1/neverban?network=203.0.113.5`
 
@@ -262,7 +277,7 @@ every port.
   ],
   "new": ["25/tcp", "587/tcp"],
   "error": "",
-  "read": {"listed": true, "natRules": 18, "forwarded": 12, "listening": 4}
+  "read": {"listed": true, "natRules": 18, "forwarded": 12, "listening": 4, "checked": 1797843600}
 }
 ```
 
@@ -270,7 +285,7 @@ every port.
 `manual` (added by you). `gone`: found before, not now; they stay open for 24 hours.
 `overridden` (only when set): found ports where a service you added decides the switches, as `{"port": "25/tcp", "by": "<name>"}`. `new`: found ports you haven't answered for yet. `error`: why finding services failed
 (the last good result is kept).
-`read`: what the last search read: whether the NAT rules could be listed, how many rules, and how many forwarded and listening ports were found. Forwards written by iptables-nft (UFW, Docker) have no visible destination: their `id` is `fwd:firewall` or `fwd:docker`.
+`read`: what the last search read: whether the NAT rules could be listed, how many rules, and how many forwarded and listening ports were found. `checked`: when that search ran (unix seconds; left out before the first). Forwards written by iptables-nft (UFW, Docker) have no visible destination: their `id` is `fwd:firewall` or `fwd:docker`.
 
 ### `POST /api/v1/services`
 

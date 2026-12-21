@@ -104,7 +104,52 @@ func (s *Server) address(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"network": n, "country": s.geo.Country(n), "owner": s.owner(n), "hosting": hosting, "coveredBy": coveredBy,
 		"case": c, "history": hist, "ban": b, "decisions": decisions, "blocked": s.eng.BanHit(n), "protected": why,
-		"judgement": judgement, "never": map[string]any{"listed": listed, "kind": hit.Kind, "why": hit.Why},
+		"note": s.addressNote(n, b), "judgement": judgement, "never": map[string]any{"listed": listed, "kind": hit.Kind, "why": hit.Why},
 		"events": pageOut[detect.Stored]{Items: evs, Total: total, Offset: p.Offset, Limit: p.Limit},
 		"range":  map[string]any{"network": rng.String(), "banned": banned, "need": st.RangeIPs}})
+}
+
+// addressNote is your note on an address ("": none). A banned address's ban
+// note stands in until you write one.
+func (s *Server) addressNote(n string, b *store.Ban) string {
+	if v, _ := s.st.Get("note:" + n); v != "" {
+		return v
+	}
+	if b != nil && b.Active {
+		return b.Note
+	}
+	return ""
+}
+
+// putAddressNote keeps your note on an address, and on its ban when it is banned.
+func (s *Server) putAddressNote(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Network, Note string }
+	if !decodeMax(w, r, &in, 8192) {
+		return
+	}
+	n, err := s.network(in.Network)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if len([]rune(in.Note)) > 2000 {
+		writeErr(w, 400, "the note is longer than 2000 characters")
+		return
+	}
+	if err := s.st.Put("note:"+n, in.Note); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	s.eng.Lock()
+	b, err := s.st.BanByNetwork(n)
+	if err == nil && b != nil && b.Active && b.Note != in.Note {
+		b.Note = in.Note
+		err = s.st.PutBan(b)
+	}
+	s.eng.Unlock()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"network": n, "note": in.Note})
 }

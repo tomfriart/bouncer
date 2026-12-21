@@ -197,8 +197,8 @@ func TestIconServed(t *testing.T) {
 			t.Errorf("%s got %d %q", path, w.Code, w.Header().Get("Content-Type"))
 		}
 	}
-	page := v.do("GET", "/", "", lan, nil).Body.String()
-	for _, want := range []string{`rel="icon" href="icon.svg"`, `src="logo.svg"`, `rel="apple-touch-icon"`, `<title>bouncer</title>`} {
+	page := v.do("GET", "/", "", lan, nil).Body.String() + v.do("GET", "/old/", "", lan, nil).Body.String()
+	for _, want := range []string{`rel="icon" href="/icon.svg"`, `src="/logo.svg"`, `rel="apple-touch-icon"`, `<title>bouncer</title>`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %s", want)
 		}
@@ -822,5 +822,65 @@ func TestHomeBanLengthSettings(t *testing.T) {
 	}
 	if b, _ := v.st.BanByNetwork("203.0.113.42/32"); b.Expires == nil || *b.Expires != created+7*86400 {
 		t.Fatalf("end date not moved: %+v", b)
+	}
+}
+
+// Statistics for the new page: new bans split by how sure, bans by rule and
+// country, what went to review and how it was decided, Triage's verdicts and
+// wrong bans, all within the period.
+func TestStatsBans(t *testing.T) {
+	v := setup(t)
+	n := now()
+	db := v.st.DB()
+	for _, q := range []string{
+		`INSERT INTO bans(network,source,rule,reason,created,active) VALUES('203.0.113.1/32','rule','probe','x',` + fmt.Sprint(n-100) + `,1)`,
+		`INSERT INTO bans(network,source,rule,reason,created,active) VALUES('203.0.113.2/32','rule','probe','x',` + fmt.Sprint(n-90) + `,1)`,
+		`INSERT INTO bans(network,source,rule,reason,created,active) VALUES('203.0.113.3/32','rule','web','x',` + fmt.Sprint(n-80) + `,1)`,
+		`INSERT INTO bans(network,source,rule,reason,created,active) VALUES('203.0.113.4/32','manual','','x',` + fmt.Sprint(n-70) + `,1)`,
+		`INSERT INTO bans(network,source,rule,reason,created,active) VALUES('203.0.113.5/32','rule','probe','old',` + fmt.Sprint(n-40*86400) + `,0)`,
+		`INSERT INTO reviews(network,created,rule,reason,why,signs,evidence,decided,outcome) VALUES('198.51.100.1/32',` + fmt.Sprint(n-60) + `,'web','x','y','{}','[]',` + fmt.Sprint(n-50) + `,'ban')`,
+		`INSERT INTO reviews(network,created,rule,reason,why,signs,evidence,decided,outcome) VALUES('198.51.100.2/32',` + fmt.Sprint(n-60) + `,'web','x','y','{}','[]',` + fmt.Sprint(n-50) + `,'person')`,
+		`INSERT INTO reviews(network,created,rule,reason,why,signs,evidence) VALUES('198.51.100.3/32',` + fmt.Sprint(n-60) + `,'web','x','y','{}','[]')`,
+		`INSERT INTO triage_log(time,network,rule,verdict,why,mode) VALUES(` + fmt.Sprint(n-30) + `,'198.51.100.4/32','web','person','a sign','on')`,
+		`INSERT INTO triage_log(time,network,rule,verdict,why,mode) VALUES(` + fmt.Sprint(n-30) + `,'198.51.100.5/32','web','bot','x','on')`,
+		`INSERT INTO triage_log(time,network,rule,verdict,why,mode) VALUES(` + fmt.Sprint(n-30) + `,'198.51.100.6/32','web','person','x','trial')`,
+		`INSERT INTO wrong_bans(time,network,rule) VALUES(` + fmt.Sprint(n-20) + `,'203.0.113.3/32','web')`,
+		`INSERT INTO wrong_bans(time,network,rule) VALUES(` + fmt.Sprint(n-40*86400) + `,'203.0.113.9/32','web')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	var s struct {
+		PerDay []struct {
+			Bans        int `json:"bans"`
+			BansCertain int `json:"bansCertain"`
+			BansByHand  int `json:"bansByHand"`
+		} `json:"perDay"`
+		BanRules     []kv                            `json:"banRules"`
+		BanCountries []kv                            `json:"banCountries"`
+		Reviews      struct{ Sent, Bot, Person int } `json:"reviews"`
+		Triage       struct{ Bot, Person int }       `json:"triage"`
+		WrongBans    int                             `json:"wrongBans"`
+	}
+	v.get(t, "/api/v1/stats?days=7", &s)
+	last := s.PerDay[len(s.PerDay)-1]
+	if last.Bans != 4 || last.BansCertain != 2 || last.BansByHand != 1 {
+		t.Fatalf("last day %+v", last)
+	}
+	if len(s.BanRules) != 3 || s.BanRules[0] != (kv{Key: "probe", Count: 2}) {
+		t.Fatalf("ban rules %+v", s.BanRules)
+	}
+	if len(s.BanCountries) != 1 || s.BanCountries[0].Count != 4 {
+		t.Fatalf("ban countries %+v", s.BanCountries)
+	}
+	if s.Reviews.Sent != 3 || s.Reviews.Bot != 1 || s.Reviews.Person != 1 {
+		t.Fatalf("reviews %+v", s.Reviews)
+	}
+	if s.Triage.Bot != 1 || s.Triage.Person != 1 {
+		t.Fatalf("triage %+v", s.Triage)
+	}
+	if s.WrongBans != 1 {
+		t.Fatalf("wrong bans %d", s.WrongBans)
 	}
 }

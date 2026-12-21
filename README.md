@@ -639,12 +639,14 @@ and a Discord webhook, each with a test button.
 list URLs, and the countries to block. See [Blocklists](#blocklists) and
 [Country blocking](#country-blocking).
 
-### The new page
+### The page
 
-0.25 has a new page at `/new/`, next to the current one. It has the overview, bans, one page per
-address, review and activity; the other screens still open the current page. Lists show 25 rows at a
+Since 0.27 the page has every screen: Overview, Activity, Logs, Statistics, Bans (with one page per
+address), Review, Never ban, Services, Blocklists & countries and Settings. Lists show 25 rows at a
 time (15 on a phone); pick up to 200 under Rows. Light, dark or your system's choice: bottom left.
-The new page replaces the current one in a later release.
+On a phone the main screens are tabs at the bottom; the rest are under More.
+
+The page before 0.27 stays at `/old/` until 0.28. Links to `/new/` open the page.
 
 ### Page access
 
@@ -722,7 +724,7 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.26.1` | exactly that release |
+| `0.27.0` | exactly that release |
 | `0.26` | patch releases of 0.26 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 

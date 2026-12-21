@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -135,9 +136,91 @@ type activityRow struct {
 	Worth   float64 `json:"worth"`
 }
 
+// results are what Activity's addresses can be now, for its filter and counts.
+var results = []string{"banned", "review", "spared", "watching", "would ban", "ended", "pardoned"}
+
+type activityPage struct {
+	pageOut[activityRow]
+	Results map[string]int `json:"results"` // the last hour's addresses by what they are now
+}
+
+type addrResult struct {
+	result string
+	score  int
+}
+
+// resultsOf says what addresses are now: their record's state, "spared" for a
+// watched one the engine spared in the last 7 days, "would ban" in Watch,
+// "banned" inside a banned range. all: read every record at once (a filter
+// that looks at many addresses), else one at a time.
+func (s *Server) resultsOf(all bool) func(addr string) addrResult {
+	would := map[string]bool{}
+	for _, d := range s.eng.Pending() {
+		would[d.Network] = true
+	}
+	spared := map[string]bool{}
+	if rows, err := s.st.DB().Query(`SELECT DISTINCT network FROM triage_log WHERE time>=? AND verdict='person' AND mode<>'trial'`, now()-7*86400); err == nil {
+		for rows.Next() {
+			var n string
+			rows.Scan(&n)
+			spared[n] = true
+		}
+		rows.Close()
+	}
+	var cases map[string]addrResult
+	if all {
+		cases = map[string]addrResult{}
+		if rows, err := s.st.DB().Query(`SELECT network, state, score FROM cases`); err == nil {
+			for rows.Next() {
+				var n string
+				var r addrResult
+				rows.Scan(&n, &r.result, &r.score)
+				cases[n] = r
+			}
+			rows.Close()
+		}
+	}
+	ranges := s.rangeBans()
+	seen := map[string]addrResult{}
+	return func(ip string) addrResult {
+		if r, ok := seen[ip]; ok {
+			return r
+		}
+		var r addrResult
+		if a, err := netip.ParseAddr(ip); err == nil {
+			n := netip.PrefixFrom(a, a.BitLen()).String()
+			if all {
+				r = cases[n]
+			} else if c, _ := s.st.Case(n); c != nil {
+				r = addrResult{c.State, c.Score}
+			}
+			if spared[n] && (r.result == "" || r.result == "watching") {
+				r.result = "spared"
+			}
+			if would[n] {
+				r.result = "would ban"
+			}
+			if covering(ranges, a) != "" { // a range ban outranks its own record
+				r.result = "banned"
+			}
+		}
+		seen[ip] = r
+		return r
+	}
+}
+
 // pagedActivity: one page of events, newest first, without their raw lines.
-func (s *Server) pagedActivity(w http.ResponseWriter, p pageQ, kind event.Kind) {
+// result keeps the events of addresses that are that now.
+func (s *Server) pagedActivity(w http.ResponseWriter, p pageQ, kind event.Kind, result string) {
+	if result != "" && !slices.Contains(results, result) {
+		writeErr(w, 400, "result is one of "+strings.Join(results, ", "))
+		return
+	}
+	resOf := s.resultsOf(result != "")
 	q := store.EventQuery{Limit: p.Limit, Offset: p.Offset, Kind: kind, Since: p.Since, Search: p.Q, NoRaw: true}
+	if result != "" {
+		q.Keep = func(addr string) bool { return resOf(addr).result == result }
+	}
 	if p.Export {
 		q.Limit, q.Offset = 0, 0
 	}
@@ -164,37 +247,29 @@ func (s *Server) pagedActivity(w http.ResponseWriter, p pageQ, kind event.Kind) 
 		writeErr(w, 500, err.Error())
 		return
 	}
-	would := map[string]bool{}
-	for _, d := range s.eng.Pending() {
-		would[d.Network] = true
-	}
-	type res struct {
-		result string
-		score  int
-	}
-	seen := map[string]res{}
-	ranges := s.rangeBans()
 	items := []activityRow{}
 	for _, e := range evs {
-		r, ok := seen[e.IP]
-		if !ok {
-			if a, err := netip.ParseAddr(e.IP); err == nil {
-				n := netip.PrefixFrom(a, a.BitLen()).String()
-				if c, _ := s.st.Case(n); c != nil {
-					r = res{c.State, c.Score}
-				}
-				if would[n] {
-					r.result = "would ban"
-				}
-				if covering(ranges, a) != "" { // a range ban outranks its own record
-					r.result = "banned"
-				}
-			}
-			seen[e.IP] = r
-		}
+		r := resOf(e.IP)
 		items = append(items, activityRow{Stored: e, Country: s.geo.Country(e.IP), Result: r.result, Score: r.score, Worth: detect.Worth(st, e.Kind)})
 	}
-	writeJSON(w, 200, pageOut[activityRow]{Items: items, Total: total, Offset: p.Offset, Limit: p.Limit})
+	counts := map[string]int{"banned": 0, "review": 0, "spared": 0, "watching": 0, "would ban": 0}
+	if rows, err := s.st.DB().Query(`SELECT DISTINCT addr FROM events WHERE time>=? AND kind<>'wouldblock'`, now()-3600); err == nil {
+		var addrs []string
+		for rows.Next() {
+			var a string
+			rows.Scan(&a)
+			addrs = append(addrs, a)
+		}
+		rows.Close()
+		for _, a := range addrs {
+			if r := resOf(a).result; r != "" {
+				if _, ok := counts[r]; ok {
+					counts[r]++
+				}
+			}
+		}
+	}
+	writeJSON(w, 200, activityPage{pageOut[activityRow]{Items: items, Total: total, Offset: p.Offset, Limit: p.Limit}, counts})
 }
 
 // rangeBans are the active bans of more than one address.

@@ -23,6 +23,6 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
       - name: page scripts parse
-        run: node --check web/static/app.js && node --check web/static/plainlog.js && for f in web/static/new/*.js; do node --check "$f"; done
+        run: node --check web/static/old/app.js && for f in web/static/*.js; do node --check "$f"; done
       - name: plain log view
         run: node --test web/plainlog_test.js

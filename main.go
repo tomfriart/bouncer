@@ -339,6 +339,7 @@ func run(log *slog.Logger) error {
 	al.Start(ctx) // alerts go out in the background from here on
 	go eng.Run(ctx)
 	go every(ctx, 5*time.Second, time.Minute, func() { eng.RunChecks(ctx) })
+	go every(ctx, time.Second, time.Minute, func() { eng.DroppedToday(time.Now()) }) // the day's start, for "dropped today"
 
 	upd := &update.Checker{Current: version, UA: ua, KV: st, Alert: func(title, text string) {
 		al.Notify(context.Background(), "bouncer: "+strings.TrimPrefix(title, "bouncer "), text)

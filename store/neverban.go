@@ -104,9 +104,9 @@ CREATE TABLE IF NOT EXISTS people(network TEXT PRIMARY KEY, why TEXT NOT NULL, u
 	return nil
 }
 
-// Allowlist returns the allowed entries that are switched on.
+// Allowlist returns the allowed entries that are switched on and not ended.
 func (s *Store) Allowlist() ([]string, error) {
-	rows, err := s.db.Query(`SELECT entry FROM never_ban WHERE kind=? AND on_=1 ORDER BY entry`, KindAllowed)
+	rows, err := s.db.Query(`SELECT entry FROM never_ban WHERE kind=? AND on_=1 AND (until=0 OR until>=?) ORDER BY entry`, KindAllowed, nowUnix())
 	if err != nil {
 		return nil, err
 	}
@@ -120,8 +120,10 @@ func (s *Store) Allowlist() ([]string, error) {
 	return out, rows.Err()
 }
 
+// AllowEntries lists the allowed entries; ended ones are removed.
 func (s *Store) AllowEntries() ([]AllowEntry, error) {
-	rows, err := s.db.Query(`SELECT entry,note,on_ FROM never_ban WHERE kind=? ORDER BY entry`, KindAllowed)
+	s.dropEndedAllow(nowUnix())
+	rows, err := s.db.Query(`SELECT entry,note,on_,until FROM never_ban WHERE kind=? ORDER BY entry`, KindAllowed)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +132,7 @@ func (s *Store) AllowEntries() ([]AllowEntry, error) {
 	for rows.Next() {
 		var a AllowEntry
 		var on int
-		rows.Scan(&a.Network, &a.Note, &on)
+		rows.Scan(&a.Network, &a.Note, &on, &a.Until)
 		a.On = on == 1
 		out = append(out, a)
 	}
@@ -148,6 +150,19 @@ func (s *Store) setAllow0(network, note string, on bool) error {
 	_, err := s.db.Exec(`INSERT INTO never_ban(entry,kind,note,on_,added) VALUES(?,?,?,?,?) ON CONFLICT(entry,kind) DO UPDATE SET on_=excluded.on_,
 	  note=CASE WHEN excluded.note<>'' THEN excluded.note ELSE never_ban.note END`, network, KindAllowed, note, b2i(on), nowUnix())
 	return err
+}
+
+// SetAllowUntil allows an entry until a time (0: always). An empty note keeps
+// the one it had.
+func (s *Store) SetAllowUntil(network, note string, until int64) error {
+	_, err := s.db.Exec(`INSERT INTO never_ban(entry,kind,note,until,on_,added) VALUES(?,?,?,?,1,?) ON CONFLICT(entry,kind) DO UPDATE SET on_=1, until=excluded.until,
+	  note=CASE WHEN excluded.note<>'' THEN excluded.note ELSE never_ban.note END`, network, KindAllowed, note, until, nowUnix())
+	return err
+}
+
+// dropEndedAllow removes the allowed entries that ended before now.
+func (s *Store) dropEndedAllow(now int64) {
+	s.db.Exec(`DELETE FROM never_ban WHERE kind=? AND until>0 AND until<?`, KindAllowed, now)
 }
 
 func (s *Store) DeleteAllow(network string) error {
@@ -227,9 +242,10 @@ func (s *Store) People(now int64) ([]Person, error) {
 }
 
 // NeverBanEntries lists the stored entries in force at a time; ended people
-// are removed.
+// and allowed entries are removed.
 func (s *Store) NeverBanEntries(now int64) ([]NeverBanEntry, error) {
 	s.db.Exec(`DELETE FROM never_ban WHERE kind=? AND until<?`, KindPerson, now)
+	s.dropEndedAllow(now)
 	rows, err := s.db.Query(`SELECT entry,kind,note,until,on_,added FROM never_ban ORDER BY kind, entry`)
 	if err != nil {
 		return nil, err

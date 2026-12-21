@@ -49,6 +49,9 @@ func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, g *geo.
 	mux := http.NewServeMux()
 	sub, _ := fs.Sub(static, "static")
 	mux.Handle("GET /", http.FileServerFS(sub))
+	newPage := func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/", http.StatusMovedPermanently) } // the page was at /new/ in 0.25 and 0.26
+	mux.HandleFunc("GET /new", newPage)
+	mux.HandleFunc("GET /new/{rest...}", newPage)
 	mux.HandleFunc("GET /api/v1/summary", s.summary)
 	mux.HandleFunc("GET /api/v1/health", s.health)
 	mux.HandleFunc("GET /api/v1/off", s.offReport)
@@ -60,6 +63,7 @@ func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, g *geo.
 	mux.HandleFunc("GET /api/v1/bans", s.listBans)
 	mux.HandleFunc("GET /api/v1/bans/detail", s.banDetail)
 	mux.HandleFunc("GET /api/v1/address", s.address)
+	mux.HandleFunc("PUT /api/v1/address/note", s.putAddressNote)
 	mux.HandleFunc("POST /api/v1/bans", s.addBan)
 	mux.HandleFunc("PUT /api/v1/bans", s.editBan)
 	mux.HandleFunc("DELETE /api/v1/bans", s.unban)

@@ -2,11 +2,11 @@ import { el, api, num, when, ends, addr, addrLink, chip, place, searchIcon, page
 
 const certain = new Set(["probe", "exploit", "trap", "trapname", "sshuser", "stray"]);
 export function banKind(b) {
-  if (b.source === "manual") return chip("by hand", "mute");
-  if (b.rule === "range") return chip("range", "info");
-  if (certain.has(b.rule)) return chip("certain", "bad");
-  return chip("uncertain", "warn");
+  const c = b.category || (b.source === "manual" ? "manual" : b.rule === "range" ? "range" : certain.has(b.rule) ? "certain" : "uncertain");
+  return { manual: chip("by hand", "mute"), range: chip("range", "info"), certain: chip("certain", "bad") }[c] || chip("uncertain", "warn");
 }
+const categories = [["", "Any evidence"], ["certain", "Certain"], ["uncertain", "Uncertain"], ["range", "Range"], ["manual", "By hand"]];
+const networks = [["", "Any network"], ["hosting", "Hosting"], ["home", "Home and mobile"]];
 const states = [["banned", "Banned"], ["ended", "Ended"], ["pardoned", "Pardoned"]];
 const ranges = [["", "Any time"], ["1", "Last hour"], ["24", "24 hours"], ["168", "7 days"], ["720", "30 days"]];
 
@@ -67,21 +67,24 @@ export default async function bans(main, r) {
   const q = r.q, state = q.get("state") || "banned";
   const limit = await rowsFor("Bans");
   const page = Math.max(1, parseInt(q.get("page"), 10) || 1);
-  const filters = query(q, ["state", "q", "hours"]);
+  const keys = ["state", "q", "hours", "category", "network"], filters = query(q, keys);
   const sub = el("p", { class: "muted" }, "…");
+  const stateSeg = seg("State", states, state, (v) => setQ("bans", q, "state", v === "banned" ? "" : v));
   main.append(
     el("header", { class: "row", style: "justify-content: space-between; align-items: flex-end" },
       el("div", { class: "col", style: "gap: 4px" }, el("h1", {}, "Bans"), sub),
       el("button", { type: "button", class: "btn p", onclick: () => banDialog(() => go("bans", q)) }, "+ Ban an address")),
     el("div", { role: "toolbar", "aria-label": "Filter bans", class: "row", style: "gap: 10px" },
       searchBox(q, "bans", "Search bans", "Address, owner, country or reason"),
-      seg("State", states, state, (v) => setQ("bans", q, "state", v === "banned" ? "" : v)),
+      stateSeg,
+      select("Category", categories, q.get("category") || "", (v) => setQ("bans", q, "category", v)),
+      select("Network", networks, q.get("network") || "", (v) => setQ("bans", q, "network", v)),
       select("Time", ranges, q.get("hours") || "", (v) => setQ("bans", q, "hours", v))));
   const box = el("div", {}, loading());
   main.append(box);
 
   Promise.all(["banned", "ended", "pardoned"].map((s) => api("GET", `/api/v1/bans?offset=0&limit=1&state=${s}` + (s === "banned" ? "" : "&hours=720")).then((x) => x.total)))
-    .then(([b, e, p]) => { sub.textContent = `${num(b)} banned · ${num(e)} ended and ${num(p)} pardoned in the last 30 days`; }).catch(() => {});
+    .then(([b, e, p]) => { stateSeg.firstChild.textContent = "Banned " + num(b); sub.textContent = `${num(b)} banned · ${num(e)} ended and ${num(p)} pardoned in the last 30 days`; }).catch(() => {});
 
   const load = (offset, lim) => api("GET", `/api/v1/bans?offset=${offset}&limit=${lim}&` + filters.toString());
   let data;
@@ -90,27 +93,28 @@ export default async function bans(main, r) {
   const when2 = (b) => state === "pardoned" ? b.unbanned : state === "ended" ? b.expires : b.created;
   const endsCell = (b) => state === "banned" ? ends(b.expires) : state === "ended" ? "ended " + when(b.expires) : "pardoned " + when(b.unbanned);
   if (!data.total) {
-    box.replaceChildren(el("p", { class: "card empty" }, q.get("q") || q.get("hours") ? "Nothing matches. Clear the search or the time range." : state === "banned" ? "Nothing is banned." : "Nothing here in this time."));
+    box.replaceChildren(el("p", { class: "card empty" }, q.get("q") || q.get("hours") || q.get("category") || q.get("network") ? "Nothing matches. Clear the search or the filters." : state === "banned" ? "Nothing is banned." : "Nothing here in this time."));
     return;
   }
   const owner = (b) => place(b.owner, b.country);
+  const netWord = (b) => b.hosting ? "hosting" : b.owner ? "home" : "";
   const table = el("section", { "aria-label": "Bans", class: "card desk" },
     el("div", { class: "scroll" }, el("table", { class: "t" },
       el("thead", {}, el("tr", {}, ["Address", "Owner", "Why", "Since", state === "banned" ? "Ends" : "Ended", "Dropped"].map((h) => el("th", { scope: "col" }, h)))),
       el("tbody", {}, data.items.map((b) => el("tr", {},
         el("td", {}, addrLink(b.network), b.coveredBy ? el("div", { class: "small muted" }, "inside " + addr(b.coveredBy)) : null),
-        el("td", {}, owner(b) || el("span", { class: "muted" }, "unknown")),
+        el("td", {}, owner(b) || el("span", { class: "muted" }, "unknown"), netWord(b) ? el("div", { class: "small muted" }, netWord(b)) : null),
         el("td", { class: "wrap" }, banKind(b), " ", el("span", { class: "small" }, b.reason || b.note), b.protected ? el("div", { class: "small", style: "color: var(--warn)" }, "not applied: " + b.protected) : null),
         el("td", { class: "muted nowrap" }, when(b.created)),
         el("td", { class: "muted nowrap" }, endsCell(b)),
         el("td", { class: "nowrap" }, num(b.blocked))))))),
     pager({ total: data.total, offset: data.offset, limit, list: "Bans", exportHref,
       onPage: (p) => { const n = new URLSearchParams(q); p > 1 ? n.set("page", p) : n.delete("page"); go("bans", n); },
-      onRows: async (n) => { await setPref("rowsBans", n); go("bans", query(q, ["state", "q", "hours"])); } }));
+      onRows: async (n) => { await setPref("rowsBans", n); go("bans", query(q, keys)); } }));
 
   const mrow = (b) => el("a", { href: "#/address/" + encodeURIComponent(addr(b.network)), class: "li", style: "color: var(--tx); align-items: flex-start; flex-wrap: nowrap" },
     el("div", { class: "col", style: "gap: 4px; flex: 1; min-width: 0" }, el("span", { class: "mono", style: "font-weight: 600" }, addr(b.network)),
-      el("span", { class: "small muted" }, owner(b)), el("span", { class: "small wrap" }, banKind(b), " ", b.reason || b.note)),
+      el("span", { class: "small muted" }, place(owner(b), netWord(b)) || "owner unknown"), el("span", { class: "small wrap" }, banKind(b), " ", b.reason || b.note)),
     el("div", { class: "col small muted", style: "gap: 4px; text-align: right" }, el("span", {}, when(when2(b))), el("span", {}, state === "banned" ? ends(b.expires).replace(/^in /, "") : "")));
   const list = el("section", { "aria-label": "Bans", class: "card mob", style: "flex-direction: column" }, data.items.map(mrow));
   let shown = data.items.length, offset = data.offset;
