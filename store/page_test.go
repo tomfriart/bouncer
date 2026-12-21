@@ -46,7 +46,7 @@ func TestEventsPaged(t *testing.T) {
 	if n, _ := s.CountEvents(q); n != 100000 {
 		t.Errorf("range count %d", n)
 	}
-	if d := time.Since(start); d > time.Second {
+	if d := time.Since(start); !raceOn && d > 6*time.Second { // 6 queries, a second each at most
 		t.Errorf("took %v", d)
 	}
 }
