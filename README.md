@@ -195,10 +195,9 @@ Every address gets a score from what it did; at 100 it is banned.
   failures, several kinds. With the SSH count at 5, each failed login adds 20.
 - **Bot signs** multiply the uncertain evidence by 1.5 each, 3 at most: a
   hosting network, never HTTP/2, plain http only, a crawler or tool User-Agent
-  or none, port scans or SSH tries, three or more unknown names under your
-  domains. Research scanners (Censys, Shodan, Palo Alto…) are bots outright.
-  The `botSigns` setting makes that less (×1.25, up to ×2) or more (×1.75, up
-  to ×3.5). A ban on a hosting network that needed the signs to reach 100
+  or none, three or more unknown names under your domains. Research scanners
+  (Censys, Shodan, Palo Alto…) are bots outright. The `botSigns` setting makes
+  that less (×1.25, up to ×2) or more (×1.75, up to ×3.5). A ban on a hosting network that needed the signs to reach 100
   gets the short lengths.
 - **Person signs** change what 100 does. A strong one (it logged in at one of
   your apps, you marked it as a person, a regular visitor) sends certain
@@ -206,12 +205,17 @@ Every address gets a score from what it did; at 100 it is banned.
   Matrix servers, Let's Encrypt, mail, calendar and the Jellyfin, Bitwarden,
   Home Assistant and Immich apps; or answers from your sites with their page
   assets) sends uncertain evidence to review.
+- **No sign either way**: refused requests, failed logins at your apps,
+  unknown names or several kinds from an address with neither bot nor person
+  signs go to review too: it may be a person with an old bookmark. If it keeps
+  going while it waits, 3 times the rule's count, it is banned. SSH guessing,
+  port scans and scanner tools ban without signs.
 
 An address on the **Review** tab is left alone, with one alert (at most one
-every 10 minutes); only certain evidence bans it while it waits. You choose
-*Ban* or *It's a person*. *It's a person* spares it for 90 days. Logins and
-known apps are kept in the database for 24 hours, so a restart doesn't forget
-them.
+every 10 minutes); while it waits, only certain evidence or going on as above
+bans it. You choose *Ban* or *It's a person*. *It's a person* spares it for 90
+days. Logins and known apps are kept in the database for 24 hours, so a
+restart doesn't forget them.
 
 A request that reaches none of your sites, on the bare IP or a name that isn't
 yours, for anything but `/`, favicon, robots, sitemap or `/.well-known/`, bans
@@ -718,7 +722,7 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.26.0` | exactly that release |
+| `0.26.1` | exactly that release |
 | `0.26` | patch releases of 0.26 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 

@@ -332,6 +332,7 @@ func (v *env) logins(ip string, n int) {
 func TestBanAlertMaybeMistake(t *testing.T) {
 	v := setup(t, false)
 	v.e.Owner = func(string) string { return "Example Cloud" }
+	v.e.Hosting = func(string) bool { return true } // a bot sign: with none either way, failed logins go to review
 	v.logins("203.0.113.9", 10)
 	v.round(t)
 	var found bool

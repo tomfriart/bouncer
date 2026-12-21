@@ -21,7 +21,18 @@ func TestDecide(t *testing.T) {
 		{"certain, no signs", Input{Evidence: []Evidence{ev("probe", true, 1, 1)}}, Ban, 100, false},
 		{"certain, weak signs", Input{Evidence: []Evidence{ev("probe", true, 1, 1)}, Weak: []string{"a known client: Immich"}}, Ban, 100, false},
 		{"certain, strong sign", Input{Evidence: []Evidence{ev("stray", true, 1, 1)}, Strong: []string{"logged in at Immich"}}, Review, 100, false},
-		{"uncertain, no signs", Input{Evidence: []Evidence{ev("nohost", false, 2, 2)}}, Ban, 100, false},
+		// no sign either way: a person with an old bookmark, or a quiet bot: you decide
+		{"uncertain, no signs", Input{Evidence: []Evidence{ev("nohost", false, 2, 2)}}, Review, 100, false},
+		// first seen at 3 times the count: still a review
+		{"uncertain, no signs, first sight", Input{Evidence: []Evidence{ev("nohost", false, 6, 2)}}, Review, 300, false},
+		// it kept going while waiting for a review: 3 times the count bans
+		{"uncertain, no signs, kept going", Input{Evidence: []Evidence{ev("nohost", false, 6, 2)}, Reviewing: true}, Ban, 300, false},
+		{"uncertain, no signs, waiting", Input{Evidence: []Evidence{ev("nohost", false, 5, 2)}, Reviewing: true}, Review, 250, false},
+		// SSH guessing, port scans and scanner tools aren't a person's mistake: banned
+		{"ssh, no signs", Input{Evidence: []Evidence{ev("ssh", false, 5, 5)}}, Ban, 100, false},
+		{"scan, no signs", Input{Evidence: []Evidence{ev("scan", false, 20, 20)}}, Ban, 100, false},
+		{"agent, no signs", Input{Evidence: []Evidence{ev("agent", false, 1, 1)}}, Ban, 100, false},
+		{"failed logins, no signs", Input{Evidence: []Evidence{ev("login", false, 5, 5)}}, Review, 100, false},
 		{"uncertain, weak", Input{Evidence: []Evidence{ev("nohost", false, 2, 2)}, Weak: []string{"got 12 answers"}}, Review, 100, false},
 		// the owner's phone: 20 bare-IP requests and a login: spared
 		{"uncertain, strong", Input{Evidence: []Evidence{ev("nohost", false, 20, 20)}, Strong: []string{"logged in at Vaultwarden"}}, Spared, 100, false},

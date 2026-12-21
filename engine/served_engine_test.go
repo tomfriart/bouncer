@@ -11,6 +11,7 @@ import (
 func TestEngineKeepsBusyUsers(t *testing.T) {
 	v := setup(t, false)
 	v.e.Served = &Served{Now: func() int64 { return v.now }}
+	v.e.Hosting = func(string) bool { return true } // a bot sign: with none either way, refusals go to review
 	v.src.name = "traefik"
 	for _, ip := range []string{"203.0.113.5", "203.0.113.6"} {
 		for i := 0; i < 40; i++ {

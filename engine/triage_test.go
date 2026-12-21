@@ -43,7 +43,6 @@ func unknownSite(v *env, ip string, n int, proto, scheme, ua string) {
 // A home browser that asks an old name twice: the old rules sent it to
 // review; the engine bans it. Waits on a decision (review or ban).
 func TestTriageOnUnsureGoesToReview(t *testing.T) {
-	t.Skip("waits on a decision: uncertain evidence with no signs either way, review or ban")
 	v := triageSetup(t, triage.On)
 	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", "Mozilla/5.0 (iPhone)")
 	if _, err := v.e.Evaluate(v.ctx); err != nil {

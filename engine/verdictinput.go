@@ -13,7 +13,7 @@ import (
 
 // verdictInput gathers the signs the new engine weighs about a network.
 func (e *Engine) verdictInput(st store.Settings, network string, ev []verdict.Evidence, evs []detect.Stored, now int64) verdict.Input {
-	in := verdict.Input{Evidence: ev, Weight: st.BotSigns}
+	in := verdict.Input{Evidence: ev, Weight: st.BotSigns, Reviewing: e.St.Reviewing(network)}
 	p, err := detect.ParsePrefix(network)
 	if err != nil {
 		return in

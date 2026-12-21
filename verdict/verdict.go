@@ -28,15 +28,25 @@ type Evidence struct {
 
 // Input is everything known about one address group.
 type Input struct {
-	Evidence []Evidence
-	Bot      []string // bot signs: ×1.5 each on uncertain evidence, ×3 at most (Weight normal)
-	Weight   string   // how much bot signs weigh: less, normal ("") or more
-	Strong   []string // strong person signs: a mark, a login, a regular visitor
-	Weak     []string // weak person signs: a known client, answered pages
-	Hosting  bool     // a hosting provider's network
-	Research bool     // a research scanner's network
-	Never    string   // why it is on the never-ban list; "": it isn't
+	Evidence  []Evidence
+	Bot       []string // bot signs: ×1.5 each on uncertain evidence, ×3 at most (Weight normal)
+	Weight    string   // how much bot signs weigh: less, normal ("") or more
+	Strong    []string // strong person signs: a mark, a login, a regular visitor
+	Weak      []string // weak person signs: a known client, answered pages
+	Hosting   bool     // a hosting provider's network
+	Research  bool     // a research scanner's network
+	Never     string   // why it is on the never-ban list; "": it isn't
+	Reviewing bool     // it waits for your review now
 }
+
+// KeptGoing: uncertain evidence with no sign either way bans once it reaches
+// this many times its rule's count while it waits for a review.
+const KeptGoing = 3
+
+// MistakeRules can be set off by a real person by mistake: refused requests,
+// failed logins at your apps, unknown names, several kinds. With no sign either
+// way their evidence goes to review; the others show a scanner.
+var MistakeRules = map[string]bool{"web": true, "burst": true, "login": true, "nohost": true, "owndomain": true, "multi": true}
 
 // Out is the decision.
 type Out struct {
@@ -53,7 +63,7 @@ var weights = map[string][2]float64{"less": {1.25, 2}, "": {1.5, 3}, "normal": {
 // Decide applies the design's table.
 func Decide(in Input) Out {
 	var certain, base float64
-	var cWhy, uWhy string
+	var cWhy, uWhy, uRule string
 	for _, e := range in.Evidence {
 		if e.Need <= 0 || e.Count <= 0 {
 			continue
@@ -64,7 +74,7 @@ func Decide(in Input) Out {
 				certain, cWhy = math.Min(s, 100), e.Reason
 			}
 		} else if s > base {
-			base, uWhy = s, e.Reason
+			base, uWhy, uRule = s, e.Reason, e.Rule
 		}
 	}
 	wt, ok := weights[in.Weight]
@@ -123,6 +133,10 @@ func Decide(in Input) Out {
 		o.Result, o.Why = Spared, why+"; spared: "+signs()
 	case len(in.Weak) > 0:
 		o.Result, o.Why = Review, why+"; but person signs ("+signs()+")"
+	case len(in.Bot) == 0 && MistakeRules[uRule] && in.Reviewing && base >= 100*KeptGoing:
+		o.Result, o.Why = Ban, why+"; kept going while waiting for a review"
+	case len(in.Bot) == 0 && MistakeRules[uRule]: // no sign either way: you decide
+		o.Result, o.Why = Review, why+"; no clear sign either way"
 	default:
 		o.Result, o.Why = Ban, why
 		o.Short = in.Hosting && base < 100
