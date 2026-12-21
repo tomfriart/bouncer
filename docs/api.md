@@ -29,6 +29,13 @@ Failures answer `{"error": "<what went wrong>"}` with `400` (a bad value), `401`
 Some changes answer `200` with a `"warning"`: saved, but the firewall table was not written
 yet. It is tried again within 30 seconds.
 
+## Lists in pages
+
+`bans`, `review`, `activity`, `neverban` and `shadow` answer one page when `offset` is given:
+`{"items": [...], "total", "offset", "limit"}`. `limit` is 25 when left out and 200 at most. `q` searches
+(case ignored), `hours` (1 to 720) keeps the last hours. Without `offset` they answer as before.
+`export=csv` sends the whole filtered list as a CSV download instead of a page.
+
 ## General
 
 ### `GET /api/v1/info`
@@ -42,7 +49,7 @@ yet. It is tried again within 30 seconds.
 The header of the page: `version`, `now`, `dryRun`, `off` (turned off: no firewall table), `banned`, `newBans24h`,
 `events24h` (count per kind), `pending`, `lastCheck`, `lastNewBans`, `loopAt` (when the 1 s loop last finished; old means bouncer is stuck), `sources` (each reader:
 `name`, `polled`, `lastActivity`, `reads` (reads that brought lines), `lastEvent`, `events`, `error`, `errorSince` (reading the log),
-`check` (`ok`, `down`, `none`: nothing to check, or empty: not checked yet), `checkText`, `checkSince`), `home` (each protected
+`check` (`ok`, `down`, `none`: nothing to check, or empty: not checked yet), `checkText`, `checkSince`, `light`: `green` running, `red` not running or unreadable, `grey` not checked), `home` (each protected
 host name: `name`, `addrs`, `lastOK`, `error`, `failingSince`), `firewall`
 (`error`, `errorAt`, `applied`, `listEntries`), `dropped` (`ban`, `scan`, `country` packet
 counts), `nflogDropped`, `traefikNoAgent` (Traefik logs lines but never a User-Agent).
@@ -92,6 +99,10 @@ lines written since that cursor. Pass the answer's `cursor` as the next `after`.
 id, oldest first; use the last id you got as the next `after`. `kind` is one of `scan`, `ssh`,
 `probe`, `exploit`, `agent`, `nohost`, `web`, `login`. `limit` is at most 2000.
 
+With `offset` (a page, see Lists in pages): events newest first without `raw`, each with `result` (what its address is now:
+`banned`, `review`, `watching`, `would ban`, `ended`, `pardoned`, or empty), `score` and `worth` (what this one event adds:
+100 for certain kinds, else 100 ÷ its rule's count). `kind`, `q` (address or detail) and `hours` filter.
+
 ### `GET /api/v1/pending`
 
 In dry run: `{"wouldBan": [...], "protected": [...]}`, decisions the rules made but didn't apply.
@@ -135,9 +146,19 @@ Active bans, each with `network`, `source` (`rule` or `manual`), `rule`, `reason
 `created`, `expires` (null: for good), `country`, `firstSeen`, `lastSeen`, `events`, `kinds`,
 `coveredBy` and `protected` (why it can't be applied).
 
+With `offset`: one page of `state` `banned` (the default), `ended` or `pardoned`, newest first by when it got there;
+`q` searches the network, reason, rule, note, country and owner.
+
 ### `GET /api/v1/bans/detail?network=203.0.113.5/32`
 
 One ban with its `evidence`, `events` and `decisions`.
+
+### `GET /api/v1/address?network=203.0.113.5&offset=0&limit=25`
+
+Everything about one address or range: `network`, `country`, `owner`, `hosting`, `case` (its record: `state`, `score`,
+`strikes`…), `history` (newest first), `ban`, `decisions`, `blocked`, `protected`, `judgement` (the new engine's last
+weighing, or null: `evidence`, `bot`, `strong`, `weak`, `result`, `score`, `why`), `never` (`listed`, `kind`, `why`),
+`range` (its /24 or /64: `network`, `banned`, `need`) and `events`: one page of its log lines (`q`, `hours`).
 
 ### `POST /api/v1/bans`
 
@@ -286,7 +307,14 @@ All rule settings. Each rule is `{"count": n, "minutes": m}`; count 0 turns it o
 `agent`, `sshUser`, `multi`, `nohostOwn` (unknown names under `ownDomains`), `trapName` (requests for `trapNames`). `burst` is `{"count": 10, "seconds": 2}` (2–1000 within 1–60 seconds, 0 off). `learnAuto` (false): add suggested probe patterns by themselves. Lists: `ownDomains`, `trapNames` (names or `*.name`), `probePaths`, `webIgnore`, `trapPorts`, `catchAll`,
 `exploits`, `agents`, `sshUsers`, `webCodes`, `protect`, `countries`. `countryMode`: `block` (drop the countries) or `allow` (drop every other country). Others: `dryRun`,
 `rangeIPs`, `rangeDays`, `escalate`, `firstDays`, `secondDays`, `scanRate`, `scanBurst`. `rulesOff`: the rules switched off,
-by setting name (`scanPorts` … `trapName`, `burst` and `range`); they keep their numbers.
+by setting name (`scanPorts` … `trapName`, `burst` and `range`); they keep their numbers. `botSigns`: how much each
+bot sign weighs in the new engine, `less` (×1.25 each, ×2 at most), `normal` (×1.5, ×3; the default) or `more` (×1.75, ×3.5).
+
+### `GET /api/v1/settings/levels`, `PUT /api/v1/settings/levels`
+
+`[{"id": "web", "name": "Web", "level": "normal"}, …]` for `web`, `logins`, `ssh` and `firewall`: `careful` (twice the
+default counts), `normal` (the defaults), `strict` (half, at least 1) or `custom` (a count was changed). `PUT`
+`{"web": "strict"}` sets those counts, with the default minutes, and saves like `PUT /api/v1/settings`.
 
 ### `GET /api/v1/settings/defaults`
 

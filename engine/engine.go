@@ -94,8 +94,10 @@ type Engine struct {
 	Triage        *triage.Profiles
 	shadowSt      shadowState // where the engines disagree (shadow.go)
 	recordAt      int64       // when the scores were last noted on the address records
-	reviewAlertAt int64       // when the last review message went out
-	reviewHeld    int         // review messages held back since
+	judgedMu      sync.Mutex
+	lastJudged    map[string]*judged // the last round's judgements, for the address page
+	reviewAlertAt int64              // when the last review message went out
+	reviewHeld    int                // review messages held back since
 
 	hits    banHits // what each ban blocked
 	PageURL string  // the page, for links in messages; "" when unknown
@@ -275,6 +277,11 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	}
 	// the new engine; the one that doesn't decide watches beside the other
 	js, jerr := e.judgeRound(st, in, evs, infos, allow, ds, use, now)
+	if jerr == nil {
+		e.judgedMu.Lock()
+		e.lastJudged = js
+		e.judgedMu.Unlock()
+	}
 	live := ds
 	switch {
 	case jerr == nil:

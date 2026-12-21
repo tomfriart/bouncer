@@ -55,9 +55,11 @@ type EventQuery struct {
 	Network string // IP or CIDR; events whose address lies inside it
 	Since   int64
 	Kind    event.Kind
-	Limit   int   // 0 = no limit
-	AfterID int64 // > 0: events with a larger id, oldest first
-	NoRaw   bool  // leave the raw log line out (the rules never read it)
+	Limit   int    // 0 = no limit
+	AfterID int64  // > 0: events with a larger id, oldest first
+	NoRaw   bool   // leave the raw log line out (the rules never read it)
+	Offset  int    // skip this many matches (a page)
+	Search  string // in the address or the detail, case ignored
 }
 
 type Decision struct {
@@ -194,6 +196,12 @@ func (s *Store) Cursor(source string) (string, error) { return s.Get("cursor:" +
 const eventCols = `id,time,kind,ip,detail,source,raw,addr`
 
 func scanEvents(rows *sql.Rows, keep func(addr string) bool, limit int) ([]detect.Stored, error) {
+	return scanEventsFrom(rows, keep, 0, limit)
+}
+
+// scanEventsFrom skips the first skip events keep takes (keep's filter runs here,
+// so SQL can't skip them).
+func scanEventsFrom(rows *sql.Rows, keep func(addr string) bool, skip, limit int) ([]detect.Stored, error) {
 	defer rows.Close()
 	var out []detect.Stored
 	for rows.Next() {
@@ -206,6 +214,10 @@ func scanEvents(rows *sql.Rows, keep func(addr string) bool, limit int) ([]detec
 		if keep != nil && !keep(addr) {
 			continue
 		}
+		if skip > 0 {
+			skip--
+			continue
+		}
 		out = append(out, e)
 		if limit > 0 && len(out) >= limit {
 			break
@@ -216,13 +228,70 @@ func scanEvents(rows *sql.Rows, keep func(addr string) bool, limit int) ([]detec
 
 // Events returns matching events, newest first.
 func (s *Store) Events(q EventQuery) ([]detect.Stored, error) {
+	where, args, keep, err := eventWhere(q)
+	if err != nil {
+		return nil, err
+	}
+	order := ` ORDER BY time DESC, id DESC`
+	if q.AfterID > 0 {
+		order = ` ORDER BY id`
+	}
+	cols := eventCols
+	if q.NoRaw {
+		cols = strings.Replace(cols, ",raw,", ",'' AS raw,", 1)
+	}
+	sqlq := `SELECT ` + cols + ` FROM events WHERE ` + where + order
+	skip := q.Offset
+	if q.Limit > 0 && keep == nil {
+		sqlq += " LIMIT ? OFFSET ?"
+		args = append(args, q.Limit, q.Offset)
+		skip = 0
+	}
+	rows, err := s.db.Query(sqlq, args...)
+	if err != nil {
+		return nil, err
+	}
+	return scanEventsFrom(rows, keep, skip, q.Limit)
+}
+
+// CountEvents is how many events match q, Limit and Offset left aside.
+func (s *Store) CountEvents(q EventQuery) (int, error) {
+	where, args, keep, err := eventWhere(q)
+	if err != nil {
+		return 0, err
+	}
+	if keep == nil {
+		var n int
+		err := s.db.QueryRow(`SELECT count(*) FROM events WHERE `+where, args...).Scan(&n)
+		return n, err
+	}
+	rows, err := s.db.Query(`SELECT addr FROM events WHERE `+where, args...)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var addr string
+		if err := rows.Scan(&addr); err != nil {
+			return 0, err
+		}
+		if keep(addr) {
+			n++
+		}
+	}
+	return n, rows.Err()
+}
+
+// eventWhere is q as SQL, and a filter SQL can't do (addresses in an IPv6 range).
+func eventWhere(q EventQuery) (string, []any, func(string) bool, error) {
 	where := []string{"1=1"}
 	args := []any{}
 	var keep func(string) bool
 	if q.Network != "" {
 		p, err := detect.ParsePrefix(q.Network)
 		if err != nil {
-			return nil, err
+			return "", nil, nil, err
 		}
 		switch {
 		case p.Addr().Is4():
@@ -248,26 +317,16 @@ func (s *Store) Events(q EventQuery) ([]detect.Stored, error) {
 		where = append(where, "kind = ?")
 		args = append(args, string(q.Kind))
 	}
-	order := ` ORDER BY time DESC, id DESC`
 	if q.AfterID > 0 {
 		where = append(where, "id > ?")
 		args = append(args, q.AfterID)
-		order = ` ORDER BY id`
 	}
-	cols := eventCols
-	if q.NoRaw {
-		cols = strings.Replace(cols, ",raw,", ",'' AS raw,", 1)
+	if q.Search != "" {
+		like := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(strings.ToLower(q.Search)) + "%"
+		where = append(where, `(lower(addr) LIKE ? ESCAPE '\' OR lower(detail) LIKE ? ESCAPE '\')`)
+		args = append(args, like, like)
 	}
-	sqlq := `SELECT ` + cols + ` FROM events WHERE ` + strings.Join(where, " AND ") + order
-	if q.Limit > 0 && keep == nil {
-		sqlq += " LIMIT ?"
-		args = append(args, q.Limit)
-	}
-	rows, err := s.db.Query(sqlq, args...)
-	if err != nil {
-		return nil, err
-	}
-	return scanEvents(rows, keep, q.Limit)
+	return strings.Join(where, " AND "), args, keep, nil
 }
 
 // EventsByID returns the events with these ids, newest first.

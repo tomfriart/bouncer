@@ -239,3 +239,15 @@ func (e *Engine) judgeRound(st store.Settings, in detect.Input, evs []detect.Sto
 	}
 	return js, nil
 }
+
+// Judgement is how the last round weighed a network: what went in, what came
+// out. false: it had no evidence worth weighing then.
+func (e *Engine) Judgement(network string) (verdict.Input, verdict.Out, bool) {
+	e.judgedMu.Lock()
+	defer e.judgedMu.Unlock()
+	j, ok := e.lastJudged[network]
+	if !ok {
+		return verdict.Input{}, verdict.Out{}, false
+	}
+	return j.in, j.out, true
+}

@@ -46,6 +46,8 @@ type Settings struct {
 	// Engine: who decides. "new" (the default, 0.23): the new engine, the old
 	// rules watching beside it; "rules": the rules, the new engine watching.
 	Engine string `json:"engine"`
+	// BotSigns: how much bot signs weigh in the new engine: less, normal or more.
+	BotSigns string `json:"botSigns"`
 	// NoUpdateCheck: don't ask GitHub once a day for a newer release
 	NoUpdateCheck bool `json:"noUpdateCheck"`
 	FirstDays     int  `json:"firstDays"`

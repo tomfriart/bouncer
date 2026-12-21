@@ -20,6 +20,21 @@ type SourceHealth struct {
 	Check      string `json:"check"`
 	CheckText  string `json:"checkText"` // what was checked, or why it failed
 	CheckSince int64  `json:"checkSince"`
+	// Light for the page: green running, red not running or unreadable, grey not checked
+	Light string `json:"light"`
+}
+
+// Lit is h with its Light set.
+func (h SourceHealth) Lit() SourceHealth {
+	switch {
+	case h.Error != "" || h.Check == "down":
+		h.Light = "red"
+	case h.Check == "ok":
+		h.Light = "green"
+	default:
+		h.Light = "grey"
+	}
+	return h
 }
 
 // Check tells whether the program that writes a log runs. Run nil: nothing can
@@ -199,9 +214,9 @@ func (e *Engine) Health() []SourceHealth {
 	out := []SourceHealth{}
 	for _, src := range e.Sources {
 		if h := e.health[src.Name()]; h != nil {
-			out = append(out, *h)
+			out = append(out, h.Lit())
 		} else {
-			out = append(out, SourceHealth{Name: src.Name()})
+			out = append(out, SourceHealth{Name: src.Name()}.Lit())
 		}
 	}
 	return out

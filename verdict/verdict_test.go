@@ -1,6 +1,7 @@
 package verdict
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -80,6 +81,31 @@ func TestWhy(t *testing.T) {
 	} {
 		if got := Decide(c.in).Why; got != c.want {
 			t.Errorf("why\n got %q\nwant %q", got, c.want)
+		}
+	}
+}
+
+// The bot signs weight: less, normal (the default) or more.
+func TestBotSignsWeight(t *testing.T) {
+	two := []string{"hosting network", "no User-Agent"}
+	five := []string{"1", "2", "3", "4", "5"}
+	for _, c := range []struct {
+		weight    string
+		bot       []string
+		score     int
+		factorTxt string
+	}{
+		{"less", two, 31, "×1.56"},   // 20 × 1.25²
+		{"", two, 45, "×2.25"},       // 20 × 1.5²
+		{"normal", two, 45, "×2.25"}, // the same
+		{"more", two, 61, "×3.06"},   // 20 × 1.75²
+		{"less", five, 40, "×2"},     // cap 2
+		{"normal", five, 60, "×3"},   // cap 3
+		{"more", five, 70, "×3.5"},   // cap 3.5
+	} {
+		got := Decide(Input{Evidence: []Evidence{ev("web", false, 8, 40)}, Bot: c.bot, Weight: c.weight})
+		if got.Score != c.score || !strings.Contains(got.Why, c.factorTxt+" for") {
+			t.Errorf("%q %d signs: score %d why %q", c.weight, len(c.bot), got.Score, got.Why)
 		}
 	}
 }

@@ -289,3 +289,36 @@ func TestNewEngineOneRequestNoBan(t *testing.T) {
 		t.Fatalf("banned: %+v", b)
 	}
 }
+
+// The bot signs weight reaches the engine's decision.
+func TestNewEngineBotSignsWeight(t *testing.T) {
+	v := setup(t, false)
+	useEngine(t, v, "new")
+	s, _ := v.st.Settings()
+	s.BotSigns = "less"
+	if err := v.st.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	v.e.Hosting = func(string) bool { return true }
+	v.ssh("203.0.113.9", 4) // 80 × 1.25
+	v.round(t)
+	b, _ := v.st.BanByNetwork("203.0.113.9/32")
+	if b == nil || b.Reason != "4 failed SSH logins within 10 minutes; ×1.25 for hosting network: score 100" {
+		t.Fatalf("ban %+v", b)
+	}
+}
+
+// The last round's judgement of an address stays readable for its page.
+func TestNewEngineJudgementKept(t *testing.T) {
+	v := setup(t, false)
+	useEngine(t, v, "new")
+	v.ssh("203.0.113.9", 3) // 60: watching
+	v.round(t)
+	in, out, ok := v.e.Judgement("203.0.113.9/32")
+	if !ok || out.Score != 60 || out.Result != "watching" || len(in.Evidence) != 1 || in.Evidence[0].Reason != "3 failed SSH logins within 10 minutes" {
+		t.Fatalf("judgement %v %+v %+v", ok, out, in)
+	}
+	if _, _, ok := v.e.Judgement("198.51.100.1/32"); ok {
+		t.Error("judged an address with no evidence")
+	}
+}

@@ -224,7 +224,7 @@ Since 0.23 a new decision engine decides; the rules above run beside it in
 Watch and ban nothing. It scores the same events: certain evidence (a probe path, an exploit
 string, a trap, an unused SSH user, a stray page, a range) counts 100 at once;
 the rest counts 100 divided by its rule's count, ×1.5 for each bot sign (×3 at
-most). At 100 it bans, unless person signs say otherwise: a login, your mark or
+most; the `botSigns` setting makes that less, ×1.25 up to ×2, or more, ×1.75 up to ×3.5). At 100 it bans, unless person signs say otherwise: a login, your mark or
 a regular visitor sends certain evidence to review and spares the rest; a known
 app or answered pages send uncertain evidence to review.
 
@@ -733,8 +733,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.23.2` | exactly that release |
-| `0.23` | patch releases of 0.23 (recommended while bouncer is 0.x) |
+| `0.24.0` | exactly that release |
+| `0.24` | patch releases of 0.24 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

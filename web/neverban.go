@@ -86,6 +86,34 @@ func (s *Server) neverBan(w http.ResponseWriter, r *http.Request) {
 	for _, p := range detect.NeverRanges() {
 		out = append(out, neverBanRow{Entry: p.String(), Kind: "reserved", Note: "private or reserved range", On: true})
 	}
+	p, err := readPage(r)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if p.On { // one page, by kind and search
+		kind := r.URL.Query().Get("kind")
+		var keep []neverBanRow
+		for _, e := range out {
+			if (kind == "" || e.Kind == kind) && matches(p.Q, append([]string{e.Entry, e.Kind, e.Note}, e.Addrs...)...) {
+				keep = append(keep, e)
+			}
+		}
+		if p.Export {
+			var rows [][]string
+			for _, e := range keep {
+				until := ""
+				if e.Until > 0 {
+					until = unix(e.Until)
+				}
+				rows = append(rows, []string{e.Entry, e.Kind, e.Note, until, strconv.FormatBool(e.On)})
+			}
+			writeCSV(w, "never-ban", []string{"entry", "kind", "note", "until", "on"}, rows)
+			return
+		}
+		writeJSON(w, 200, pageOf(keep, p))
+		return
+	}
 	writeJSON(w, 200, map[string]any{"entries": out})
 }
 
@@ -196,6 +224,29 @@ func (s *Server) shadow(w http.ResponseWriter, r *http.Request) {
 	ds, err := s.st.ShadowDiffs(now() - int64(days)*86400)
 	if err != nil {
 		writeErr(w, 500, err.Error())
+		return
+	}
+	p, err := readPage(r)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if p.On {
+		var keep []store.ShadowDiff
+		for _, d := range ds {
+			if matches(p.Q, d.Network, d.Old, d.New, d.OldWhy, d.NewWhy) {
+				keep = append(keep, d)
+			}
+		}
+		if p.Export {
+			var rows [][]string
+			for _, d := range keep {
+				rows = append(rows, []string{d.Day, d.Network, d.Old, d.New, d.NewWhy, strconv.Itoa(d.Score)})
+			}
+			writeCSV(w, "disagreements", []string{"day", "network", "old", "new", "why", "score"}, rows)
+			return
+		}
+		writeJSON(w, 200, pageOf(keep, p))
 		return
 	}
 	writeJSON(w, 200, map[string]any{"diffs": ds})

@@ -42,13 +42,65 @@ func (s *Server) review(w http.ResponseWriter, r *http.Request) {
 	if mode == "" {
 		mode = "trial"
 	}
+	p, err := readPage(r)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	open, err := s.st.OpenReviews()
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	if p.On { // one page of open reviews, searched; the rest of the answer is in the old one
+		var keep []store.Review
+		for _, rv := range open {
+			if (p.Since == 0 || rv.Created >= p.Since) && matches(p.Q, rv.Network, rv.Reason, rv.Rule, s.geo.Country(rv.Network), s.owner(rv.Network)) {
+				keep = append(keep, rv)
+			}
+		}
+		if p.Export {
+			var rows [][]string
+			for _, rv := range keep {
+				rows = append(rows, []string{rv.Network, unix(rv.Created), rv.Rule, rv.Reason, rv.Why})
+			}
+			writeCSV(w, "review", []string{"network", "created", "rule", "reason", "why"}, rows)
+			return
+		}
+		one := pageOf(keep, p)
+		cards := []reviewCard{}
+		for _, rv := range one.Items {
+			cards = append(cards, s.reviewCard(rv))
+		}
+		writeJSON(w, 200, map[string]any{"mode": mode, "items": cards, "total": one.Total, "offset": one.Offset, "limit": one.Limit})
+		return
+	}
 	cards := []reviewCard{}
 	for _, rv := range open {
+		cards = append(cards, s.reviewCard(rv))
+	}
+	since := now() - 7*86400
+	logMode := mode
+	if mode == "off" {
+		logMode = ""
+	}
+	entries, _ := s.st.TriageLog(since, logMode)
+	counts := map[string]int{}
+	for _, e := range entries {
+		counts[e.Verdict]++
+	}
+	if len(entries) > 200 {
+		entries = entries[:200]
+	}
+	people, _ := s.st.People(now())
+	wrong, _ := s.st.WrongBans(now() - 90*86400)
+	writeJSON(w, 200, map[string]any{"mode": mode, "open": cards, "log": entries, "counts": counts, "since": since,
+		"people": people, "wrongBans": wrong})
+}
+
+// reviewCard is an open review with what the page shows of it.
+func (s *Server) reviewCard(rv store.Review) reviewCard {
+	{
 		ip := strings.SplitN(rv.Network, "/", 2)[0]
 		c := reviewCard{Review: rv, Signs: json.RawMessage(rv.Signs), Country: s.geo.Country(rv.Network), Owner: s.owner(rv.Network), Requests: []reviewRequest{}}
 		if !json.Valid(c.Signs) {
@@ -73,25 +125,8 @@ func (s *Server) review(w http.ResponseWriter, r *http.Request) {
 			}
 			c.Requests = append(c.Requests, q)
 		}
-		cards = append(cards, c)
+		return c
 	}
-	since := now() - 7*86400
-	logMode := mode
-	if mode == "off" {
-		logMode = ""
-	}
-	entries, _ := s.st.TriageLog(since, logMode)
-	counts := map[string]int{}
-	for _, e := range entries {
-		counts[e.Verdict]++
-	}
-	if len(entries) > 200 {
-		entries = entries[:200]
-	}
-	people, _ := s.st.People(now())
-	wrong, _ := s.st.WrongBans(now() - 90*86400)
-	writeJSON(w, 200, map[string]any{"mode": mode, "open": cards, "log": entries, "counts": counts, "since": since,
-		"people": people, "wrongBans": wrong})
 }
 
 func (s *Server) decideReview(w http.ResponseWriter, r *http.Request) {

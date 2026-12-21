@@ -42,3 +42,16 @@ func TestEngineSetting(t *testing.T) {
 		t.Error("the rules don't decide")
 	}
 }
+
+func TestBotSignsSetting(t *testing.T) {
+	v := setup(t)
+	if w := v.do("PUT", "/api/v1/settings", `{"botSigns":"lots"}`, lan, nil); w.Code != 400 {
+		t.Errorf("lots: %d", w.Code)
+	}
+	if w := v.do("PUT", "/api/v1/settings", `{"botSigns":"more"}`, lan, nil); w.Code != 200 {
+		t.Fatalf("more: %d", w.Code)
+	}
+	if s, _ := v.st.Settings(); s.BotSigns != "more" {
+		t.Errorf("saved %q", s.BotSigns)
+	}
+}

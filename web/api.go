@@ -334,21 +334,112 @@ type banRow struct {
 // listBans returns the active bans with their numbers. It reads only the
 // events inside the bans, and checks protection with a binary search.
 func (s *Server) listBans(w http.ResponseWriter, r *http.Request) {
+	p, err := readPage(r)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if p.On {
+		s.pagedBans(w, r, p)
+		return
+	}
 	act, err := s.st.ActiveBans()
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	allowP, allow, err := s.eng.Allowed()
+	out, err := s.banRows(act, act)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	prot := detect.NewPrefixSet(allowP)
-	stats, err := s.st.BanStats(act)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].LastSeen != out[j].LastSeen {
+			return out[i].LastSeen > out[j].LastSeen
+		}
+		return out[i].Created > out[j].Created
+	})
+	writeJSON(w, 200, out)
+}
+
+// pagedBans: one page of banned (the default), ended or pardoned bans, newest
+// first by when that happened. Only the page's rows are looked up in full.
+func (s *Server) pagedBans(w http.ResponseWriter, r *http.Request, p pageQ) {
+	state := r.URL.Query().Get("state")
+	if state == "" {
+		state = "banned"
+	}
+	if state != "banned" && state != "ended" && state != "pardoned" {
+		writeErr(w, 400, "state is banned, ended or pardoned")
+		return
+	}
+	all, err := s.st.AllBans()
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	at := func(b store.Ban) int64 { // when it got into this state
+		switch {
+		case state == "pardoned" && b.Unbanned != nil:
+			return *b.Unbanned
+		case state == "ended" && b.Expires != nil:
+			return *b.Expires
+		}
+		return b.Created
+	}
+	var act, keep []store.Ban
+	for _, b := range all {
+		if b.Active {
+			act = append(act, b)
+		}
+		in := b.Active && state == "banned" || !b.Active && b.Unbanned != nil && state == "pardoned" || !b.Active && b.Unbanned == nil && state == "ended"
+		if !in || at(b) < p.Since {
+			continue
+		}
+		if p.Q != "" && !matches(p.Q, b.Network, b.Reason, b.Rule, b.Note, b.Source, s.geo.Country(b.Network), s.owner(b.Network)) {
+			continue
+		}
+		keep = append(keep, b)
+	}
+	sort.SliceStable(keep, func(i, j int) bool {
+		if at(keep[i]) != at(keep[j]) {
+			return at(keep[i]) > at(keep[j])
+		}
+		return keep[i].ID > keep[j].ID
+	})
+	if p.Export {
+		var rows [][]string
+		for _, b := range keep {
+			ends := ""
+			if b.Expires != nil {
+				ends = unix(*b.Expires)
+			}
+			rows = append(rows, []string{b.Network, state, b.Rule, b.Reason, unix(b.Created), ends, s.geo.Country(b.Network), s.owner(b.Network)})
+		}
+		writeCSV(w, "bans-"+state, []string{"network", "state", "rule", "reason", "created", "ends", "country", "owner"}, rows)
+		return
+	}
+	one := pageOf(keep, p)
+	rows, err := s.banRows(one.Items, act)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	out := pageOut[banRow]{Items: rows, Total: one.Total, Offset: one.Offset, Limit: one.Limit}
+	writeJSON(w, 200, out)
+}
+
+// banRows looks bans up in full: owner, packets, what they did, the range
+// over them (among the active bans act), why they're protected.
+func (s *Server) banRows(bans, act []store.Ban) ([]banRow, error) {
+	allowP, allow, err := s.eng.Allowed()
+	if err != nil {
+		return nil, err
+	}
+	prot := detect.NewPrefixSet(allowP)
+	stats, err := s.st.BanStats(bans)
+	if err != nil {
+		return nil, err
 	}
 	var ranges []netip.Prefix // only a range can cover another ban
 	for _, b := range act {
@@ -357,7 +448,7 @@ func (s *Server) listBans(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out := []banRow{}
-	for _, b := range act {
+	for _, b := range bans {
 		hit := s.eng.BanHit(b.Network)
 		row := banRow{Ban: b, Country: s.geo.Country(b.Network), Owner: s.owner(b.Network), Blocked: hit.Packets, LastBlock: hit.Last, Kinds: map[string]int{}}
 		if p, err := detect.ParsePrefix(b.Network); err == nil {
@@ -380,13 +471,7 @@ func (s *Server) listBans(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, row)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].LastSeen != out[j].LastSeen {
-			return out[i].LastSeen > out[j].LastSeen
-		}
-		return out[i].Created > out[j].Created
-	})
-	writeJSON(w, 200, out)
+	return out, nil
 }
 
 func (s *Server) banDetail(w http.ResponseWriter, r *http.Request) {
@@ -913,6 +998,11 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 	default:
 		return fmt.Errorf("engine is new or rules")
 	}
+	switch st.BotSigns {
+	case "", "less", "normal", "more":
+	default:
+		return fmt.Errorf("bot signs are less, normal or more")
+	}
 	for _, t := range []struct {
 		name string
 		th   detect.Threshold
@@ -1197,6 +1287,13 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		after = n
+	}
+	if p, err := readPage(r); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	} else if p.On {
+		s.pagedActivity(w, p, event.Kind(kind))
+		return
 	}
 	evs, err := s.st.Events(store.EventQuery{Limit: limit, Kind: event.Kind(kind), AfterID: after})
 	if err != nil {

@@ -29,7 +29,8 @@ type Evidence struct {
 // Input is everything known about one address group.
 type Input struct {
 	Evidence []Evidence
-	Bot      []string // bot signs: ×1.5 each on uncertain evidence, ×3 at most
+	Bot      []string // bot signs: ×1.5 each on uncertain evidence, ×3 at most (Weight normal)
+	Weight   string   // how much bot signs weigh: less, normal ("") or more
 	Strong   []string // strong person signs: a mark, a login, a regular visitor
 	Weak     []string // weak person signs: a known client, answered pages
 	Hosting  bool     // a hosting provider's network
@@ -46,7 +47,8 @@ type Out struct {
 	Why     string `json:"why"`
 }
 
-const maxFactor = 3.0
+// weights are each bot sign's factor and the most they make together, by Weight.
+var weights = map[string][2]float64{"less": {1.25, 2}, "": {1.5, 3}, "normal": {1.5, 3}, "more": {1.75, 3.5}}
 
 // Decide applies the design's table.
 func Decide(in Input) Out {
@@ -65,7 +67,11 @@ func Decide(in Input) Out {
 			base, uWhy = s, e.Reason
 		}
 	}
-	factor := math.Min(math.Pow(1.5, float64(len(in.Bot))), maxFactor)
+	wt, ok := weights[in.Weight]
+	if !ok {
+		wt = weights[""]
+	}
+	factor := math.Min(math.Pow(wt[0], float64(len(in.Bot))), wt[1])
 	uncertain := base * factor
 	o := Out{}
 	why := ""
