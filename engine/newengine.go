@@ -126,7 +126,7 @@ func reachable(ev []verdict.Evidence, score int) bool {
 		if x.Need <= 0 {
 			continue
 		}
-		if x.Certain && 100*x.Count >= score*x.Need || !x.Certain && 3*100*x.Count >= score*x.Need {
+		if x.Certain && 100*x.Count >= score*x.Need || !x.Certain && 7*100*x.Count >= 2*score*x.Need { // bot signs make up to ×3.5
 			return true
 		}
 	}
@@ -172,7 +172,9 @@ func (j *judged) decision(network string, now int64) (detect.Decision, bool) {
 }
 
 // newDecisions: the new engine's decisions, by network.
-func newDecisions(js map[string]*judged, now int64) []detect.Decision {
+// covers says whether a ban under that setting is applied: a range in Watch
+// is only listed, so it covers nothing and its addresses keep their own bans.
+func newDecisions(js map[string]*judged, now int64, covers func(setting string) bool) []detect.Decision {
 	nets := make([]string, 0, len(js))
 	for n := range js {
 		nets = append(nets, n)
@@ -183,7 +185,7 @@ func newDecisions(js map[string]*judged, now int64) []detect.Decision {
 	for _, n := range nets {
 		if d, ok := js[n].decision(n, now); ok {
 			out = append(out, d)
-			if j := js[n]; j.out.Result == verdict.Ban {
+			if j := js[n]; j.out.Result == verdict.Ban && (covers == nil || covers(j.setting)) {
 				if p, err := detect.ParsePrefix(n); err == nil {
 					bans = append(bans, p)
 				}

@@ -70,7 +70,7 @@ function drawShell(s) {
   const side = document.getElementById("modeSide");
   side.style.background = `var(--${m.kind === "ok" ? "oks" : m.kind === "warn" ? "warns" : "sf2"})`;
   side.style.color = `var(--${m.kind === "ok" ? "ok" : m.kind === "warn" ? "warn" : "tx2"})`;
-  side.replaceChildren(el("span", { class: "dot " + m.dot }), m.label, el("span", { class: "sp" }), el("span", { style: "font-weight: 500" }, m.note || ""));
+  side.replaceChildren(el("span", { class: "dot " + m.dot }), m.label);
   document.getElementById("modeMob").replaceChildren(el("span", { class: "chip c-" + m.kind }, el("span", { class: "dot " + m.dot }), m.label));
   const lights = (s.sources || []).map((src) => ({ src, ...lightOf(src, s.now) }));
   document.getElementById("logsSide").replaceChildren(...lights.map((l) => el("a", { href: "#/logs/" + encodeURIComponent(l.src.name), title: l.why, class: "row", style: "gap: 8px; padding: 6px 4px; border-radius: 6px; color: var(--tx); font-size: 13px; flex-wrap: nowrap" },
@@ -146,6 +146,12 @@ document.querySelector(".skip").addEventListener("click", (e) => { e.preventDefa
 let here = location.hash, back = false;
 window.addEventListener("hashchange", () => {
   if (back) { back = false; return; }
+  if (location.hash === here) { // the same screen drawn again: nothing to put back
+    const redraw = () => { leave.dirty = null; show(); };
+    if (leave.dirty && leave.dirty()) confirmDo("Draw this page again? Your changes aren't saved.", "Discard changes", redraw);
+    else redraw();
+    return;
+  }
   if (leave.dirty && leave.dirty()) {
     const to = location.hash;
     back = true;

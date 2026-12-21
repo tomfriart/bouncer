@@ -352,15 +352,15 @@ func (s *Store) EventsByID(ids []int64) ([]detect.Stored, error) {
 	return scanEvents(rows, nil, 0)
 }
 
-// PruneEvents deletes events older than before, except those a ban or decision
-// points at (its evidence stays readable).
+// PruneEvents deletes events older than before, except those a ban, decision
+// or open review points at (its evidence stays readable).
 func (s *Store) PruneEvents(before int64) (int, error) {
 	// old decisions go, but not those of active bans (the ban's history)
 	if _, err := s.db.Exec(`DELETE FROM decisions WHERE time < ? AND network NOT IN (SELECT network FROM bans WHERE active=1)`, before); err != nil {
 		return 0, err
 	}
 	keep := map[int64]bool{}
-	for _, q := range []string{`SELECT evidence FROM bans`, `SELECT evidence FROM decisions`} {
+	for _, q := range []string{`SELECT evidence FROM bans`, `SELECT evidence FROM decisions`, `SELECT evidence FROM reviews WHERE coalesce(decided,0)=0`} {
 		rows, err := s.db.Query(q)
 		if err != nil {
 			return 0, err

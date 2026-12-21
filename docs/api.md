@@ -33,7 +33,7 @@ yet. It is tried again within 30 seconds.
 
 `bans`, `review`, `activity` and `neverban` answer one page when `offset` is given:
 `{"items": [...], "total", "offset", "limit"}`. `limit` is 25 when left out and 200 at most. `q` searches
-(case ignored), `hours` (1 to 720) keeps the last hours. Without `offset` they answer as before.
+(case ignored), `hours` (1 to 87600) keeps the last hours. Without `offset` they answer as before.
 `export=csv` sends the whole filtered list as a CSV download instead of a page. A page of `review` also has
 `decided`: the last 20 of Triage's verdicts in 7 days. In a page of `activity`, an address inside a banned range
 has the result `banned`.

@@ -19,13 +19,23 @@ export function query(q, keys) {
 }
 
 // a search box that waits for typing to stop, then puts q in the hash
+let typing = null; // the box being typed in when the search redrew the screen: the new box takes over
 export function searchBox(q, path, label, placeholder) {
   let t;
-  const input = el("input", { "aria-label": label, placeholder, value: q.get("q") || "", style: "border: 0; outline: 0; background: transparent; color: inherit; font: inherit; flex: 1; min-width: 0", oninput: (e) => {
+  const send = () => {
     clearTimeout(t);
     const at = location.hash;
-    t = setTimeout(() => { if (location.hash !== at) return; const n = new URLSearchParams(q); e.target.value ? n.set("q", e.target.value) : n.delete("q"); n.delete("page"); go(path, n); }, 350);
-  } });
+    t = setTimeout(() => { if (location.hash !== at) return; const n = new URLSearchParams(q); input.value ? n.set("q", input.value) : n.delete("q"); n.delete("page"); typing = { path, input }; go(path, n); }, 350);
+  };
+  const input = el("input", { "aria-label": label, placeholder, value: q.get("q") || "", style: "border: 0; outline: 0; background: transparent; color: inherit; font: inherit; flex: 1; min-width: 0", oninput: send });
+  if (typing && typing.path === path) {
+    const old = typing.input;
+    typing = null;
+    input.value = old.value; // and what was typed while the list loaded
+    const at = old.selectionStart ?? input.value.length;
+    setTimeout(() => { input.focus({ preventScroll: true }); input.setSelectionRange(at, at); }, 0);
+    if (old.value !== (q.get("q") || "")) send();
+  }
   return el("label", { class: "in", style: "display: flex; align-items: center; gap: 8px; flex: 1 1 260px" }, searchIcon(), input);
 }
 

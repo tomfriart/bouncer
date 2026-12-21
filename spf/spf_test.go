@@ -92,3 +92,15 @@ func TestNetworksCapsTotal(t *testing.T) {
 		t.Fatal("300 networks accepted")
 	}
 }
+
+// An IPv4 range written as IPv6-mapped is held to the IPv4 limit: ::ffff:0:0/96 is all of IPv4.
+func TestNetworkMappedTooWide(t *testing.T) {
+	for _, s := range []string{"::ffff:0:0/96", "::ffff:0.0.0.0/100"} {
+		if p, ok := network(s); ok {
+			t.Errorf("%s accepted as %s", s, p)
+		}
+	}
+	if p, ok := network("::ffff:203.0.113.0/120"); !ok || p.String() != "203.0.113.0/24" {
+		t.Errorf("mapped /24: %v %v", p, ok)
+	}
+}

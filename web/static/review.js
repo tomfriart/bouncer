@@ -13,6 +13,12 @@ export default async function review(main, r) {
   main.append(box);
   let data;
   try { data = await api("GET", `/api/v1/review?offset=${(page - 1) * limit}&limit=${limit}`); } catch (e) { box.replaceChildren(failed(e)); return; }
+  if (!(data.items || []).length && data.total > 0 && page > 1) { // the last one on this page was decided: show the last page left
+    const n = new URLSearchParams(), last = Math.ceil(data.total / limit);
+    if (last > 1) n.set("page", last);
+    go("review", n);
+    return;
+  }
 
   const decide = async (n, decision) => {
     try {

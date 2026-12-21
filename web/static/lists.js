@@ -1,6 +1,6 @@
-import { el, api, num, plural, when, chip, phone, card, confirmDo, searchIcon, loading, failed, toast } from "./lib.js";
+import { el, api, num, plural, when, chip, phone, card, confirmDo, searchIcon, loading, failed, toast, reload as reloadIf } from "./lib.js";
 
-const reload = () => window.dispatchEvent(new HashChangeEvent("hashchange"));
+const reload = () => reloadIf("lists");
 const box18 = "width: 18px; height: 18px; accent-color: var(--ac)";
 
 async function blocklists() {

@@ -1,4 +1,4 @@
-import { el, api, num, when, ago, addr, addrHref, resultChip, card, searchIcon, loading, failed, toast, confirmDo, go } from "./lib.js";
+import { el, api, num, when, ago, addr, addrHref, resultChip, card, searchIcon, loading, failed, go } from "./lib.js";
 import { modeOf, lightOf } from "./app.js";
 
 const kindWords = { probe: "probe", exploit: "exploit string", agent: "scanner tool", nohost: "unknown name", trapname: "trap name", web: "web error", login: "failed login", scan: "port knock", ssh: "SSH" };
@@ -27,31 +27,21 @@ const legend = () => el("div", { class: "li small muted", style: "gap: 14px" },
   el("span", { class: "row", style: "gap: 6px" }, el("span", { class: "dot", style: "background: #4C8DFF" }), "new lines"));
 
 export default async function overview(main) {
-  const sub = el("p", { class: "muted" }), seg = el("div", { class: "seg", role: "radiogroup", "aria-label": "Everything" });
+  const sub = el("p", { class: "muted" });
   const head = el("header", { class: "row", style: "justify-content: space-between; align-items: flex-end" },
     el("div", { class: "col", style: "gap: 4px" }, el("h1", {}, "Overview"), sub),
-    el("div", { class: "row", style: "gap: 10px" }, finder(), seg));
+    el("div", { class: "row", style: "gap: 10px" }, finder()));
   const needs = el("div", { style: "display: contents" }), today = el("section", { "aria-label": "Today", class: "g4" });
   const live = el("div", {}, loading()), logs = el("div", {}), owners = el("div", {});
   main.append(head, needs, today, el("div", { class: "split" }, live, el("div", { class: "col", style: "gap: 16px" }, logs, owners)));
   let lastDecision = 0;
 
-  async function setMode(mode) {
-    const go = async () => {
-      try { await api("PUT", "/api/v1/modes", { scope: "all", mode }); toast(mode === "enforce" ? "Enforcing" : mode === "watch" ? "Watching: nothing is banned" : "Off: the firewall table is removed"); await draw(); } catch (e) { toast(e.message, true); }
-    };
-    if (mode === "off") confirmDo("Turn bouncer off? It removes its firewall table and bans nothing until you turn it on.", "Turn off", go);
-    else go();
-  }
-
   async function draw() {
     const [s, ended] = await Promise.all([api("GET", "/api/v1/summary"),
       api("GET", "/api/v1/bans?offset=0&limit=1&state=ended&hours=24").then((x) => x.total).catch(() => null)]);
-    const m = modeOf(s), cur = s.off ? "off" : s.dryRun ? "watch" : "enforce";
+    const m = modeOf(s);
     const home = (s.home || []).find((h) => h.addrs && h.addrs.length);
     sub.textContent = [home ? "Home connection " + home.addrs.join(", ") + " is protected" : m.note, lastDecision ? "last decision " + when(lastDecision) : ""].filter(Boolean).join(" · ");
-    seg.replaceChildren(...[["off", "Off"], ["watch", "Watch"], ["enforce", "Enforce"]].map(([v, l]) =>
-      el("button", { type: "button", role: "radio", "aria-checked": v === cur, class: v === cur ? "on" : null, onclick: () => v !== cur && setMode(v) }, l)));
 
     const items = [];
     if (s.reviews) items.push(["Review", "warn", (s.reviews === 1 ? "1 address has" : num(s.reviews) + " addresses have") + " bot evidence and person signs. Nothing happens until you decide.", "#/review", "Review them", true]);

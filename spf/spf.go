@@ -142,6 +142,12 @@ func network(s string) (netip.Prefix, bool) {
 		return netip.Prefix{}, false
 	}
 	p = p.Masked()
+	if p.Addr().Is4In6() { // an IPv4 range written as IPv6: held to the IPv4 limit
+		if p.Bits() < 96 {
+			return netip.Prefix{}, false
+		}
+		p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+	}
 	if p.Addr().Is4() && p.Bits() < minBits4 || !p.Addr().Is4() && p.Bits() < minBits6 {
 		return netip.Prefix{}, false
 	}

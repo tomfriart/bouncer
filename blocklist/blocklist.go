@@ -4,11 +4,13 @@ package blocklist
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -107,8 +109,8 @@ type Manager struct {
 	cache   map[int64]cachedList // parsed lists, by id
 }
 
-func (m *Manager) fetch(ctx context.Context, url string) ([]netip.Prefix, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+func (m *Manager) fetch(ctx context.Context, addr string) ([]netip.Prefix, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", addr, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +119,10 @@ func (m *Manager) fetch(ctx context.Context, url string) ([]netip.Prefix, error)
 	}
 	res, err := m.Client.Do(req)
 	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) { // the address may carry a key: name only its host
+			return nil, fmt.Errorf("%s: %w", req.URL.Host, ue.Err)
+		}
 		return nil, err
 	}
 	defer res.Body.Close()

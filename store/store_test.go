@@ -394,3 +394,25 @@ func TestAllowUntil(t *testing.T) {
 		}
 	}
 }
+
+// The events an open review shows stay, however old.
+func TestPruneKeepsReviewEvidence(t *testing.T) {
+	s := open(t)
+	s.AddEvents("x", "", []event.Event{ev(1, "203.0.113.1"), ev(2, "203.0.113.2")})
+	all, _ := s.Events(EventQuery{})
+	var id int64
+	for _, e := range all {
+		if e.IP == "203.0.113.1" {
+			id = e.ID
+		}
+	}
+	if _, err := s.AddReview(Review{Network: "203.0.113.1/32", Created: 3, Rule: "web", Evidence: []int64{id}}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.PruneEvents(50); err != nil || n != 1 {
+		t.Fatalf("pruned %d %v", n, err)
+	}
+	if left, _ := s.Events(EventQuery{}); len(left) != 1 || left[0].IP != "203.0.113.1" {
+		t.Fatalf("left %+v", left)
+	}
+}

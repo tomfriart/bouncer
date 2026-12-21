@@ -73,7 +73,11 @@ func (s *Server) address(w http.ResponseWriter, r *http.Request) {
 		evs = []detect.Stored{}
 	}
 	var judgement *judgementOut
-	if in, out, ok := s.eng.Judgement(n); ok {
+	in, out, ok := s.eng.Judgement(n)
+	if pfx, err := detect.ParsePrefix(n); !ok && err == nil && pfx.IsSingleIP() {
+		in, out, ok = s.eng.Judgement(detect.Key(pfx.Addr()).String()) // the engine judges IPv6 by its /64
+	}
+	if ok {
 		judgement = &judgementOut{Evidence: in.Evidence, Bot: in.Bot, Strong: in.Strong, Weak: in.Weak, Out: out}
 	}
 	hit, listed := s.eng.NeverBan(n, now())

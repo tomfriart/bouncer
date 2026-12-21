@@ -260,12 +260,13 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	}
 	// the engine; a fault in it bans nothing this round
 	js, jerr := e.judgeRound(st, in, evs, infos, allow, use, now)
+	applied := func(setting string) bool { return !st.Watching(setting) }
 	var live []detect.Decision
 	if jerr == nil {
 		e.judgedMu.Lock()
 		e.lastJudged = js
 		e.judgedMu.Unlock()
-		live = newDecisions(js, now)
+		live = newDecisions(js, now, applied)
 	}
 	e.offHits = nil
 	heard := heardOnly(evs, e.silent(svc)) // a service Off isn't judged at all, nor listed
@@ -277,7 +278,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 			heardUse = func(ev detect.Stored) bool { return !silent(ev) }
 		}
 		if hj, err := e.judgeSafe(st, hin, e.strays(st, heard, infos, allow, nil, heardUse, now), now); err == nil {
-			e.offHits = e.offOnly(newDecisions(hj, now), live, evs, use, svc)
+			e.offHits = e.offOnly(newDecisions(hj, now, applied), live, evs, use, svc)
 		} else {
 			e.Log.Error("the engine failed on the off-service list", "err", err)
 		}

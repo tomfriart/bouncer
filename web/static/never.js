@@ -1,4 +1,4 @@
-import { el, api, ago, num, plural, addr, chip, phone, pager, showMore, rowsFor, setPref, go, confirmDo, loading, failed, toast } from "./lib.js";
+import { el, api, ago, num, plural, addr, chip, phone, pager, showMore, rowsFor, setPref, go, confirmDo, loading, failed, toast, reload as reloadIf } from "./lib.js";
 
 // the kinds, in the order of the filter: [hash value, filter label, chip text, chip colour]
 const kinds = [["allowed", "Allowed", "allowed", "ok"], ["home", "Home", "home", "ok"], ["mail", "Mail providers", "mail provider", "ok"],
@@ -12,7 +12,7 @@ function date(t) {
   return d.toLocaleDateString("en-GB", o);
 }
 const isNet = (s) => s.includes("/") || /^[\d.:a-fA-F]+$/.test(s) && /[.:]/.test(s);
-const reload = () => window.dispatchEvent(new HashChangeEvent("hashchange"));
+const reload = () => reloadIf("never");
 
 function allowForm() {
   const net = el("input", { class: "in mono", name: "network", required: true, placeholder: "203.0.113.5 or 2001:db8::/48", autocomplete: "off" });

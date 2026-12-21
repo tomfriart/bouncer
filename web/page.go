@@ -54,8 +54,8 @@ func readPage(r *http.Request) (pageQ, error) {
 	}
 	if v := q.Get("hours"); v != "" {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > 24*30 {
-			return p, fmt.Errorf("hours: 1 to 720")
+		if err != nil || n < 1 || n > 24*3650 { // up to 10 years: Statistics links its longest periods here
+			return p, fmt.Errorf("hours: 1 to 87600")
 		}
 		p.Since = now() - int64(n)*3600
 	}

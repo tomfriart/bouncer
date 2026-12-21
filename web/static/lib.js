@@ -123,12 +123,19 @@ export async function rowsFor(list) {
 export function route() {
   const h = location.hash.replace(/^#\/?/, "");
   const [path, qs] = h.split("?");
-  return { parts: path.split("/").filter(Boolean).map(decodeURIComponent), q: new URLSearchParams(qs || "") };
+  const dec = (p) => { try { return decodeURIComponent(p); } catch { return p; } };
+  return { parts: path.split("/").filter(Boolean).map(dec), q: new URLSearchParams(qs || "") };
+}
+// reload draws the screen again; with a screen name, only while it is still shown (a late timer draws nothing elsewhere)
+export function reload(screen) {
+  if (screen !== undefined && (route().parts[0] || "") !== screen) return;
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
 }
 export function go(path, q) {
   const s = q && [...q].length ? "?" + q.toString() : "";
   const h = "#/" + path + s;
   if (location.hash !== h) location.hash = h;
+  else reload();
 }
 
 // pager is the footer of a list: "51–75 of 3,412", rows per page, First / Previous / page / Next / Last, Export.

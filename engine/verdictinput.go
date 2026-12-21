@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"net/netip"
+	"strings"
 
 	"bouncer/detect"
 	"bouncer/event"
@@ -39,6 +40,16 @@ func (e *Engine) verdictInput(st store.Settings, network string, ev []verdict.Ev
 	if in.Research {
 		in.Bot = append(in.Bot, "research network")
 	}
+	if p != detect.Key(p.Addr()) { // a range: the people inside it count against banning it all
+		if why, ok := e.Served.RegularIn(p); ok {
+			in.Strong = append(in.Strong, why)
+		}
+		if e.Triage != nil {
+			for _, l := range e.Triage.LoginsIn(p, now) {
+				in.Strong = append(in.Strong, "logged in at "+l)
+			}
+		}
+	}
 	if e.Triage != nil && p == detect.Key(p.Addr()) {
 		pr := e.Triage.Get(p, now)
 		for _, a := range pr.Logins {
@@ -53,11 +64,15 @@ func (e *Engine) verdictInput(st store.Settings, network string, ev []verdict.Ev
 		case pr.Answered >= 3 && pr.Assets > 0:
 			in.Weak = append(in.Weak, fmt.Sprintf("got %d answers from your sites, page assets too", pr.Answered))
 		}
+		var proto []string // one fact, one sign (plain http is never HTTP/2), as Triage had it
 		if pr.Requests >= 3 && pr.H2 == 0 {
-			in.Bot = append(in.Bot, "never HTTP/2")
+			proto = append(proto, "never HTTP/2")
 		}
 		if pr.Requests >= 3 && pr.Plain == pr.Requests {
-			in.Bot = append(in.Bot, "plain http only")
+			proto = append(proto, "plain http only")
+		}
+		if len(proto) > 0 {
+			in.Bot = append(in.Bot, strings.Join(proto, ", "))
 		}
 		if pr.BotUA > 0 {
 			in.Bot = append(in.Bot, "a crawler or tool User-Agent")

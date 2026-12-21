@@ -648,6 +648,16 @@ func decodeMax(w http.ResponseWriter, r *http.Request, v any, limit int64) bool 
 }
 
 // checkBannable normalizes a network and refuses protected ones.
+// hostBits refuses a range typed with an address inside it ("203.0.113.5/16"):
+// usually a typo, and it would cover far more than meant.
+func hostBits(raw string) error {
+	p, err := netip.ParsePrefix(strings.TrimSpace(raw))
+	if err != nil || p == p.Masked() {
+		return nil
+	}
+	return fmt.Errorf("%s is not the start of a range: did you mean %s or %s?", p, p.Masked(), p.Addr())
+}
+
 func (s *Server) checkBannable(raw string) (string, error) {
 	n, err := detect.Normalize(raw)
 	if err != nil {
@@ -672,6 +682,10 @@ func ranOut(b store.Ban) bool {
 func (s *Server) addBan(w http.ResponseWriter, r *http.Request) {
 	var req banReq
 	if !decode(w, r, &req) {
+		return
+	}
+	if err := hostBits(req.Network); err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
 	n, err := s.checkBannable(req.Network)
@@ -938,6 +952,10 @@ func (s *Server) addAllow(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.addAllowName(w, r, name, req.Note)
+		return
+	}
+	if err := hostBits(req.Network); err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
 	n, err := detect.Normalize(req.Network)

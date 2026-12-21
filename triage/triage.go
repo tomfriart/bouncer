@@ -222,6 +222,23 @@ func (p *Profiles) Get(k netip.Prefix, now int64) Profile {
 	return c
 }
 
+// LoginsIn lists the logins of every group inside a range, as "address: app".
+func (p *Profiles) LoginsIn(r netip.Prefix, now int64) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []string
+	for k, pr := range p.m {
+		if pr.Last < now-Window || !r.Overlaps(k) || k.Bits() < r.Bits() {
+			continue
+		}
+		for _, a := range pr.Logins {
+			out = append(out, k.Addr().String()+": "+a)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // Strays returns the groups that asked a site this server doesn't have for a
 // page since a time, with those requests.
 func (p *Profiles) Strays(since int64) map[netip.Prefix][]Stray {

@@ -36,7 +36,7 @@ export default async function address(main, r) {
     actions.push(act("Ban", "p", () => confirmDo(`Ban ${addr(n)} for good? You can set an end date afterwards.`, "Ban", () => call("ban", "POST", "/api/v1/bans", { network: n, note: "by hand", expires: null }, "Banned " + addr(n)))));
   }
   if (!a.never.listed) actions.push(act("Never ban", "", () => confirmDo(a.coveredBy ? `Never ban ${addr(n)}? This unbans the whole range ${addr(a.coveredBy)} it is part of.` : `Never ban ${addr(n)}? Any ban on it is lifted.`, "Never ban", () => call("allow", "POST", "/api/v1/allow", { network: n, note: "from its page" }, addr(n) + " is never banned now"))));
-  if (a.range && a.range.network !== n && !a.coveredBy) actions.push(act("Ban the " + (a.range.network.includes(":") ? "/48" : "/24"), "", () => confirmDo(`Ban everything around ${addr(n)}?`, "Ban", () => call("widen", "POST", "/api/v1/bans", { network: n, widen: true, note: "the range of " + addr(n), expires: null }, "Banned the range"))));
+  if (a.range && a.range.network !== n && !a.coveredBy) actions.push(act("Ban the " + (a.range.network.includes(":") ? "/48" : "/24"), "", () => confirmDo(`Ban the whole ${a.range.network.includes(":") ? "/48" : "/24 (256 addresses)"} around ${addr(n)}, for good? You can set an end date afterwards.`, "Ban", () => call("widen", "POST", "/api/v1/bans", { network: n, widen: true, note: "the range of " + addr(n), expires: null }, "Banned the range"))));
 
   main.append(el("a", { href: "#/bans", class: "small", style: "align-self: flex-start" }, "‹ Bans"),
     el("header", { class: "row", style: "justify-content: space-between; align-items: flex-start" },

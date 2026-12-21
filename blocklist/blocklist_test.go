@@ -251,3 +251,13 @@ func TestListsMappedLine(t *testing.T) {
 		t.Fatalf("%v %+v", err, ls)
 	}
 }
+
+// A failed fetch doesn't show the list's address: it may carry a key.
+func TestFetchErrorHidesURL(t *testing.T) {
+	body := ""
+	m, _, _ := setup(t, &body)
+	_, err := m.fetch(context.Background(), "http://127.0.0.1:1/list.txt?key=s3cr3t")
+	if err == nil || strings.Contains(err.Error(), "s3cr3t") || strings.Contains(err.Error(), "list.txt") {
+		t.Fatalf("err %v", err)
+	}
+}

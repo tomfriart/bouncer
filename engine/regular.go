@@ -59,6 +59,27 @@ func (s *Served) Regular(k netip.Prefix) (string, bool) {
 	return fmt.Sprintf("regular visitor (answered on %d days)", n), true
 }
 
+// RegularIn names a regular visitor inside a range, if there is one.
+func (s *Served) RegularIn(r netip.Prefix) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	s.mu.Lock()
+	var ks []netip.Prefix
+	for k := range s.days {
+		if k.Bits() >= r.Bits() && r.Overlaps(k) {
+			ks = append(ks, k)
+		}
+	}
+	s.mu.Unlock()
+	for _, k := range ks {
+		if why, ok := s.Regular(k); ok {
+			return why + " at " + k.Addr().String(), true
+		}
+	}
+	return "", false
+}
+
 // KV stores small values; *store.Store satisfies it.
 type KV interface {
 	Get(key string) (string, error)

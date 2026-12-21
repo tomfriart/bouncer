@@ -201,7 +201,7 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	if !noSite && answered && r.Routed != nil && in.RequestHost != "" {
 		r.Routed(SiteName(strings.ToValidUTF8(in.RequestHost, "")), ev.Time)
 	}
-	if !noSite && answered && in.DownstreamStatus < 400 && r.Served != nil {
+	if !noSite && answered && (in.DownstreamStatus < 300 || in.DownstreamStatus == 304) && r.Served != nil { // a redirect shows nobody using the site
 		r.Served(ev.IP, ev.Time)
 	}
 	if !noSite && answered && in.DownstreamStatus < 400 && r.Answered != nil && !ignoredPath(path, r.Ignore) {

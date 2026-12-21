@@ -326,7 +326,7 @@ func TestClientAddrWins(t *testing.T) {
 	}
 }
 
-// Served hears each request a site answered (below 400), with its address:
+// Served hears each request a site answered (2xx, or 304 from a cache), with its address:
 // someone using a site gets these between the odd 404. Refusals, server
 // errors, Traefik's own routes and requests for no site don't count.
 func TestTraefikServed(t *testing.T) {
@@ -338,6 +338,8 @@ func TestTraefikServed(t *testing.T) {
 	ParseTraefik(`{"ClientAddr":"203.0.113.7:1000","RequestHost":"plex.example.com","RouterName":"plex@http","DownstreamStatus":502,"RequestPath":"/"}`, r)
 	ParseTraefik(`{"ClientAddr":"203.0.113.8:1000","RequestHost":"x.example.com","RouterName":"web-to-websecure@internal","DownstreamStatus":308,"RequestPath":"/"}`, r)
 	ParseTraefik(`{"ClientAddr":"203.0.113.9:1000","RequestHost":"y.example.com","RouterName":"catchall@file","DownstreamStatus":200,"RequestPath":"/"}`, r)
+	// a redirect (to a login page, say) is what a scanner gets for asking for /: it shows nobody using the site
+	ParseTraefik(`{"ClientAddr":"203.0.113.10:1000","RequestHost":"plex.example.com","RouterName":"plex@http","DownstreamStatus":302,"RequestPath":"/"}`, r)
 	if want := "203.0.113.5@1797625445,2001:db8::7@1797625446"; strings.Join(got, ",") != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
