@@ -47,3 +47,25 @@ func TestScores(t *testing.T) {
 		t.Error("no decisions")
 	}
 }
+
+// Multi counts different kinds of attack: one kind is none of it.
+func TestScoresMultiNeedsTwoKinds(t *testing.T) {
+	var b evb
+	b.add(now-10, event.NoHost, "203.0.113.5", "192.0.2.1")          // one kind
+	b.add(now-20, event.NoHost, "198.51.100.7", "192.0.2.1")         // two kinds
+	b.add(now-10, event.Exploit, "198.51.100.7", "/?q=${jndi:ldap}") // the second
+	got := Scores(Input{Now: now, Events: b.evs, Settings: DefaultSettings})
+	for _, s := range got {
+		if s.Rule != "multi" {
+			continue
+		}
+		switch s.Network {
+		case "203.0.113.5/32":
+			t.Errorf("one kind scored as multi: %+v", s)
+		case "198.51.100.7/32":
+			if s.Count != 2 || s.Reason != "2 different kinds of attack within 60 minutes: unknown site names, exploit strings" {
+				t.Errorf("multi %+v", s)
+			}
+		}
+	}
+}

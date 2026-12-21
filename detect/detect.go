@@ -571,8 +571,21 @@ func ruleReason(name, format string, both bool, minutes int, w []Stored, n int) 
 		}
 		s += ": " + strings.Join(names, ", ")
 	}
+	if name == "multi" { // the kinds, in the order they came
+		var kinds []string
+		for _, ev := range w {
+			if k := kindNames[ev.Kind]; k != "" && !slices.Contains(kinds, k) {
+				kinds = append(kinds, k)
+			}
+		}
+		s += ": " + strings.Join(kinds, ", ")
+	}
 	return s
 }
+
+// kindNames say the kinds multi counts in a reason.
+var kindNames = map[event.Kind]string{event.Scan: "port scans", event.SSH: "SSH password guessing", event.Probe: "probes",
+	event.Exploit: "exploit strings", event.Agent: "scanner tools", event.NoHost: "unknown site names"}
 
 type portRange struct {
 	proto    string

@@ -92,7 +92,7 @@ func TestMultiKinds(t *testing.T) {
 	b.add(now, event.Probe, "203.0.113.5", "/.env")
 	ds := eval(t, b.evs, nil, func(s *Settings) { s.Probe.Count = 5 })
 	d := one(t, ds, "203.0.113.5/32", "multi")
-	if d.Reason != "2 different kinds of attack within 60 minutes" {
+	if d.Reason != "2 different kinds of attack within 60 minutes: port scans, probes" {
 		t.Fatalf("reason %q", d.Reason)
 	}
 	var c evb

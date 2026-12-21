@@ -60,6 +60,9 @@ func (e *evaluator) score(k netip.Prefix, rule, setting string, evs []Stored, wi
 		}
 	}
 	w := sorted[from : to+1]
+	if rule == "multi" && n < 2 { // one kind is no mix of kinds: its own rule counts it
+		return
+	}
 	if n == 0 || accept != nil && n >= need && !accept(w) {
 		return
 	}

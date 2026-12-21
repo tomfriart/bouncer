@@ -269,3 +269,23 @@ func TestNewEngineProbeReason(t *testing.T) {
 		t.Fatalf("ban %+v", b)
 	}
 }
+
+// One request for a site this server doesn't have, from a hosting network with
+// a tool User-Agent: not a ban. (Its own rule needs 20, as many set it.)
+func TestNewEngineOneRequestNoBan(t *testing.T) {
+	v := setup(t, false)
+	useEngine(t, v, "new")
+	s, _ := v.st.Settings()
+	s.NoHost.Count = 20
+	if err := v.st.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	v.e.Hosting = func(string) bool { return true }
+	v.e.Triage = triage.New()
+	v.e.Triage.Saw(readers.Request{IP: "203.0.113.9", Host: "192.0.2.1", Path: "/", Method: "GET", Status: 404, Proto: "HTTP/1.1", UA: "python-requests/2.34.2", Time: v.now - 5})
+	v.src.queue = append(v.src.queue, event.Event{Time: v.now - 5, Kind: event.NoHost, IP: "203.0.113.9", Detail: "192.0.2.1", Source: "traefik"})
+	v.round(t)
+	if b, _ := v.st.BanByNetwork("203.0.113.9/32"); b != nil {
+		t.Fatalf("banned: %+v", b)
+	}
+}
