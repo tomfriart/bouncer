@@ -225,3 +225,26 @@ func (s *Store) Signs(since int64) ([]Sign, error) {
 	}
 	return out, rows.Err()
 }
+
+// DecidedReviews are the reviews decided since, newest first, as verdicts by "you".
+func (s *Store) DecidedReviews(since int64) ([]TriageEntry, error) {
+	rows, err := s.db.Query(`SELECT decided, network, rule, outcome, reason FROM reviews WHERE decided>=? AND decided>0 ORDER BY decided DESC LIMIT 200`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []TriageEntry{}
+	for rows.Next() {
+		var e TriageEntry
+		var outcome string
+		if err := rows.Scan(&e.Time, &e.Network, &e.Rule, &outcome, &e.Why); err != nil {
+			return nil, err
+		}
+		e.Mode, e.Verdict = "you", "bot"
+		if outcome == "person" {
+			e.Verdict = "person"
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}

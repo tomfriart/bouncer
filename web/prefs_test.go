@@ -111,3 +111,21 @@ func TestPrefsActivityView(t *testing.T) {
 		t.Fatalf("saved %q %q", p["activityView"], p["logView"])
 	}
 }
+
+// The new page keeps its theme and rows per list.
+func TestPrefsThemeRows(t *testing.T) {
+	v := setup(t)
+	if w := v.do("PUT", "/api/v1/prefs", `{"theme":"dark","rowsBans":"100","rowsActivity":"200"}`, lan, nil); w.Code != 200 {
+		t.Fatalf("put: %d %s", w.Code, w.Body)
+	}
+	var p map[string]string
+	v.get(t, "/api/v1/prefs", &p)
+	if p["theme"] != "dark" || p["rowsBans"] != "100" || p["rowsActivity"] != "200" || p["rowsReview"] != "" {
+		t.Errorf("prefs %v", p)
+	}
+	for _, bad := range []string{`{"theme":"pink"}`, `{"rowsBans":"500"}`, `{"rowsBans":"30"}`} {
+		if w := v.do("PUT", "/api/v1/prefs", bad, lan, nil); w.Code != 400 {
+			t.Errorf("%s: %d", bad, w.Code)
+		}
+	}
+}

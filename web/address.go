@@ -94,11 +94,15 @@ func (s *Server) address(w http.ResponseWriter, r *http.Request) {
 	}
 	allow, _ := s.eng.AllowStrings()
 	why, _ := detect.Protected(n, allow)
+	coveredBy := ""
+	if pfx.IsSingleIP() {
+		coveredBy = covering(s.rangeBans(), pfx.Addr())
+	}
 	hosting := false
 	if s.eng.Hosting != nil && pfx.IsSingleIP() {
 		hosting = s.eng.Hosting(pfx.Addr().String())
 	}
-	writeJSON(w, 200, map[string]any{"network": n, "country": s.geo.Country(n), "owner": s.owner(n), "hosting": hosting,
+	writeJSON(w, 200, map[string]any{"network": n, "country": s.geo.Country(n), "owner": s.owner(n), "hosting": hosting, "coveredBy": coveredBy,
 		"case": c, "history": hist, "ban": b, "decisions": decisions, "blocked": s.eng.BanHit(n), "protected": why,
 		"judgement": judgement, "never": map[string]any{"listed": listed, "kind": hit.Kind, "why": hit.Why},
 		"events": pageOut[detect.Stored]{Items: evs, Total: total, Offset: p.Offset, Limit: p.Limit},

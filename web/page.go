@@ -173,6 +173,7 @@ func (s *Server) pagedActivity(w http.ResponseWriter, p pageQ, kind event.Kind) 
 		score  int
 	}
 	seen := map[string]res{}
+	ranges := s.rangeBans()
 	items := []activityRow{}
 	for _, e := range evs {
 		r, ok := seen[e.IP]
@@ -185,10 +186,38 @@ func (s *Server) pagedActivity(w http.ResponseWriter, p pageQ, kind event.Kind) 
 				if would[n] {
 					r.result = "would ban"
 				}
+				if covering(ranges, a) != "" { // a range ban outranks its own record
+					r.result = "banned"
+				}
 			}
 			seen[e.IP] = r
 		}
 		items = append(items, activityRow{Stored: e, Country: s.geo.Country(e.IP), Result: r.result, Score: r.score, Worth: detect.Worth(st, e.Kind)})
 	}
 	writeJSON(w, 200, pageOut[activityRow]{Items: items, Total: total, Offset: p.Offset, Limit: p.Limit})
+}
+
+// rangeBans are the active bans of more than one address.
+func (s *Server) rangeBans() []netip.Prefix {
+	act, err := s.st.ActiveBans()
+	if err != nil {
+		return nil
+	}
+	var out []netip.Prefix
+	for _, b := range act {
+		if p, err := detect.ParsePrefix(b.Network); err == nil && !p.IsSingleIP() {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// covering is the banned range a lies in ("": none).
+func covering(ranges []netip.Prefix, a netip.Addr) string {
+	for _, p := range ranges {
+		if p.Contains(a) {
+			return p.String()
+		}
+	}
+	return ""
 }

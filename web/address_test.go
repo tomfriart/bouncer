@@ -49,3 +49,46 @@ func TestAddressPage(t *testing.T) {
 		t.Errorf("nonsense: %d", w.Code)
 	}
 }
+
+// An address inside a banned range: banned now, and its page says by which range.
+func TestAddressInsideRange(t *testing.T) {
+	v := setup(t)
+	if _, err := v.st.AddEvents("traefik", "", []event.Event{{Time: now() - 5, Kind: event.Probe, IP: "2001:db8::23", Detail: "/.env", Source: "traefik"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.st.PutBan(&store.Ban{Network: "2001:db8::/64", Source: "rule", Rule: "probe", Reason: "r", Created: now(), Active: true}); err != nil {
+		t.Fatal(err)
+	}
+	var a struct{ CoveredBy string }
+	v.get(t, "/api/v1/address?network=2001:db8::23", &a)
+	if a.CoveredBy != "2001:db8::/64" {
+		t.Errorf("coveredBy %q", a.CoveredBy)
+	}
+	var p pageResp[activityRow]
+	v.get(t, "/api/v1/activity?offset=0", &p)
+	if len(p.Items) != 1 || p.Items[0].Result != "banned" {
+		t.Errorf("activity %+v", p.Items)
+	}
+}
+
+// A range ban outranks the address's own record: watching inside a banned /64 is banned.
+func TestRangeBanOutranksCase(t *testing.T) {
+	v := setup(t)
+	if _, err := v.st.AddEvents("traefik", "", []event.Event{{Time: now() - 5, Kind: event.Web, IP: "2001:db8::24", Detail: "404 /x", Source: "traefik"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.st.NoteScores(map[string]int{"2001:db8::24/128": 40}, now()); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := v.st.Case("2001:db8::24/128"); c == nil || c.State != "watching" {
+		t.Fatalf("case %+v", c)
+	}
+	if err := v.st.PutBan(&store.Ban{Network: "2001:db8::/64", Source: "rule", Rule: "probe", Reason: "r", Created: now(), Active: true}); err != nil {
+		t.Fatal(err)
+	}
+	var p pageResp[activityRow]
+	v.get(t, "/api/v1/activity?offset=0", &p)
+	if len(p.Items) != 1 || p.Items[0].Result != "banned" {
+		t.Errorf("activity %+v", p.Items)
+	}
+}

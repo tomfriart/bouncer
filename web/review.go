@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sort"
 	"strings"
 
 	"bouncer/engine"
@@ -72,7 +73,8 @@ func (s *Server) review(w http.ResponseWriter, r *http.Request) {
 		for _, rv := range one.Items {
 			cards = append(cards, s.reviewCard(rv))
 		}
-		writeJSON(w, 200, map[string]any{"mode": mode, "items": cards, "total": one.Total, "offset": one.Offset, "limit": one.Limit})
+		decided := s.decidedLately()
+		writeJSON(w, 200, map[string]any{"mode": mode, "items": cards, "total": one.Total, "offset": one.Offset, "limit": one.Limit, "decided": decided})
 		return
 	}
 	cards := []reviewCard{}
@@ -191,4 +193,26 @@ func (s *Server) unmarkPerson(w http.ResponseWriter, r *http.Request) {
 func (s *Server) reviewCount() int {
 	open, _ := s.st.OpenReviews()
 	return len(open)
+}
+
+// decidedLately: your decisions and Triage's real ones of the last 7 days,
+// newest first, 20 at most. Trial verdicts did nothing and unsure ones are
+// still open, so neither counts.
+func (s *Server) decidedLately() []store.TriageEntry {
+	since := now() - 7*86400
+	out, _ := s.st.DecidedReviews(since)
+	log, _ := s.st.TriageLog(since, "")
+	for _, e := range log {
+		if e.Mode != "trial" && e.Verdict != "unsure" {
+			out = append(out, e)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Time > out[j].Time })
+	if len(out) > 20 {
+		out = out[:20]
+	}
+	if out == nil {
+		out = []store.TriageEntry{}
+	}
+	return out
 }

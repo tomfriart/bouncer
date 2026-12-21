@@ -34,7 +34,9 @@ yet. It is tried again within 30 seconds.
 `bans`, `review`, `activity`, `neverban` and `shadow` answer one page when `offset` is given:
 `{"items": [...], "total", "offset", "limit"}`. `limit` is 25 when left out and 200 at most. `q` searches
 (case ignored), `hours` (1 to 720) keeps the last hours. Without `offset` they answer as before.
-`export=csv` sends the whole filtered list as a CSV download instead of a page.
+`export=csv` sends the whole filtered list as a CSV download instead of a page. A page of `review` also has
+`decided`: the last 20 of Triage's verdicts in 7 days. In a page of `activity`, an address inside a banned range
+has the result `banned`.
 
 ## General
 
@@ -77,7 +79,9 @@ Services with bouncer off and what got through. `services`: `id`, `name`, `ports
 The page's choices bouncer keeps: `{"statsPeriod": "90", "activityKind": "", "activityView": "plain", "logView": "plain", "logName": ""}`.
 `statsPeriod` is `24h`, `7`, `30`, `90`, `365` or `3650`; `activityView` and `logView` `plain` or `raw`; `activityKind` one of the Activity filters
 (`""` for everything); `logName` a log bouncer reads (`""` for the first). PUT takes the fields to
-change, checks them all before keeping any, and answers with all of them.
+change, checks them all before keeping any, and answers with all of them. For the new page: `theme` (`auto`, `light`
+or `dark`) and the rows per list `rowsBans`, `rowsReview`, `rowsActivity`, `rowsAddress`, `rowsNever`, `rowsShadow`
+(`""` for the default, `25`, `50`, `100` or `200`).
 
 ### `GET /api/v1/logs`
 
@@ -158,7 +162,8 @@ One ban with its `evidence`, `events` and `decisions`.
 Everything about one address or range: `network`, `country`, `owner`, `hosting`, `case` (its record: `state`, `score`,
 `strikes`…), `history` (newest first), `ban`, `decisions`, `blocked`, `protected`, `judgement` (the new engine's last
 weighing, or null: `evidence`, `bot`, `strong`, `weak`, `result`, `score`, `why`), `never` (`listed`, `kind`, `why`),
-`range` (its /24 or /64: `network`, `banned`, `need`) and `events`: one page of its log lines (`q`, `hours`).
+`range` (its /24 or /64: `network`, `banned`, `need`), `coveredBy` (the banned range a single address lies in, or
+"") and `events`: one page of its log lines (`q`, `hours`).
 
 ### `POST /api/v1/bans`
 

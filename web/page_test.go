@@ -220,3 +220,44 @@ func TestExportCSV(t *testing.T) {
 		}
 	}
 }
+
+// A page of reviews carries the last decisions too, 20 at most.
+func TestReviewPageDecided(t *testing.T) {
+	v := setup(t)
+	var es []store.TriageEntry
+	for i := 0; i < 30; i++ {
+		es = append(es, store.TriageEntry{Time: now() - int64(i), Network: fmt.Sprintf("203.0.113.%d/32", i+1), Rule: "web", Verdict: "bot", Why: "probes", Mode: "on"})
+	}
+	if err := v.st.LogTriage(es); err != nil {
+		t.Fatal(err)
+	}
+	var p struct{ Decided []store.TriageEntry }
+	v.get(t, "/api/v1/review?offset=0", &p)
+	if len(p.Decided) != 20 || p.Decided[0].Network != "203.0.113.1/32" {
+		t.Errorf("decided: %d", len(p.Decided))
+	}
+}
+
+// Decided lately: your own decisions, and Triage's real ones; no trial, no open reviews.
+func TestReviewDecidedMix(t *testing.T) {
+	v := setup(t)
+	es := []store.TriageEntry{
+		{Time: now() - 30, Network: "203.0.113.1/32", Rule: "web", Verdict: "bot", Why: "a", Mode: "on"},
+		{Time: now() - 20, Network: "203.0.113.2/32", Rule: "web", Verdict: "bot", Why: "b", Mode: "trial"},
+		{Time: now() - 10, Network: "203.0.113.3/32", Rule: "web", Verdict: "unsure", Why: "c", Mode: "on"},
+	}
+	if err := v.st.LogTriage(es); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.st.AddReview(store.Review{Network: "203.0.113.4/32", Created: now() - 100, Rule: "nohost", Reason: "r"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.st.DecideReview("203.0.113.4/32", "person", now()-5); err != nil {
+		t.Fatal(err)
+	}
+	var p struct{ Decided []store.TriageEntry }
+	v.get(t, "/api/v1/review?offset=0", &p)
+	if len(p.Decided) != 2 || p.Decided[0].Network != "203.0.113.4/32" || p.Decided[0].Mode != "you" || p.Decided[0].Verdict != "person" || p.Decided[1].Network != "203.0.113.1/32" {
+		t.Errorf("decided %+v", p.Decided)
+	}
+}

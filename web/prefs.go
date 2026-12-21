@@ -32,6 +32,14 @@ var prefs = []pref{
 	{"logName", "", func(s *Server, v string) bool {
 		return v == "" || slices.ContainsFunc(s.x.Logs, func(l LogFile) bool { return l.Name == v })
 	}, "bouncer reads no log of that name"},
+	{"theme", "auto", oneOf([]string{"auto", "light", "dark"}), "theme is auto, light or dark"},
+}
+
+// rows per page on the new page, per list ("": the default, 25 or 15 on phones)
+func init() {
+	for _, l := range []string{"Bans", "Review", "Activity", "Address", "Never", "Shadow"} {
+		prefs = append(prefs, pref{"rows" + l, "", oneOf([]string{"", "25", "50", "100", "200"}), "rows are 25, 50, 100 or 200"})
+	}
 }
 
 func (s *Server) getPrefs(w http.ResponseWriter, r *http.Request) {
