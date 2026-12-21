@@ -853,9 +853,9 @@ func TestStatsBans(t *testing.T) {
 	}
 	var s struct {
 		PerDay []struct {
-			Bans        int `json:"bans"`
-			BansCertain int `json:"bansCertain"`
-			BansByHand  int `json:"bansByHand"`
+			Bans        int            `json:"bans"`
+			BansCertain int            `json:"bansCertain"`
+			BansByHand  int            `json:"bansByHand"`
 			ByRule      map[string]int `json:"byRule"`
 		} `json:"perDay"`
 		BanRules     []kv                            `json:"banRules"`
