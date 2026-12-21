@@ -833,11 +833,11 @@ func TestStatsBans(t *testing.T) {
 	n := now()
 	db := v.st.DB()
 	for _, q := range []string{
-		`INSERT INTO bans(network,source,rule,reason,created,active) VALUES('203.0.113.1/32','rule','probe','x',` + fmt.Sprint(n-100) + `,1)`,
-		`INSERT INTO bans(network,source,rule,reason,created,active) VALUES('203.0.113.2/32','rule','probe','x',` + fmt.Sprint(n-90) + `,1)`,
-		`INSERT INTO bans(network,source,rule,reason,created,active) VALUES('203.0.113.3/32','rule','web','x',` + fmt.Sprint(n-80) + `,1)`,
-		`INSERT INTO bans(network,source,rule,reason,created,active) VALUES('203.0.113.4/32','manual','','x',` + fmt.Sprint(n-70) + `,1)`,
-		`INSERT INTO bans(network,source,rule,reason,created,active) VALUES('203.0.113.5/32','rule','probe','old',` + fmt.Sprint(n-40*86400) + `,0)`,
+		`INSERT INTO bans(network,source,rule,reason,note,evidence,created,active) VALUES('203.0.113.1/32','rule','probe','x','','[]',` + fmt.Sprint(n-100) + `,1)`,
+		`INSERT INTO bans(network,source,rule,reason,note,evidence,created,active) VALUES('203.0.113.2/32','rule','probe','x','','[]',` + fmt.Sprint(n-90) + `,1)`,
+		`INSERT INTO bans(network,source,rule,reason,note,evidence,created,active) VALUES('203.0.113.3/32','rule','web','x','','[]',` + fmt.Sprint(n-80) + `,1)`,
+		`INSERT INTO bans(network,source,rule,reason,note,evidence,created,active) VALUES('203.0.113.4/32','manual','','x','','[]',` + fmt.Sprint(n-70) + `,1)`,
+		`INSERT INTO bans(network,source,rule,reason,note,evidence,created,active) VALUES('203.0.113.5/32','rule','probe','old','','[]',` + fmt.Sprint(n-40*86400) + `,0)`,
 		`INSERT INTO reviews(network,created,rule,reason,why,signs,evidence,decided,outcome) VALUES('198.51.100.1/32',` + fmt.Sprint(n-60) + `,'web','x','y','{}','[]',` + fmt.Sprint(n-50) + `,'ban')`,
 		`INSERT INTO reviews(network,created,rule,reason,why,signs,evidence,decided,outcome) VALUES('198.51.100.2/32',` + fmt.Sprint(n-60) + `,'web','x','y','{}','[]',` + fmt.Sprint(n-50) + `,'person')`,
 		`INSERT INTO reviews(network,created,rule,reason,why,signs,evidence) VALUES('198.51.100.3/32',` + fmt.Sprint(n-60) + `,'web','x','y','{}','[]')`,
@@ -856,6 +856,7 @@ func TestStatsBans(t *testing.T) {
 			Bans        int `json:"bans"`
 			BansCertain int `json:"bansCertain"`
 			BansByHand  int `json:"bansByHand"`
+			ByRule      map[string]int `json:"byRule"`
 		} `json:"perDay"`
 		BanRules     []kv                            `json:"banRules"`
 		BanCountries []kv                            `json:"banCountries"`
@@ -867,6 +868,19 @@ func TestStatsBans(t *testing.T) {
 	last := s.PerDay[len(s.PerDay)-1]
 	if last.Bans != 4 || last.BansCertain != 2 || last.BansByHand != 1 {
 		t.Fatalf("last day %+v", last)
+	}
+	if r := last.ByRule; len(r) != 3 || r["probe"] != 2 || r["web"] != 1 || r["manual"] != 1 {
+		t.Fatalf("by evidence %+v", r)
+	}
+	// the bans one kind of evidence made
+	var p struct {
+		Total int `json:"total"`
+	}
+	for rule, want := range map[string]int{"probe": 2, "web": 1, "manual": 1, "ssh": 0} {
+		v.get(t, "/api/v1/bans?limit=25&offset=0&rule="+rule, &p)
+		if p.Total != want {
+			t.Errorf("rule %s: %d bans, want %d", rule, p.Total, want)
+		}
 	}
 	if len(s.BanRules) != 3 || s.BanRules[0] != (kv{Key: "probe", Count: 2}) {
 		t.Fatalf("ban rules %+v", s.BanRules)

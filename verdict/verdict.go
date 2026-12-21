@@ -62,7 +62,7 @@ var weights = map[string][2]float64{"less": {1.25, 2}, "": {1.5, 3}, "normal": {
 
 // Decide applies the design's table.
 func Decide(in Input) Out {
-	var certain, base float64
+	var certain, base, strongest float64 // strongest: the certain evidence that names the ban, uncapped
 	var cWhy, uWhy, uRule string
 	for _, e := range in.Evidence {
 		if e.Need <= 0 || e.Count <= 0 {
@@ -70,8 +70,8 @@ func Decide(in Input) Out {
 		}
 		s := 100 * float64(e.Count) / float64(e.Need)
 		if e.Certain {
-			if s > certain {
-				certain, cWhy = math.Min(s, 100), e.Reason
+			if s > strongest {
+				strongest, certain, cWhy = s, math.Min(s, 100), e.Reason
 			}
 		} else if s > base {
 			base, uWhy, uRule = s, e.Reason, e.Rule

@@ -1,14 +1,15 @@
-import { el, api, num, when, ends, addr, addrLink, chip, place, searchIcon, pager, showMore, rowsFor, setPref, go, loading, failed, toast } from "./lib.js";
+import { el, api, num, when, ends, addr, addrLink, chip, place, searchIcon, pager, showMore, rowsFor, setPref, go, loading, failed, toast, ruleWords } from "./lib.js";
 
 const certain = new Set(["probe", "exploit", "trap", "trapname", "sshuser", "stray"]);
 export function banKind(b) {
   const c = b.category || (b.source === "manual" ? "manual" : b.rule === "range" ? "range" : certain.has(b.rule) ? "certain" : "uncertain");
   return { manual: chip("by hand", "mute"), range: chip("range", "info"), certain: chip("certain", "bad") }[c] || chip("uncertain", "warn");
 }
-const categories = [["", "Any evidence"], ["certain", "Certain"], ["uncertain", "Uncertain"], ["range", "Range"], ["manual", "By hand"]];
+const categories = [["", "Any category"], ["certain", "Certain"], ["uncertain", "Uncertain"], ["range", "Range"], ["manual", "By hand"]];
 const networks = [["", "Any network"], ["hosting", "Hosting"], ["home", "Home and mobile"]];
 const states = [["banned", "Banned"], ["ended", "Ended"], ["pardoned", "Pardoned"]];
-const ranges = [["", "Any time"], ["1", "Last hour"], ["24", "24 hours"], ["168", "7 days"], ["720", "30 days"]];
+const ranges = [["", "Any time"], ["1", "Last hour"], ["24", "24 hours"], ["168", "7 days"], ["720", "30 days"], ["2160", "90 days"], ["8760", "1 year"]];
+const evidence = [["", "Any evidence"], ...Object.entries(ruleWords)];
 
 // query is the API query for a list's filters, without the page
 export function query(q, keys) {
@@ -67,7 +68,7 @@ export default async function bans(main, r) {
   const q = r.q, state = q.get("state") || "banned";
   const limit = await rowsFor("Bans");
   const page = Math.max(1, parseInt(q.get("page"), 10) || 1);
-  const keys = ["state", "q", "hours", "category", "network"], filters = query(q, keys);
+  const keys = ["state", "q", "hours", "category", "rule", "network"], filters = query(q, keys);
   const sub = el("p", { class: "muted" }, "…");
   const stateSeg = seg("State", states, state, (v) => setQ("bans", q, "state", v === "banned" ? "" : v));
   main.append(
@@ -78,6 +79,7 @@ export default async function bans(main, r) {
       searchBox(q, "bans", "Search bans", "Address, owner, country or reason"),
       stateSeg,
       select("Category", categories, q.get("category") || "", (v) => setQ("bans", q, "category", v)),
+      select("Evidence", evidence, q.get("rule") || "", (v) => setQ("bans", q, "rule", v)),
       select("Network", networks, q.get("network") || "", (v) => setQ("bans", q, "network", v)),
       select("Time", ranges, q.get("hours") || "", (v) => setQ("bans", q, "hours", v))));
   const box = el("div", {}, loading());
@@ -93,7 +95,7 @@ export default async function bans(main, r) {
   const when2 = (b) => state === "pardoned" ? b.unbanned : state === "ended" ? b.expires : b.created;
   const endsCell = (b) => state === "banned" ? ends(b.expires) : state === "ended" ? "ended " + when(b.expires) : "pardoned " + when(b.unbanned);
   if (!data.total) {
-    box.replaceChildren(el("p", { class: "card empty" }, q.get("q") || q.get("hours") || q.get("category") || q.get("network") ? "Nothing matches. Clear the search or the filters." : state === "banned" ? "Nothing is banned." : "Nothing here in this time."));
+    box.replaceChildren(el("p", { class: "card empty" }, q.get("q") || q.get("hours") || q.get("category") || q.get("rule") || q.get("network") ? "Nothing matches. Clear the search or the filters." : state === "banned" ? "Nothing is banned." : "Nothing here in this time."));
     return;
   }
   const owner = (b) => place(b.owner, b.country);

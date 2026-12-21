@@ -1,10 +1,7 @@
-import { el, api, num, plural, addrHref, prefs, setPref, go, loading, failed } from "./lib.js";
+import { el, api, num, plural, addrHref, prefs, setPref, go, loading, failed, ruleWords } from "./lib.js";
 import { kindWord } from "./overview.js";
 
 const periods = [["24h", "24 h"], ["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"], ["3650", "All"]];
-const ruleWords = { probe: "Probe paths", exploit: "Exploit strings", trap: "Trap ports", trapname: "Trap names", sshuser: "Unused SSH users", range: "Bad ranges", stray: "Stray pages",
-  scan: "Port scans", ssh: "SSH", web: "Error answers", login: "Failed logins", nohost: "Unknown names", owndomain: "Unknown names under your domains", agent: "Scanner tools",
-  multi: "Several kinds", burst: "Refused bursts", manual: "By hand" };
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 let regions;
 try { regions = new Intl.DisplayNames(["en"], { type: "region" }); } catch { /* codes then */ }
@@ -22,7 +19,9 @@ function buckets(perDay) {
     const sum = (f) => run.reduce((a, d) => a + f(d), 0);
     const kinds = {};
     for (const d of run) for (const [k, n] of Object.entries(d.byKind || {})) kinds[k] = (kinds[k] || 0) + n;
-    out.push({ from: run[0].day, to: run[run.length - 1].day, bans: sum((d) => d.bans), certain: sum((d) => d.bansCertain || 0), hand: sum((d) => d.bansByHand || 0),
+    const rules = {};
+    for (const d of run) for (const [k, n] of Object.entries(d.byRule || {})) rules[k] = (rules[k] || 0) + n;
+    out.push({ from: run[0].day, to: run[run.length - 1].day, bans: sum((d) => d.bans), rules,
       attempts: sum((d) => Object.values(d.byKind || {}).reduce((a, n) => a + n, 0)), kinds });
   }
   return { size, bars: out };
@@ -113,6 +112,11 @@ export default async function stats(main, r) {
   const { size, bars: bs } = buckets(s.perDay);
   const perHead = hourly ? "per hour" : size === 1 ? "per day" : size === 7 ? "per week" : `per ${num(size)} days`;
   const total = s.perDay.reduce((a, d) => a + d.bans, 0), hand = s.perDay.reduce((a, d) => a + (d.bansByHand || 0), 0);
+  // new bans split by the evidence that made them: the five commonest, the rest together
+  const top = (s.banRules || []).slice(0, 5).map((x) => x.key), shown = new Set(top);
+  const colours = ["var(--ac)", "var(--bad)", "var(--warn)", "var(--teal)", "var(--violet)"];
+  const banSeries = top.map((k, i) => [ruleWords[k] || k, colours[i], (b) => b.rules[k] || 0]);
+  if ((s.banRules || []).length > 5) banSeries.push(["Other", "var(--ln2)", (b) => Object.entries(b.rules).reduce((a, [k, n]) => a + (shown.has(k) ? 0 : n), 0)]);
   const dropped = sum.dropped || {}, allDropped = (dropped.ban || 0) + (dropped.scan || 0) + (dropped.country || 0);
   const rv = s.reviews || { sent: 0, bot: 0, person: 0 }, waiting = rv.sent - rv.bot - rv.person;
   const inPeriod = { "24h": "in 24 hours", 7: "this week", 30: "in 30 days", 90: "in 90 days", 365: "this year", 3650: "so far" }[period];
@@ -123,9 +127,7 @@ export default async function stats(main, r) {
     tile("Sent to review", num(rv.sent), [`${num(rv.bot)} bot`, `${num(rv.person)} person`, waiting > 0 ? `${num(waiting)} waiting` : ""].filter(Boolean).join(" · ")),
     tile("Wrong bans", num(s.wrongBans || 0), s.wrongBans ? `of ${plural(total, "new ban")}` : "none " + inPeriod, s.wrongBans ? "var(--warn)" : "var(--ok)"));
 
-  const banSeries = [["certain", "var(--bad)", (b) => b.certain], ["uncertain", "var(--warn)", (b) => b.bans - b.certain - b.hand]];
-  if (hand) banSeries.push(["by hand", "var(--tx2)", (b) => b.hand]);
-  const banTable = table(bs, [["New bans", (b) => b.bans], ["Certain", (b) => b.certain], ["Uncertain", (b) => b.bans - b.certain - b.hand], ...(hand ? [["By hand", (b) => b.hand]] : [])], hourly ? "Hour" : size === 1 ? "Day" : "From");
+  const banTable = table(bs, [["New bans", (b) => b.bans], ...banSeries.map(([n, , f]) => [n, f])], hourly ? "Hour" : size === 1 ? "Day" : "From");
   const perday = el("section", { "aria-labelledby": "perday", class: "card pad col", style: "gap: 14px" },
     el("div", { class: "row", style: "justify-content: space-between" }, el("h2", { id: "perday" }, "New bans " + perHead),
       el("span", { class: "row", style: "gap: 14px" }, legend(banSeries), tableToggle(banTable))),
@@ -134,7 +136,8 @@ export default async function stats(main, r) {
   const sure = Math.max(0, total - hand - rv.bot);
   const people = [{ key: "Banned, sure", count: sure, c: "var(--bad)" }, { key: "Spared people", count: (s.triage || {}).person || 0, c: "var(--ok)" }, { key: "Reviewed by you", count: rv.bot + rv.person, c: "var(--warn)" }];
   const why = el("div", { class: "g3" },
-    bars("By evidence", s.banRules || [], (x) => ruleWords[x.key] || x.key),
+    bars("By evidence", s.banRules || [], (x) => el("a", { href: "#/bans?rule=" + encodeURIComponent(x.key) + (hourly ? "&hours=24" : period === "3650" ? "" : "&hours=" + period * 24) }, ruleWords[x.key] || x.key),
+      (x) => { const i = top.indexOf(x.key); return i < 0 ? "var(--ln2)" : colours[i]; }),
     bars("By country", s.banCountries || [], (x) => countryName(x.key)),
     bars("People and bots", people, (x) => x.key, (x) => x.c,
       el("p", { class: "small muted" }, "Spared people had bot evidence of 100 or more and a strong person sign.")));

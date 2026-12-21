@@ -180,3 +180,8 @@ export function card(title, extra, ...body) {
 
 export const loading = () => el("p", { class: "muted", role: "status" }, "Loading…");
 export const failed = (e) => el("p", { class: "card pad", role: "alert", style: "color: var(--bad)" }, "Couldn't load this: " + e.message);
+
+// the evidence a ban was made by, in words ("manual": by hand)
+export const ruleWords = { probe: "Probe paths", exploit: "Exploit strings", trap: "Trap ports", trapname: "Trap names", sshuser: "Unused SSH users", range: "Bad ranges", stray: "Stray pages",
+  scan: "Port scans", ssh: "SSH", web: "Error answers", login: "Failed logins", nohost: "Unknown names", owndomain: "Unknown names under your domains", agent: "Scanner tools",
+  multi: "Several kinds", burst: "Refused bursts", manual: "By hand" };

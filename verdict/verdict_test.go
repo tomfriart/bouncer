@@ -120,3 +120,13 @@ func TestBotSignsWeight(t *testing.T) {
 		}
 	}
 }
+
+// With two kinds of certain evidence, the why names the strongest, as the
+// engine names the ban (its rule) after it.
+func TestWhyNamesStrongestCertain(t *testing.T) {
+	for _, in := range [][]Evidence{{ev("sshuser", true, 2, 1), ev("probe", true, 3, 1)}, {ev("probe", true, 3, 1), ev("sshuser", true, 2, 1)}} {
+		if got := Decide(Input{Evidence: in}); got.Result != Ban || got.Why != "probe" {
+			t.Errorf("%v: %+v", in, got)
+		}
+	}
+}

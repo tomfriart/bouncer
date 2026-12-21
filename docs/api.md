@@ -70,7 +70,7 @@ route for 2 or more addresses in the last 15 minutes (Pangolin restarting; the u
 `homeAddrs` (addresses on other networks, homes and phones), `unknownAddrs` (owner unknown) and `suggest`: closed ports that 20 or more addresses
 tried in the last day, `[{"port": "8443/tcp", "addresses": 37}]`.
 For the bans made in the period: each `perDay` entry also has `bansCertain` (by a certain rule) and
-`bansByHand` (the rest of `bans` were uncertain); `banRules` and `banCountries` (`key`, `count`;
+`bansByHand` (the rest of `bans` were uncertain), and `byRule` (the bans by the evidence that made them, `manual` by hand); `banRules` and `banCountries` (`key`, `count`;
 the rule `manual` is by hand); `reviews` (`sent` to review, and decided `bot` or `person`);
 `triage` (the engine's own `bot` and `person` verdicts; its log keeps 30 days) and `wrongBans`.
 
@@ -161,7 +161,7 @@ Active bans, each with `network`, `source` (`rule` or `manual`), `rule`, `reason
 
 With `offset`: one page of `state` `banned` (the default), `ended` or `pardoned`, newest first by when it got there;
 `q` searches the network, reason, rule, note, country and owner. `category` (`certain`, `uncertain`, `range`, `manual`: by hand)
-and `network` (`hosting`, `home`) filter; each row has its `category` and `hosting`.
+`rule` (the evidence that made the ban: `probe`, `ssh`… or `manual`) and `network` (`hosting`, `home`) filter; each row has its `category` and `hosting`.
 
 ### `GET /api/v1/bans/detail?network=203.0.113.5/32`
 

@@ -186,11 +186,13 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		// of the bans: by a certain rule, and by hand; the rest were uncertain
 		Certain int `json:"bansCertain"`
 		ByHand  int `json:"bansByHand"`
+		// the bans of the day by the evidence that made them ("manual": by hand)
+		ByRule map[string]int `json:"byRule"`
 	}
 	byDay := map[string]*dayRow{}
 	get := func(d string) *dayRow {
 		if byDay[d] == nil {
-			byDay[d] = &dayRow{Day: d, ByKind: map[string]int{}}
+			byDay[d] = &dayRow{Day: d, ByKind: map[string]int{}, ByRule: map[string]int{}}
 		}
 		return byDay[d]
 	}
@@ -217,6 +219,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 				x.Certain++
 			}
 			banRules[rule]++
+			x.ByRule[rule]++
 			banCountries[s.geo.Country(network)]++
 		}
 		rows.Close()
@@ -440,7 +443,7 @@ func (s *Server) pagedBans(w http.ResponseWriter, r *http.Request, p pageQ) {
 		writeErr(w, 400, "state is banned, ended or pardoned")
 		return
 	}
-	category, network := r.URL.Query().Get("category"), r.URL.Query().Get("network")
+	category, network, rule := r.URL.Query().Get("category"), r.URL.Query().Get("network"), r.URL.Query().Get("rule")
 	if category != "" && category != "certain" && category != "uncertain" && category != "range" && category != "manual" {
 		writeErr(w, 400, "category is certain, uncertain, range or manual")
 		return
@@ -475,7 +478,7 @@ func (s *Server) pagedBans(w http.ResponseWriter, r *http.Request, p pageQ) {
 		if p.Q != "" && !matches(p.Q, b.Network, b.Reason, b.Rule, b.Note, b.Source, s.geo.Country(b.Network), s.owner(b.Network)) {
 			continue
 		}
-		if category != "" && banCategory(b) != category || network != "" && s.hosting(b.Network) != (network == "hosting") {
+		if category != "" && banCategory(b) != category || network != "" && s.hosting(b.Network) != (network == "hosting") || rule != "" && banRule(b) != rule {
 			continue
 		}
 		keep = append(keep, b)
@@ -594,6 +597,14 @@ func (s *Server) banDetail(w http.ResponseWriter, r *http.Request) {
 
 // banCategory is how sure a ban is: by hand (manual), a range, certain
 // evidence (one hit is proof) or uncertain (a count reached).
+// banRule is the evidence that made a ban: its rule, or "manual" by hand.
+func banRule(b store.Ban) string {
+	if b.Source == "manual" {
+		return "manual"
+	}
+	return b.Rule
+}
+
 func banCategory(b store.Ban) string {
 	switch {
 	case b.Source == "manual":
