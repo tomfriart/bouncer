@@ -28,11 +28,11 @@ export async function learned() {
 
   const limitRow = (l) => {
     const name = names[l.rule] || l.rule, yours = l.now === l.yours; // so is an undone one
-    return line(name, limitHint(l), [
+    return line(name, limitHint(l), el("span", { class: "row", style: "flex-wrap: nowrap" },
       el("span", { class: "row", style: "gap: 8px; flex-wrap: nowrap" }, yours ? [el("span", {}, num(l.yours)), el("span", { class: "small muted" }, "yours")]
         : [el("span", { class: "muted" }, num(l.yours)), el("span", { class: "muted", role: "img", "aria-label": "now" }, "→"), chip(num(l.now), "ok")]),
       !yours ? act("Undo", name, { action: "undo", rule: l.rule }, `${name}: back to ${num(l.yours)}.`)
-        : l.held && s.learnLimits ? act("Let it learn", name, { action: "learn", rule: l.rule }, `${name}: learns again from tonight on.`) : null]);
+        : l.held && s.learnLimits ? act("Let it learn", name, { action: "learn", rule: l.rule }, `${name}: learns again from tonight on.`) : null));
   };
   const normalRow = (x) => what(x.host + " " + x.page, taughtBy(x, day), act("Forget", x.host + " " + x.page, { action: "forget", host: x.host, page: x.page }, "Forgotten: it counts again."));
   const patternRow = (x) => what(x.pattern, ["matched ", el("span", { class: "mono", style: "font-size: 12px" }, x.page), ` on ${x.host}, ${day(x.at)}`],

@@ -1,6 +1,6 @@
 // Settings › Detection (how sure before banning) and Probes and traps (certain evidence).
-import { el, api, toast, num, plural, when, chip } from "./lib.js";
-import { settingsForm, segIn, numIn, listIn, lines, check, line, head, modeSel } from "./settings-kit.js";
+import { el, api, toast, num, plural, when, chip, fold } from "./lib.js";
+import { settingsForm, segIn, numIn, listIn, lines, check, line, head, modeSel, stack } from "./settings-kit.js";
 import { putSettings } from "./settings.js";
 import { lenWords } from "./words.js";
 
@@ -65,6 +65,7 @@ export async function detection() {
   };
 
   const tbody = el("tbody", {});
+  let group = "";
   for (const [cat, catName, name, key, unit] of rows) {
     const v = read(s, key), [maxC, maxW] = limits[key] || [100000, 10080];
     const count = numIn(v.count, name + " count", 0, maxC), win = numIn(v.win, name + (unit ? " " + unit : " minutes"), 1, maxW);
@@ -76,8 +77,9 @@ export async function detection() {
     const onNum = () => { showWorth(key); if (cat) showLevel(cat); };
     count.addEventListener("input", onNum);
     win.addEventListener("input", onNum);
-    tbody.append(el("tr", {}, el("td", { class: "muted" }, catName), el("td", {}, name), el("td", {}, modes[key]), el("td", {}, count),
-      el("td", {}, unit ? el("span", { class: "row", style: "gap: 6px; flex-wrap: nowrap" }, win, el("span", { class: "small muted" }, unit)) : win), worth[key]));
+    tbody.append(el("tr", { "data-group": catName === group ? null : catName }, el("td", { class: "muted" }, catName), el("td", {}, name), el("td", {}, modes[key]), el("td", {}, count),
+      el("td", { "data-label": unit ? unit[0].toUpperCase() + unit.slice(1) : null }, unit ? el("span", { class: "row", style: "gap: 6px; flex-wrap: nowrap" }, win, el("span", { class: "small muted desk" }, unit)) : win), worth[key]));
+    group = catName;
     showWorth(key);
   }
 
@@ -105,16 +107,12 @@ export async function detection() {
   f.form.addEventListener("change", (e) => { if (e.target === f.form) for (const [id] of cats) showLevel(id); });
 
   const adv = el("div", {},
-    el("div", { class: "scroll" }, el("table", { class: "t" },
+    el("div", { class: "scroll" }, stack(el("table", { class: "t exact" },
       el("thead", {}, el("tr", {}, [["Category", 12], ["Evidence", 30], ["Mode", 18], ["Count", 13], ["Minutes", 15], ["Worth", 12]].map(([h, w]) => el("th", { scope: "col", style: `width: ${w}%` }, h)))),
-      tbody)),
+      tbody))),
     el("label", { class: "li small", style: "gap: 8px" }, el("span", { style: "flex: 1 1 260px" }, "Error answers are these status codes, when they are more than the answered requests of that address"), codes),
     s.learnLimits ? el("div", { class: "li small muted", style: "display: block" }, "Every night bouncer adjusts the four web counts to what people here do. What counts now is in ", el("a", { href: "#/settings/learned" }, "Learned"), ".") : null);
-  const toggle = el("button", { type: "button", class: "btn s", "aria-expanded": "true", onclick: () => {
-    adv.hidden = !adv.hidden;
-    toggle.setAttribute("aria-expanded", String(!adv.hidden));
-    toggle.textContent = adv.hidden ? "Show" : "Hide";
-  } }, "Hide");
+  const toggle = fold("advanced", adv, ["Show", "Hide"], "btn s");
 
   const certain = [["probe", "probe paths"], ["exploit", "exploit strings"], ["agent", "scanner tools"], ["trap", "trap ports"], ["trapName", "trap names"], ["sshUser", "unused SSH users"], ["stray", "stray pages"]];
   f.form.append(
@@ -129,7 +127,7 @@ export async function detection() {
       el("h2", { id: "certain" }, "Certain evidence"),
       el("p", { class: "small muted" }, "One is enough: probe paths, exploit strings, scanner tools, trap ports and names, unused SSH users, stray pages on the bare IP. Each can be set to Watch or Off."),
       el("div", { class: "row small", style: "gap: 8px" }, certain.map(([k, n]) => chip(n + ": " + modeName[rules[k] || "enforce"], modeKind[rules[k] || "enforce"]))),
-      el("a", { href: "#/settings/traps", class: "small" }, "Change in Probes and traps")));
+      el("a", { href: "#/settings/traps", class: "small solo" }, "Change in Probes and traps")));
   return f;
 }
 
@@ -206,8 +204,8 @@ export async function traps() {
       found.style.display = "flex";
     } catch (e) { toast(e.message, true); }
     find.disabled = false;
-    find.textContent = "Find unused names in the certificate logs";
-  } }, "Find unused names in the certificate logs");
+    find.textContent = "Find unused names";
+  } }, "Find unused names");
 
   // suggested probe patterns, learned from banned scanners; Add and Never act at once
   const sugg = (g?.suggestions || []);
@@ -218,8 +216,8 @@ export async function traps() {
         el("div", { class: "col", style: "gap: 2px; flex: 1 1 260px; min-width: 0" }, el("span", { class: "mono" }, x.pattern),
           el("span", { class: "small muted wrap" }, (x.examples.length > 1 || x.examples[0] !== x.pattern ? x.examples.join(", ") + (x.examples.length < 3 ? "" : ", …") + " · " : "") +
             `asked by ${plural(x.addresses, "banned scanner")} from ${plural(x.networks, "network")}, last ${when(x.last)}`)),
-        el("button", { type: "button", class: "btn s", onclick: () => learnAct(x.pattern, "add", row) }, "Add"),
-        el("button", { type: "button", class: "btn s q", onclick: () => learnAct(x.pattern, "never", row) }, "Never suggest"));
+        el("span", { class: "row", style: "gap: 4px; flex-wrap: nowrap" }, el("button", { type: "button", class: "btn s", "aria-label": "Add " + x.pattern, onclick: () => learnAct(x.pattern, "add", row) }, "Add"),
+          el("button", { type: "button", class: "btn s q", "aria-label": "Never suggest " + x.pattern, onclick: () => learnAct(x.pattern, "never", row) }, "Never suggest")));
       return row;
     })) : null;
   const learnAct = async (pattern, action, row) => {
@@ -241,15 +239,15 @@ export async function traps() {
   f.form.append(...[suggBox,
     el("section", { class: "card", "aria-labelledby": "cth" },
       head("cth", "Certain evidence", "One is enough: nobody does these by accident. Off keeps the numbers for later."),
-      el("div", { class: "scroll" }, el("table", { class: "t" },
-        el("thead", {}, el("tr", {}, [["Evidence", 46], ["Mode", 20], ["Count", 16], ["Minutes", 18]].map(([h, w]) => el("th", { scope: "col", style: `width: ${w}%` }, h)))), tbody))),
+      el("div", { class: "scroll" }, stack(el("table", { class: "t" },
+        el("thead", {}, el("tr", {}, [["Evidence", 46], ["Mode", 20], ["Count", 16], ["Minutes", 18]].map(([h, w]) => el("th", { scope: "col", style: `width: ${w}%` }, h)))), tbody)))),
     el("section", { class: "card", "aria-labelledby": "wbh" }, head("wbh", "Web"),
       el("div", { class: "pad col", style: "gap: 14px" },
         el("div", { class: "g2" }, el("div", { class: "col", style: "gap: 6px" }, ls.probePaths.box,
           recent.length ? el("span", { class: "small muted" }, "Added by themselves lately: " + recent.map((x) => `${x.pattern} (${when(x.time)})`).join(", ")) : null),
         ls.exploits.box),
         el("div", { class: "g2" }, ls.agents.box, el("div", { class: "col", style: "gap: 8px" }, ls.trapNames.box,
-          el("div", {}, find), (s.ownDomains || []).length ? null : el("span", { class: "small muted" }, "Add your domains in Your sites and apps to look them up."), found)),
+          el("div", { class: "row small", style: "gap: 4px 10px" }, find, el("span", { class: "muted" }, "in the certificate logs")), (s.ownDomains || []).length ? null : el("span", { class: "small muted" }, "Add your domains in Your sites and apps to look them up."), found)),
         learn.box)),
     el("section", { class: "card", "aria-labelledby": "pth" }, head("pth", "Ports and SSH"),
       el("div", { class: "pad g2" }, ls.trapPorts.box, ls.sshUsers.box)),

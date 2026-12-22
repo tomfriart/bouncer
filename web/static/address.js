@@ -1,4 +1,4 @@
-import { el, api, num, when, ago, ends, addr, addrHref, chip, icon, place, stamp, card, pager, rowsFor, setPref, go, loading, failed, toast, confirmDo, plural, reload as redraw, ruleWords } from "./lib.js";
+import { el, api, num, when, ago, ends, addr, addrHref, chip, icon, place, stamp, card, pager, rowsFor, setPref, go, loading, failed, toast, confirmDo, plural, reload, later, visit, plainClick, ruleWords } from "./lib.js";
 import { banLength, nextLength, told, low } from "./words.js";
 import { kindWord, eventLine } from "./overview.js";
 import { seg, banKind } from "./bans.js";
@@ -39,7 +39,6 @@ export default async function address(main, r) {
   try { a = await api("GET", `/api/v1/address?network=${encodeURIComponent(target)}&offset=${(page - 1) * limit}&limit=${limit}`); } catch (e) { main.replaceChildren(failed(e)); return; }
   main.replaceChildren();
   const n = a.network, banned = a.ban && a.ban.active, here = "address/" + encodeURIComponent(addr(n));
-  const reload = () => window.dispatchEvent(new HashChangeEvent("hashchange"));
   const act = (label, cls, fn) => el("button", { type: "button", class: "btn " + cls, onclick: fn }, label);
   const call = async (what, method, path, body, done) => { try { await api(method, path, body); toast(done); reload(); } catch (e) { toast(e.message, true); } };
 
@@ -63,7 +62,9 @@ export default async function address(main, r) {
   if (!a.never.listed) actions.push(act("Never ban", "", () => confirmDo(a.coveredBy ? `Never ban ${addr(n)}? This unbans the whole range ${addr(a.coveredBy)} it is part of.` : `Never ban ${addr(n)}? Any ban on it is lifted.`, "Never ban", () => call("allow", "POST", "/api/v1/allow", { network: n, note: "from its page" }, addr(n) + " is never banned now"))));
   if (a.range && a.range.network !== n && !a.coveredBy) actions.push(act("Ban the " + (a.range.network.includes(":") ? "/48" : "/24"), "", () => confirmDo(`Ban the whole ${a.range.network.includes(":") ? "/48" : "/24 (256 addresses)"} around ${addr(n)}, for good? You can set an end date afterwards.`, "Ban", () => call("widen", "POST", "/api/v1/bans", { network: n, widen: true, note: "the range of " + addr(n), expires: null }, "Banned the range"))));
 
-  main.append(el("a", { href: "#/bans", class: "small", style: "align-self: flex-start" }, "‹ Bans"),
+  // back to the list you came from, at the place where you were
+  const from = visit.now.from;
+  main.append(el("a", { href: from?.hash || "#/" + (from ? "" : "bans"), class: "small solo back", onclick: (e) => { if (plainClick(e)) visit.like = from?.id || ""; } }, "‹ " + (from?.title || "Bans")),
     el("header", { class: "row", style: "justify-content: space-between; align-items: flex-start" },
       el("div", { class: "col", style: "gap: 6px; min-width: 0" },
         el("h1", { class: "mono wrap", style: "font-size: 24px" }, addr(n)),
@@ -106,12 +107,12 @@ export default async function address(main, r) {
   const lines = a.events;
   const toView = (v, p) => { const x = new URLSearchParams(); if (v !== "all") x.set("view", v); if (p > 1) x.set("page", p); go(here, x); };
   const decisions = told(a.history, a.decisions);
-  const decRow = (x) => el("div", { class: "li", style: "align-items: flex-start" },
-    el("span", { class: "mono muted small", style: "width: 92px" }, stamp(x.t)), chip(x.what, { banned: "bad", review: "warn", watching: "info", "would ban": "warn" }[x.what] || "mute"),
+  const decRow = (x) => el("div", { class: "li line", style: "align-items: flex-start" },
+    el("span", { class: "mono muted small at" }, stamp(x.t)), chip(x.what, { banned: "bad", review: "warn", watching: "info", "would ban": "warn" }[x.what] || "mute"),
     el("span", { class: "wrap", style: "flex: 1 1 240px" }, x.say, x.why ? el("div", { class: "small muted" }, x.why) : null));
   const lineRow = (e) => el("details", { class: "li", style: "display: block" },
-    el("summary", { class: "row", style: "gap: 12px; align-items: flex-start; cursor: pointer" },
-      el("span", { class: "mono muted small", style: "width: 92px" }, stamp(e.time)), chip(e.source || kindWord(e.kind), "mute"),
+    el("summary", { class: "row line", style: "align-items: flex-start; cursor: pointer", "data-keep": e.time + " " + (e.raw || e.detail) },
+      el("span", { class: "mono muted small at" }, stamp(e.time)), chip(e.source || kindWord(e.kind), "mute"),
       el("span", { class: "mono small wrap", style: "flex: 1 1 240px" }, kindWord(e.kind) + " · " + eventLine(e))),
     el("div", { class: "raw", style: "margin-top: 8px" }, e.raw || "(no raw line kept)"));
   const lastPage = lines.offset + lines.items.length >= lines.total;
@@ -165,7 +166,7 @@ export default async function address(main, r) {
     el("span", { class: "small muted" }, "Addresses you unbanned or called a wrong ban don't count."))));
   // your note, kept when you leave the box
   let saved = a.note || "";
-  const note = el("textarea", { class: "in", "aria-label": "Note", rows: 3, placeholder: "Only you see this", style: "padding: 10px 12px; resize: vertical" }, saved);
+  const note = el("textarea", { class: "in", "aria-label": "Note", rows: 3, placeholder: "Only you see this", "data-typed": "note", style: "padding: 10px 12px; resize: vertical" }, saved);
   note.addEventListener("change", async () => {
     try { await api("PUT", "/api/v1/address/note", { network: n, note: note.value }); saved = note.value; toast(note.value ? "Note saved" : "Note removed"); } catch (e) { toast(e.message, true); note.value = saved; }
   });
@@ -176,8 +177,5 @@ export default async function address(main, r) {
 
   // a ban of a minute is soon over: then draw the page again, unless you are in the middle of something
   if (!banned || !a.ban.expires || a.ban.expires - Date.now() / 1000 > 86400) return;
-  let t;
-  const over = () => { if (document.querySelector("dialog[open]") || document.activeElement === note) t = setTimeout(over, 5000); else redraw("address"); };
-  t = setTimeout(over, Math.max(0, a.ban.expires * 1000 - Date.now()) + 2000);
-  return () => clearTimeout(t);
+  return later("address", Math.max(0, a.ban.expires * 1000 - Date.now()) + 2000);
 }

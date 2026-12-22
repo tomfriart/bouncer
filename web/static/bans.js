@@ -1,4 +1,4 @@
-import { el, api, num, when, ends, addr, addrLink, chip, place, searchIcon, pager, showMore, rowsFor, setPref, go, card, confirmDo, plural, loading, failed, toast, ruleWords, certainRules, countryName } from "./lib.js";
+import { el, api, num, when, ends, addr, addrHref, addrLink, chip, place, searchIcon, pager, showMore, rowsFor, setPref, go, card, confirmDo, plural, loading, failed, toast, ruleWords, certainRules, countryName, route, visit, phone, asTyped } from "./lib.js";
 
 export function banKind(b) {
   const c = b.category || (b.source === "manual" ? "manual" : b.rule === "range" ? "range" : certainRules.has(b.rule) ? "certain" : "uncertain");
@@ -18,41 +18,49 @@ export function query(q, keys) {
   return p;
 }
 
-// a search box that waits for typing to stop, then puts q in the hash
-let typing = null; // the box being typed in when the search redrew the screen: the new box takes over
+// a search box that waits for typing to stop, then puts q in the hash. While you type it stays, with
+// a new list around it (move.js); sent is what that list is for.
 export function searchBox(q, path, label, placeholder) {
   let t;
-  const send = () => {
+  const input = el("input", { "aria-label": label, placeholder, value: q.get("q") || "", enterkeyhint: "search", ...asTyped, "data-search": "", style: "border: 0; outline: 0; background: transparent; color: inherit; font: inherit; flex: 1; min-width: 0", oninput: () => {
     clearTimeout(t);
-    const at = location.hash;
-    t = setTimeout(() => { if (location.hash !== at) return; const n = new URLSearchParams(q); input.value ? n.set("q", input.value) : n.delete("q"); n.delete("page"); typing = { path, input }; go(path, n); }, 350);
-  };
-  const input = el("input", { "aria-label": label, placeholder, value: q.get("q") || "", style: "border: 0; outline: 0; background: transparent; color: inherit; font: inherit; flex: 1; min-width: 0", oninput: send });
-  if (typing && typing.path === path) {
-    const old = typing.input;
-    typing = null;
-    input.value = old.value; // and what was typed while the list loaded
-    const at = old.selectionStart ?? input.value.length;
-    setTimeout(() => { input.focus({ preventScroll: true }); input.setSelectionRange(at, at); }, 0);
-    if (old.value !== (q.get("q") || "")) send();
-  }
+    t = setTimeout(() => { if (input.isConnected && route().parts[0] === path) { input.sent = input.value; setQ(path, "q", input.value); } }, 350);
+  } });
+  input.sent = input.value;
   return el("label", { class: "in", style: "display: flex; align-items: center; gap: 8px; flex: 1 1 260px" }, searchIcon(), input);
 }
 
+// tools is the bar over a list: the search box, what else is always there, and the filters. On a
+// phone those sit behind a button that says how many are on, so the list starts higher.
+export function tools(label, search, always, filters) {
+  const on = filters.filter((x) => x?.value).length;
+  const box = el("div", { class: "filters", id: "filters" }, filters);
+  const btn = el("button", { type: "button", class: "btn mob" + (on ? " on" : ""), "aria-expanded": false, "aria-controls": "filters", "data-keep": "filters", onclick: () => {
+    btn.setAttribute("aria-expanded", box.classList.toggle("open"));
+  } }, "Filters" + (on ? " " + on : ""));
+  return el("div", { role: "toolbar", "aria-label": label, class: "row tools" }, search, btn, always, box);
+}
+
+// a choice of a few: what you pick lights up at once, the list follows
 export function seg(label, opts, cur, onPick) {
-  return el("div", { class: "seg", role: "radiogroup", "aria-label": label }, opts.map(([v, l]) =>
-    el("button", { type: "button", role: "radio", "aria-checked": v === cur, class: v === cur ? "on" : null, onclick: () => onPick(v) }, l)));
+  const box = el("div", { class: "seg", role: "radiogroup", "aria-label": label }, opts.map(([v, l]) =>
+    el("button", { type: "button", role: "radio", onclick: () => { mark(v); onPick(v); } }, l)));
+  const mark = (v) => opts.forEach(([x], i) => { box.children[i].className = x === v ? "on" : ""; box.children[i].setAttribute("aria-checked", x === v); });
+  mark(cur);
+  return box;
 }
 
 export function select(label, opts, cur, onPick) {
   return el("select", { class: "in", "aria-label": label, onchange: (e) => onPick(e.target.value) }, opts.map(([v, l]) => el("option", { value: v, selected: v === cur }, l)));
 }
 
-// setQ changes one filter and goes back to page 1
-export const setQ = (path, q, k, v) => { const n = new URLSearchParams(q); v ? n.set(k, v) : n.delete(k); n.delete("page"); go(path, n); };
+// setQ changes one filter of the address as it is now (a list can still be loading) and goes back to page 1
+export const setQ = (path, k, v) => { const { q } = route(); v ? q.set(k, v) : q.delete(k); q.delete("page"); go(path, q); };
+// goPage opens a page of a list; fresh: at its top
+export const goPage = (path, p, fresh) => { const { q } = route(); p > 1 ? q.set("page", p) : q.delete("page"); visit.fresh = !!fresh; go(path, q); };
 
 function banDialog(done) {
-  const net = el("input", { class: "in", required: true, placeholder: "203.0.113.5 or 203.0.113.0/24", autocomplete: "off" });
+  const net = el("input", { class: "in", required: true, placeholder: "203.0.113.5 or 203.0.113.0/24", autocomplete: "off", ...asTyped });
   const note = el("input", { class: "in", placeholder: "why, for you later" });
   const len = el("select", { class: "in" }, [["1", "1 day"], ["7", "7 days"], ["30", "30 days"], ["365", "1 year"], ["", "For good"]].map(([v, l]) => el("option", { value: v, selected: v === "30" }, l)));
   const widen = el("input", { type: "checkbox" });
@@ -154,8 +162,8 @@ function unbanAll(total, filters, done) {
     } }, one ? "Unban it" : "Unban all " + num(total)));
 }
 
-// protectedHits puts who would be banned now, were they not protected, above the list
-async function protectedHits(list) {
+// protectedHits is the card with who would be banned now, were they not protected; nothing when nobody is
+async function protectedHits() {
   let box = null;
   const rows = (await api("GET", "/api/v1/pending")).protected.map((d) => {
     const row = el("div", { class: "li" }, el("div", { class: "sp", style: "min-width: 0" }, addrLink(d.network),
@@ -167,40 +175,45 @@ async function protectedHits(list) {
     } }, "Dismiss"));
     return row;
   });
-  if (rows.length) list.before(box = card("Would be banned, but protected", null, rows));
+  return rows.length ? (box = card("Would be banned, but protected", null, rows)) : null;
 }
 
 export default async function bans(main, r) {
-  const q = r.q, state = q.get("state") || "banned";
+  const q = r.q, state = q.get("state") || "banned", mem = visit.now;
   const limit = await rowsFor("Bans");
   const page = Math.max(1, parseInt(q.get("page"), 10) || 1);
   const keys = ["state", "q", "hours", "category", "rule", "network", "country"], filters = query(q, keys);
   const narrowed = keys.some((k) => k !== "state" && q.get(k)), again = () => go("bans", q);
   const sub = el("p", { class: "muted" }, "…");
-  const stateSeg = seg("State", states, state, (v) => setQ("bans", q, "state", v === "banned" ? "" : v));
+  const stateSeg = seg("State", states, state, (v) => setQ("bans", "state", v === "banned" ? "" : v));
+  const pick = (label, opts, k) => select(label, opts, q.get(k) || "", (v) => setQ("bans", k, v));
   main.append(
-    el("header", { class: "row", style: "justify-content: space-between; align-items: flex-end" },
+    el("header", { class: "row top" },
       el("div", { class: "col", style: "gap: 4px" }, el("h1", {}, "Bans"), sub),
       el("div", { class: "row", style: "gap: 8px" }, el("button", { type: "button", class: "btn", onclick: () => importDialog(again) }, "Import"),
-        el("button", { type: "button", class: "btn p", onclick: () => banDialog(again) }, "+ Ban an address"))),
-    el("div", { role: "toolbar", "aria-label": "Filter bans", class: "row", style: "gap: 10px" },
-      searchBox(q, "bans", "Search bans", "Address, owner, country or reason"),
-      stateSeg,
-      select("Category", categories, q.get("category") || "", (v) => setQ("bans", q, "category", v)),
-      select("Evidence", evidence(q.get("rule")), q.get("rule") || "", (v) => setQ("bans", q, "rule", v)),
-      select("Network", networks, q.get("network") || "", (v) => setQ("bans", q, "network", v)),
-      q.get("country") ? select("Country", [["", "Any country"], [q.get("country"), countryName(q.get("country"))]], q.get("country"), (v) => setQ("bans", q, "country", v)) : null, // a link from the map
-      select("Time", ranges, q.get("hours") || "", (v) => setQ("bans", q, "hours", v))));
+        el("button", { type: "button", class: "btn p", "aria-label": "Ban an address", onclick: () => banDialog(again) }, el("span", {}, "+ Ban", el("span", { class: "desk" }, " an address"))))),
+    tools("Filter bans", searchBox(q, "bans", "Search bans", phone() ? "Address, owner, reason" : "Address, owner, country or reason"), stateSeg, [
+      pick("Category", categories, "category"), pick("Evidence", evidence(q.get("rule")), "rule"), pick("Network", networks, "network"),
+      q.get("country") ? pick("Country", [["", "Any country"], [q.get("country"), countryName(q.get("country"))]], "country") : null, // a link from the map
+      pick("Time", ranges, "hours")]));
   const box = el("div", {}, loading());
   main.append(box);
-  if (state === "banned" && !narrowed && page === 1) protectedHits(box).catch(() => {});
 
-  Promise.all(["banned", "ended", "pardoned"].map((s) => api("GET", `/api/v1/bans?offset=0&limit=1&state=${s}` + (s === "banned" ? "" : "&hours=720")).then((x) => x.total)))
-    .then(([b, e, p]) => { stateSeg.firstChild.textContent = "Banned " + num(b); sub.textContent = `${num(b)} banned · ${num(e)} ended and ${num(p)} pardoned in the last 30 days`; }).catch(() => {});
-
+  // all of it before anything shows: what comes in later would push the list down under your finger
   const load = (offset, lim) => api("GET", `/api/v1/bans?offset=${offset}&limit=${lim}&` + filters.toString());
-  let data;
-  try { data = await load((page - 1) * limit, limit); } catch (e) { box.replaceChildren(failed(e)); return; }
+  const total = (s) => api("GET", `/api/v1/bans?offset=0&limit=1&state=${s}` + (s === "banned" ? "" : "&hours=720")).then((x) => x.total);
+  let data, totals, hits;
+  try {
+    [data, totals, hits] = await Promise.all([load((page - 1) * limit, phone() ? Math.max(limit, mem.rows || 0) : limit),
+      Promise.all(["banned", "ended", "pardoned"].map(total)).catch(() => null),
+      state === "banned" && !narrowed && page === 1 ? protectedHits().catch(() => null) : null]);
+  } catch (e) { box.replaceChildren(failed(e)); return; }
+  if (totals) {
+    const [b, e, p] = totals.map(num);
+    stateSeg.firstChild.textContent = "Banned " + b;
+    sub.textContent = `${b} banned · ${e} ended and ${p} pardoned in the last 30 days`;
+  }
+  if (hits) box.before(hits);
   const exportHref = "/api/v1/bans?export=csv&" + filters.toString();
   const when2 = (b) => state === "pardoned" ? b.unbanned : state === "ended" ? b.expires : b.created;
   const endsCell = (b) => state === "banned" ? ends(b.expires) : state === "ended" ? "ended " + when(b.expires) : "pardoned " + when(b.unbanned);
@@ -221,13 +234,12 @@ export default async function bans(main, r) {
         el("td", { class: "muted nowrap" }, endsCell(b)),
         el("td", { class: "nowrap" }, num(b.blocked))))))),
     pager({ total: data.total, offset: data.offset, limit, list: "Bans", exportHref,
-      onPage: (p) => { const n = new URLSearchParams(q); p > 1 ? n.set("page", p) : n.delete("page"); go("bans", n); },
-      onRows: async (n) => { await setPref("rowsBans", n); go("bans", query(q, keys)); } }));
+      onPage: (p) => goPage("bans", p), onRows: async (n) => { await setPref("rowsBans", n); goPage("bans", 1); } }));
 
-  const mrow = (b) => el("a", { href: "#/address/" + encodeURIComponent(addr(b.network)), class: "li", style: "color: var(--tx); align-items: flex-start; flex-wrap: nowrap" },
-    el("div", { class: "col", style: "gap: 4px; flex: 1; min-width: 0" }, el("span", { class: "mono", style: "font-weight: 600" }, addr(b.network)),
-      el("span", { class: "small muted" }, place(owner(b), netWord(b)) || "owner unknown"), el("span", { class: "small wrap" }, banKind(b), " ", b.reason || b.note)),
-    el("div", { class: "col small muted", style: "gap: 4px; text-align: right" }, el("span", {}, when(when2(b))), el("span", {}, state === "banned" ? ends(b.expires).replace(/^in /, "") : "")));
+  const mrow = (b) => el("a", { href: addrHref(b.network), class: "li ban", style: "color: var(--tx)" },
+    el("span", { class: "mono wrap", style: "font-weight: 600" }, addr(b.network)), el("span", { class: "small muted" }, when(when2(b))),
+    el("span", { class: "small muted" }, place(owner(b), netWord(b)) || "owner unknown"), el("span", { class: "small muted" }, state === "banned" ? ends(b.expires).replace(/^in (.*)/, "$1 left") : ""),
+    el("span", { class: "small wrap" }, banKind(b), " ", b.reason || b.note));
   const list = el("section", { "aria-label": "Bans", class: "card mob", style: "flex-direction: column" }, data.items.map(mrow));
   let shown = data.items.length, offset = data.offset;
   const moreBtn = () => showMore(shown, data.total - offset, async () => {
@@ -235,11 +247,11 @@ export default async function bans(main, r) {
       const next = await load(offset + shown, limit);
       list.lastChild?.remove();
       list.append(...next.items.map(mrow));
-      shown += next.items.length;
+      mem.rows = shown += next.items.length; // for when you come back
       const m = moreBtn(); if (m) list.append(m);
     } catch (e) { toast(e.message, true); }
-  }, () => { const n = new URLSearchParams(q); n.set("page", Math.floor((offset + shown) / limit) + 1); go("bans", n); });
+  }, () => goPage("bans", Math.floor((offset + shown) / limit) + 1, true));
   const m = moreBtn(); if (m) list.append(m);
-  if (offset) list.append(pager({ total: data.total, offset, limit, list: "Bans", onPage: (p) => { const n = new URLSearchParams(q); n.set("page", p); go("bans", n); }, onRows: async (n) => { await setPref("rowsBans", n); go("bans", filters); } }));
+  if (offset) list.append(pager({ total: data.total, offset, limit, list: "Bans", onPage: (p) => goPage("bans", p, true) }));
   box.replaceChildren(...(state === "banned" && narrowed ? [unbanAll(data.total, filters, again)] : []), table, list);
 }

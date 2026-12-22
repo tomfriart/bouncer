@@ -20,31 +20,33 @@ a{color:var(--ac);text-decoration:none}a:hover{text-decoration:underline}.muted{
 @keyframes blip{0%{background:#4C8DFF;box-shadow:0 0 0 0 rgba(76,141,255,.85)}35%{background:#4C8DFF;box-shadow:0 0 0 7px rgba(76,141,255,0)}100%{background:#2EA55B;box-shadow:0 0 0 0 rgba(76,141,255,0)}}
 .meter{height:8px;background:var(--sf2);border-radius:4px;overflow:hidden}.meter>i{display:block;height:100%;border-radius:4px}
 .bar{display:block;height:8px;border-radius:4px;background:var(--ac)}.kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px}.kv dt{font-size:12px;color:var(--tx2)}.kv dd{margin:2px 0 0}
-.mob{display:none!important}.savebar{bottom:16px}
+.mob{display:none!important}
 @media (prefers-reduced-motion:reduce){.d-new{animation:none}}
-@media (max-width:760px){.shell{flex-direction:column}.desk{display:none!important}.mob{display:flex!important}.main{padding:16px 16px 104px;gap:16px}.g3,.g2,.split{grid-template-columns:minmax(0,1fr)}.g4{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.hd{padding:12px 14px}.li{padding:12px 14px}.pad{padding:14px}h1{font-size:21px}.kv{grid-template-columns:minmax(0,1fr)}.savebar{bottom:84px;align-self:stretch!important;justify-content:space-between}}
+@media (max-width:760px){.shell{flex-direction:column}.desk{display:none!important}.mob{display:flex!important}.g3,.g2,.split{grid-template-columns:minmax(0,1fr)}.g4{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.hd{padding:12px 14px}.li{padding:12px 14px}.pad{padding:14px}h1{font-size:21px}}
 
 /* the page's own parts */
 html,body{background:var(--bg)}
 .app.auto{color-scheme:light dark}.app.dark{color-scheme:dark}
 @media (prefers-color-scheme:dark){.app.auto{--teal:#5EC9BC;--violet:#C3A6FF;--bg:#0C1015;--sf:#141A21;--sf2:#1B232C;--ln:#252E39;--ln2:#36414E;--tx:#E7EBF0;--tx2:#A0AAB8;--ac:#86AAFF;--acs:#1A2945;--acx:#0C1015;--bad:#FF8E85;--bads:#3B1B1A;--warn:#F3C35E;--warns:#33270E;--ok:#72D696;--oks:#112E1D;--nav:#10151B;--sh:none}}
 :focus-visible{outline:2px solid var(--ac);outline-offset:2px}
-.side{position:sticky;top:0;height:100vh;overflow-y:auto}
+.side{position:sticky;top:0;height:100vh;overflow-y:auto;box-sizing:border-box;width:calc(224px + max(12px,env(safe-area-inset-left)));padding:18px 12px 18px max(12px,env(safe-area-inset-left));background:var(--nav);border-right:1px solid var(--ln);display:flex;flex-direction:column;gap:18px}
 .nvi{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border-radius:8px;font-size:14px;color:var(--tx)}
 .nvi:hover{text-decoration:none;background:var(--sf2)}.nvi[aria-current=page]{background:var(--acs);color:var(--ac);font-weight:600}
 .nvi .old{font-size:11px;color:var(--tx2);font-weight:500}
 .tab{display:flex;flex-direction:column;align-items:center;gap:2px;min-width:64px;min-height:48px;justify-content:center;font-size:11.5px;font-weight:600;border-radius:8px;color:var(--tx2)}
 .tab[aria-current=page]{color:var(--ac)}.tab:hover{text-decoration:none}
-.mhead{position:sticky;top:0;z-index:4}
-.tabs{position:fixed;left:0;right:0;bottom:0;z-index:5;background:var(--nav);border-top:1px solid var(--ln);justify-content:space-around;padding:6px 4px 10px}
+.mhead{position:sticky;top:0;z-index:4;align-items:center;gap:6px 8px;padding:max(10px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) 10px max(16px,env(safe-area-inset-left));background:var(--nav);border-bottom:1px solid var(--ln)}
+.tabs{position:fixed;left:0;right:0;bottom:0;z-index:5;box-sizing:border-box;height:var(--bar);background:var(--nav);border-top:1px solid var(--ln);justify-content:space-around;align-items:flex-start;padding:6px max(4px,env(safe-area-inset-right)) 0 max(4px,env(safe-area-inset-left))}
 .pager{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;border-top:1px solid var(--ln)}
 .pager .in{min-height:32px;padding:0 8px}.pager input.in{width:64px}
 .empty{padding:28px 18px;text-align:center;color:var(--tx2)}
 .toast{position:fixed;right:20px;bottom:20px;z-index:20;max-width:420px;background:var(--tx);color:var(--bg);border-radius:10px;padding:10px 14px;box-shadow:0 8px 24px rgba(0,0,0,.25);font-size:14px}
 .toast.err{background:var(--bad);color:#fff}
 /* a settings page with changes not saved: the toast sits above its save bar */
-.app:has(.savebar.on) .toast{bottom:76px}
-@media (max-width:760px){.toast{left:12px;right:12px;bottom:84px}.app:has(.savebar.on) .toast{bottom:140px}.seg button{min-height:44px}.side{position:static;height:auto}}
+.savebar{bottom:16px}.app:has(.savebar.on) .toast{bottom:76px}
+/* drawing the next screen takes long: this one dims until it is there */
+#main{transition:opacity .15s}#main[aria-busy=true]{opacity:.55}
+@media (prefers-reduced-motion:reduce){#main{transition:none}}
 dialog{border:1px solid var(--ln);border-radius:12px;background:var(--sf);color:var(--tx);padding:0;max-width:min(520px,calc(100vw - 24px))}
 dialog::backdrop{background:rgba(0,0,0,.45)}
 .wrap{overflow-wrap:anywhere}.nowrap{white-space:nowrap}
@@ -54,9 +56,25 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 #main:focus{outline:none}
 [hidden]{display:none!important}
 
-/* a chart's info box, and the bar it is about */
-.tip{position:absolute;top:6px;z-index:2;min-width:170px;max-width:260px;background:var(--sf);border:1px solid var(--ln2);border-radius:8px;padding:8px 10px;box-shadow:0 4px 14px rgba(16,24,40,.16);pointer-events:none}
+/* rows of cards: what is in them, in columns. On a phone they take two short lines (below) */
+.act .kind{width:116px;justify-content:center;box-sizing:border-box}.act .ip{flex:0 0 140px;overflow-wrap:anywhere}.act .what{flex:1 1 220px;overflow-wrap:anywhere}.act .worth{width:64px}
+.logtabs .says{margin-top:6px}.line .at{width:92px}.facts{gap:10px}.ev .at{width:var(--at,44px)}.ev .ip{flex:0 0 var(--ip,128px);overflow-wrap:anywhere}.ev .what{flex:1 1 var(--what,200px)}.need .wrap{flex:1 1 260px}
+.log{flex-wrap:nowrap}.log .says{flex:1;min-width:0;text-align:right}
+.lg{gap:10px;padding-top:7px;padding-bottom:7px}.lg button{flex:1 1 260px;min-height:32px;padding:4px 0;margin:0;border:0;background:none;color:inherit;font:inherit;text-align:left;overflow-wrap:anywhere;cursor:pointer}
+.to{justify-content:space-between;flex-wrap:nowrap}.to:hover{text-decoration:none}.to svg{color:var(--tx2);flex:none}
+.top{justify-content:space-between;align-items:flex-end}.tools{gap:10px}.filters,.svc{display:contents}.btn.on{background:var(--acs);border-color:var(--ac);color:var(--ac)}
+.solo{align-self:flex-start}.check{min-height:32px}.most{gap:8px}.rest{cursor:pointer}
+.lens{gap:14px 16px;grid-template-columns:repeat(auto-fit,minmax(max(190px,(100% - 33px)/3),1fr))}
+.in.ta{padding:8px 12px;min-height:0;resize:vertical;width:100%;font:13px/1.5 'JetBrains Mono',ui-monospace,monospace}.in.s{min-height:34px}.strikes{min-width:600px}
+
+/* a chart: finger or mouse, up and down still scrolls the page */
+.chart{position:relative;container-type:inline-size}.plot{cursor:pointer;touch-action:pan-y}
+.charthead{gap:8px 14px}.charthead>:first-child{flex:1;min-width:0}.charthead .legend{order:3;flex-basis:100%}
+.dates{display:grid;white-space:nowrap}.dates>span{display:flex;justify-content:center}.dates>.end{justify-content:flex-end}.dates>.few{visibility:hidden}
+/* its info box, and the bar it is about */
+.tip{position:absolute;top:6px;z-index:2;box-sizing:border-box;min-width:170px;max-width:260px;background:var(--sf);border:1px solid var(--ln2);border-radius:8px;padding:8px 10px;box-shadow:0 4px 14px rgba(16,24,40,.16);pointer-events:none}
 .cbar.on{background:var(--sf2);border-radius:4px}
+@container (max-width:560px){.dates>.many{visibility:hidden}.dates>.few{visibility:visible}.chart .tip{position:static;grid-column:1/-1;max-width:none;box-shadow:none;margin-top:4px}}
 
 /* the world map: b1-b4 more bans, k0-k4 more blocked tries, darker (in the dark: lighter) is more */
 .app{--land:#E3E7EC;--b1:#F5C6C1;--b2:#E58A82;--b3:#C8463E;--b4:#7C160F;--k0:#E4EBFB;--k1:#BCCEF6;--k2:#7FA1EB;--k3:#3C69D0;--k4:#14388F;--letin:#3FA266}
@@ -65,7 +83,55 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 .map{position:relative}.map svg{display:block;width:100%;height:auto;aspect-ratio:874/432;touch-action:manipulation}
 .map path,.map circle{stroke:var(--sf);stroke-width:.6;cursor:pointer}.map circle{stroke-width:1}
 .map .over{pointer-events:none}.map .over>*{stroke:var(--tx);stroke-width:1.6}
-.map .tip{top:auto;min-width:200px;box-sizing:border-box}
+.map .tip{top:auto;min-width:200px}
 .bymap{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,2fr);gap:24px;align-items:start}
 .mrow{padding:5px 8px;margin:0 -8px;border-radius:8px}.mrow.on{background:var(--sf2)}
 @media (max-width:760px){.bymap{grid-template-columns:minmax(0,1fr);gap:16px}.map .tip{position:static;max-width:none;box-shadow:none;margin-top:8px}}
+
+/* a phone. --bar: how high the menu at the bottom is, with the room a phone asks for under it */
+:root{--bar:calc(55px + max(10px,env(safe-area-inset-bottom)))}
+@media (max-width:760px){
+html{scroll-padding:76px 0 calc(var(--bar) + 12px)}
+.main{padding:16px max(16px,env(safe-area-inset-right)) calc(var(--bar) + 32px) max(16px,env(safe-area-inset-left));gap:16px}
+.toast{left:12px;right:12px;bottom:calc(var(--bar) + 12px)}.savebar{bottom:calc(var(--bar) + 12px);align-self:stretch!important;justify-content:space-between}.app:has(.savebar.on) .toast{bottom:calc(var(--bar) + 80px)}
+/* a list: its title with what you can do beside it, one line of search and filters, then the rows */
+.top{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 12px}.top>.col{display:contents}.top p{grid-area:2/1/auto/3}.top>:last-child{grid-area:1/2}
+.tools{display:grid;grid-template-columns:minmax(0,1fr) auto}.tools>.seg{grid-column:1/-1}
+.filters{display:none;grid-column:1/-1}.filters.open{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.li{gap:6px 12px}
+.act,.ev,.need{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:baseline}
+.act{grid-template-columns:auto minmax(0,1fr) auto}.act .ip{grid-area:1/1/auto/3;font-weight:600;padding-right:46px}.act .kind{grid-area:2/1;width:auto;background:none;padding:0;font-weight:400}.act .what{grid-area:2/2}.act .worth{grid-area:2/3;width:auto;justify-self:end}.act>.chip:not(.kind){grid-area:1/2/auto/4;justify-self:end}
+.ev .ip{grid-area:1/1;font-weight:600}.ev .what{grid-area:2/1}.ev .at{grid-area:2/2;width:auto;justify-self:end;font-size:12px}.ev .chip{grid-area:1/2;justify-self:end}
+.need{align-items:center;gap:8px 12px}.need .chip{grid-area:1/1;justify-self:start}.need .btn{grid-area:1/2}.need .wrap{grid-area:2/1/auto/3}
+.log{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 10px}.log .says{display:contents}.log .why{grid-area:2/2/auto/4;text-align:left}
+.lg{gap:0 10px}.back{font-size:15px}.line{gap:4px 10px;justify-content:space-between}.line .at{width:auto}.line>.wrap{flex-basis:100%}.file>.nowrap{margin-left:20px}
+.hd:has(>.facts){display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px}.facts{display:contents}.facts>:first-child{grid-area:2/1}.facts>.btn{grid-area:1/2/3/3}
+.svc{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.ban{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:baseline}.ban>:nth-child(2n){text-align:right;white-space:nowrap}.ban>:last-child{grid-column:1/-1}
+/* a choice of a few: it fills its line, and its words stay whole */
+.seg{max-width:100%;box-sizing:border-box}.seg button{flex:1 1 auto;padding:0 10px;white-space:nowrap}header>.seg{flex:1 1 100%}header>.seg button{padding:0 3px;min-width:min(40px,11vw)}
+.hd:has(.seg){flex-wrap:wrap}.hd>.seg{flex:1 1 auto}
+/* the logs, as a row of tabs; how the one you see is doing stands in its card */
+.logtabs{display:flex;flex-wrap:wrap;gap:8px}.logtabs>.card{flex:1 1 auto;display:flex;align-items:center;justify-content:center;min-height:44px;padding:0 10px}.logtabs .says{display:none}
+/* settings: tables as blocks, a length on a line of its own */
+.stack{min-width:0}.stack,.stack tbody,.stack td{display:block}.stack thead{position:absolute;clip-path:inset(50%)}
+.stack tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 12px;padding:14px;border-bottom:1px solid var(--ln)}.stack tr:last-child{border-bottom:0}
+.stack td{padding:0;border:0;min-width:0}.stack td:first-child{grid-column:1/-1}.stack .in{width:100%;padding:0 8px}
+.stack td[data-label]::before{content:attr(data-label);display:block;margin-bottom:4px;font-size:12px;color:var(--tx2)}.stack td:first-child::before{content:none}
+.exact td:first-child{display:none}.exact td:nth-child(2){order:1;grid-column:span 2;font-weight:600}.exact td:nth-child(6){order:2;text-align:right}.exact td:nth-child(n+3){order:3}.exact td:nth-child(6){order:2}.exact td:nth-child(2)::before,.exact td:nth-child(6)::before{content:none}
+.exact tr[data-group]::before{content:attr(data-group);grid-column:1/-1;font-size:12px;font-weight:600;color:var(--tx2);margin-bottom:-4px}
+.lens{grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))}.lens label.f{flex-direction:row;align-items:center;justify-content:space-between}.lens .len{flex:0 0 200px}
+.most{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px 12px}
+.links{gap:0 18px;padding-top:4px;padding-bottom:4px}
+.pager{padding:10px 14px}
+}
+/* under a finger: a text field of 16 px is not zoomed in on, and what you press is big enough */
+@media (max-width:760px),(pointer:coarse){
+.in,.in.ta{font-size:16px}.in,.in.s,.pager .in{min-height:44px}.in.ta{min-height:0}
+.btn,.seg button{min-height:44px;min-width:44px}.btn.s{min-height:40px;min-width:44px;flex-shrink:0}.pager .btn.s{min-height:44px}
+.check,.links a,.solo{min-height:44px}.links a,.solo{display:inline-flex;align-items:center}.solo{margin:-10px 0}
+.hd a:not(.btn),h2 a,.kv a,.hit a{padding:13px 8px;margin:-13px -8px}
+.counts .chip{border:7px solid transparent;margin:-7px;padding:3px 11px;background-clip:padding-box;font-size:13px}
+.rest{padding:12px 0;margin:-6px 0}summary.line{padding:12px 0;margin:-12px 0}.lg button{min-height:40px}
+}
+@media (max-width:350px){.mhead .word{display:none}header>.seg button{font-size:12px;padding:0 1px}.dates{font-size:11px}}

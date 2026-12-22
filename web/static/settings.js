@@ -1,6 +1,6 @@
 // Settings: one page per part, each saves on its own. #/settings/<page>
-import { el, api, toast, num, plural, when, go, confirmDo, loading, failed, addr, leave } from "./lib.js";
-import { settingsForm, segIn, numIn, listIn, lines, check, head } from "./settings-kit.js";
+import { el, api, toast, num, plural, when, go, confirmDo, loading, failed, addr, leave, reload } from "./lib.js";
+import { settingsForm, segIn, numIn, listIn, lines, check, head, stack } from "./settings-kit.js";
 import { detection, traps } from "./settings-detect.js";
 import { learned } from "./settings-learned.js";
 import { lenWords, nth, units, unitWord, splitLength, toMinutes, mostOf } from "./words.js";
@@ -35,7 +35,7 @@ export default async function settings(main, r) {
   const warn = (e) => { if (f.dirty()) e.preventDefault(); };
   window.addEventListener("beforeunload", warn);
   leave.dirty = f.dirty; // and moving to another screen or settings page too
-  return () => { window.removeEventListener("beforeunload", warn); leave.dirty = null; };
+  return () => { window.removeEventListener("beforeunload", warn); if (leave.dirty === f.dirty) leave.dirty = null; }; // the next one can have set its own
 }
 
 // put sends a settings change and says what it did
@@ -61,7 +61,7 @@ async function enforcement() {
       await api("PUT", "/api/v1/modes", { scope: "all", mode: to });
       toast(to === "off" ? "Turned off. The firewall table is removed." : to === "watch" ? "Watching: nothing is banned." : "Enforcing: bans what it finds.");
       f.rebase();
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
+      reload();
     };
     if (to === "off") confirmDo("Turn bouncer off? Its firewall table is removed: no bans, no blocklists and no country blocking until you turn it on again.", "Turn off", () => apply().catch((e) => toast(e.message, true)));
     else if (to === "enforce") confirmDo("Start enforcing? The rules start banning addresses right away.", "Enforce", () => apply().catch((e) => toast(e.message, true)));
@@ -74,7 +74,7 @@ async function enforcement() {
     el("section", { class: "card", "aria-labelledby": "enh" }, head("enh", "Everything", "One switch for all of bouncer. Each rule and each service has its own too; the strictest one applies."),
       el("div", { class: "li" }, el("div", { class: "col", style: "gap: 4px; flex: 1 1 260px" }, what,
         all.since ? el("span", { class: "small muted" }, "Since " + when(all.since)) : null), seg),
-      el("div", { class: "li small" }, el("a", { href: "#/settings/detection" }, "Rules for uncertain evidence"),
+      el("div", { class: "li small links" }, el("a", { href: "#/settings/detection" }, "Rules for uncertain evidence"),
         el("a", { href: "#/settings/traps" }, "Rules for certain evidence"), el("a", { href: "#/services" }, "Services"))),
     el("section", { class: "card pad col", "aria-labelledby": "rmh" },
       el("h2", { id: "rmh" }, "Remove bouncer"),
@@ -110,7 +110,7 @@ async function lengths() {
     show(min);
     const minutes = () => toMinutes(n.value, unit.value);
     f.field(key, () => String(minutes()), (v) => show(Number(v)));
-    return { key, n, minutes, box: el("label", { class: "f" }, name, el("span", { class: "row", style: "gap: 6px; flex-wrap: nowrap" }, n, unit)) };
+    return { key, n, minutes, box: el("label", { class: "f" }, name, el("span", { class: "row len", style: "gap: 6px; flex-wrap: nowrap" }, n, unit)) };
   });
   // the browser says it at the field when you save, like its other checks
   const order = () => times.forEach((x, i) => x.n.setCustomValidity(i && x.minutes() < times[i - 1].minutes() ? `At least as long as the ${nth(i)} time.` : ""));
@@ -123,26 +123,27 @@ async function lengths() {
   const days = (k, label) => {
     ins[k] = numIn(s[k], label, 1, 3650);
     f.field(k, () => ins[k].value, (v) => { ins[k].value = v; });
-    return el("span", { class: "row", style: "gap: 6px; flex-wrap: nowrap" }, ins[k], el("span", { class: "small muted" }, "days"));
+    return el("span", { class: "row", style: "gap: 6px; flex-wrap: nowrap" }, ins[k], el("span", { class: "small muted desk" }, "days"));
   };
   const esc = check("These bans end, and last longer each time an address comes back", s.escalate);
   f.field("escalate", () => String(esc.cb.checked), (v) => { esc.cb.checked = v === "true"; endState(); });
   const endState = () => { for (const i of Object.values(ins)) i.disabled = !esc.cb.checked; };
   esc.cb.addEventListener("change", endState);
-  const table = el("table", { class: "t", style: "min-width: 600px" },
+  const inDays = (k, label, n) => el("td", { "data-label": `Strike ${n}, days` }, days(k, label));
+  const table = stack(el("table", { class: "t strikes" },
     el("thead", {}, el("tr", {}, el("th", { scope: "col", style: "width: 34%" }, "Network"), ["Strike 1", "Strike 2", "Strike 3"].map((h) => el("th", { scope: "col", style: "width: 22%" }, h)))),
     el("tbody", {},
       el("tr", {}, el("td", {}, el("b", {}, "Home and mobile"), el("div", { class: "small muted" }, "people may share it later")),
-        el("td", {}, days("homeFirstDays", "Home strike 1 days")), el("td", {}, days("homeSecondDays", "Home strike 2 days")), el("td", { class: "muted small" }, "as strike 2")),
+        inDays("homeFirstDays", "Home strike 1 days", 1), inDays("homeSecondDays", "Home strike 2 days", 2), el("td", { class: "muted small" }, "as strike 2")),
       el("tr", {}, el("td", {}, el("b", {}, "Hosting"), el("div", { class: "small muted" }, "servers, clouds, VPNs")),
-        el("td", {}, days("firstDays", "Hosting strike 1 days")), el("td", {}, days("secondDays", "Hosting strike 2 days")), el("td", {}, el("span", { class: "small", style: "font-weight: 600" }, "for good"))),
+        inDays("firstDays", "Hosting strike 1 days", 1), inDays("secondDays", "Hosting strike 2 days", 2), el("td", {}, el("span", { class: "small", style: "font-weight: 600" }, "for good"))),
       el("tr", {}, el("td", {}, el("b", {}, "A range (/24)"), el("div", { class: "small muted" }, "bans under a day don't count towards it")),
-        el("td", {}, el("span", { class: "small" }, "as home")), el("td", { class: "muted small" }, "same"), el("td", { class: "muted small" }, "same"))));
+        el("td", {}, el("span", { class: "small" }, "as home")), el("td", { class: "muted small" }, "same"), el("td", { class: "muted small" }, "same")))));
   endState();
   f.form.append(
     el("section", { class: "card", "aria-labelledby": "unc" },
       head("unc", "Uncertain evidence", `Counts that add up, like many different unknown names. A mistake costs a person ${least}; a bot that keeps coming back climbs.`),
-      el("div", { class: "pad g3", style: "gap: 14px 16px; grid-template-columns: repeat(auto-fit, minmax(max(190px, (100% - 33px) / 3), 1fr))" }, times.map((x) => x.box)), // three in a row, fewer where they don't fit
+      el("div", { class: "pad g3 lens" }, times.map((x) => x.box)), // three in a row, fewer where they don't fit
       el("div", { class: "li small muted" }, "Starts over after 30 quiet days. With no clear sign either way, bouncer asks you in Review before a ban of a day or longer.")),
     el("section", { class: "card", "aria-labelledby": "cer" },
       head("cer", "Certain evidence", "One is enough, like asking for /.env. Each new ban of the same address is the next strike."),
@@ -218,7 +219,7 @@ async function alerts() {
     el("span", { class: "muted", style: "flex: 1 1 200px" }, state),
     set ? [el("button", { type: "button", class: "btn s", onclick: () => act("/api/v1/notify/summary", ch, `Sent the summary of the last 24 hours to ${name[ch]}.`) }, "Send the summary now"),
       el("button", { type: "button", class: "btn s d", onclick: () => confirmDo(`Remove the ${name[ch]} alert address?`, "Remove", async () => {
-        try { await api("PUT", "/api/v1/notify", ch === "ntfy" ? { ntfyURL: "", ntfyToken: "" } : { discordURL: "" }); toast("Removed."); f.rebase(); window.dispatchEvent(new HashChangeEvent("hashchange")); } catch (e) { toast(e.message, true); }
+        try { await api("PUT", "/api/v1/notify", ch === "ntfy" ? { ntfyURL: "", ntfyToken: "" } : { discordURL: "" }); toast("Removed."); f.rebase(); reload(); } catch (e) { toast(e.message, true); }
       }) }, "Remove")] : null);
   const test = async () => {
     const chans = ["discord", "ntfy"].filter((c) => n[c]);
@@ -232,7 +233,7 @@ async function alerts() {
       discord.box, channel("discord", n.discord, n.discord ? "The Discord webhook is set up." : "Discord is not set up."),
       ntfy.box, token.box, channel("ntfy", n.ntfy, n.ntfy ? `ntfy is set up (${n.ntfyHost}${n.ntfyToken ? ", with a token" : ""}).` : "ntfy is not set up."),
       el("fieldset", { style: "border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px" },
-        el("legend", { class: "small", style: "font-weight: 600; margin-bottom: 8px" }, "Also send a message when"), upd.box))));
+        el("legend", { class: "small", style: "font-weight: 600; margin-bottom: 8px; padding: 0" }, "Also send a message when"), upd.box))));
   return f;
 }
 
@@ -245,8 +246,8 @@ async function logs() {
     if (ch.has("scanBurst")) body.scanBurst = Number(burst.value);
     await putSettings(body, "port scan logging");
   });
-  const rate = numIn(s.scanRate, "Connections a minute per address", 1, 1000, { style: "min-height: 32px" });
-  const burst = numIn(s.scanBurst, "Burst", 1, 5000, { style: "min-height: 32px" });
+  const rate = numIn(s.scanRate, "Connections a minute per address", 1, 1000, { class: "in n s" });
+  const burst = numIn(s.scanBurst, "Burst", 1, 5000, { class: "in n s" });
   f.field("scanRate", () => rate.value, (v) => { rate.value = v; });
   f.field("scanBurst", () => burst.value, (v) => { burst.value = v; });
   const size = (b) => b >= 1 << 30 ? (b / (1 << 30)).toFixed(1) + " GB" : b >= 1 << 20 ? (b / (1 << 20)).toFixed(1) + " MB" : b >= 1024 ? Math.round(b / 1024) + " kB" : num(b) + " B";
@@ -256,14 +257,14 @@ async function logs() {
       head("lgh", "Logs read", "Where bouncer finds its evidence. Which files are read comes from the container's settings.", el("a", { class: "btn s", href: "#/logs" }, "Open logs")),
       (sum.sources || []).map((src) => {
         const l = lightOf(src, sum.now), file = byName[src.name];
-        return el("div", { class: "li", style: "align-items: flex-start" },
+        return el("div", { class: "li file", style: "align-items: flex-start" },
           el("span", { class: l.cls, style: "margin-top: 6px" }), el("span", { class: "visually-hidden" }, l.state),
           el("div", { class: "col", style: "gap: 2px; flex: 1 1 220px; min-width: 0" }, el("b", { class: "mono" }, src.name),
             el("span", { class: "small muted wrap" }, l.why), file?.error ? el("span", { class: "small", style: "color: var(--bad)" }, file.error) : null),
           file ? el("span", { class: "small muted nowrap" }, el("span", { class: "mono" }, file.file), " · " + size(file.total)) : null);
       })),
     el("section", { class: "card", "aria-labelledby": "psh" }, head("psh", "Port scan logging", "The firewall logs connections to closed ports. A limit keeps one busy address from filling the log."),
-      el("div", { class: "li small", style: "gap: 8px" }, "Log at most", rate, "connections a minute per address, in bursts of up to", burst)));
+      el("div", { class: "li small most" }, el("span", {}, "Log at most"), rate, el("span", {}, "connections a minute per address, in bursts of up to"), burst)));
   return f;
 }
 
@@ -317,7 +318,7 @@ async function newerDefaults() {
       el("button", { type: "button", class: "btn p", onclick: async () => {
         try {
           await putSettings(Object.assign({}, ...due.map((x) => x.set())), "the new values");
-          window.dispatchEvent(new HashChangeEvent("hashchange"));
+          reload();
         } catch (e) { toast(e.message, true); }
       } }, "Use the new values")));
   return box;

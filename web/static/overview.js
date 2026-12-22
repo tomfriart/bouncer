@@ -1,5 +1,6 @@
-import { el, api, num, when, ago, addr, addrHref, resultChip, card, searchIcon, loading, failed, go } from "./lib.js";
+import { el, api, num, when, ago, addr, addrHref, resultChip, card, searchIcon, loading, failed, go, asTyped } from "./lib.js";
 import { modeOf, lightOf } from "./app.js";
+import { fill, selecting } from "./move.js";
 import { needsYou } from "./words.js";
 
 const kindWords = { probe: "probe", exploit: "exploit string", agent: "scanner tool", nohost: "unknown name", trapname: "trap name", web: "web error", login: "failed login", scan: "port knock", ssh: "SSH" };
@@ -12,7 +13,7 @@ export const eventLine = (e) => e.kind === "scan" ? "closed port " + e.detail : 
 const looksLikeAddr = (t) => /^[0-9.]+(\/\d+)?$/.test(t) && t.split(".").length === 4 || /^[0-9a-f:]+(\/\d+)?$/i.test(t) && t.includes(":");
 
 function finder() {
-  const input = el("input", { type: "search", "aria-label": "Find an address", placeholder: "Find an address, owner or country", style: "border: 0; outline: 0; background: transparent; color: var(--tx); font: inherit; flex: 1; min-width: 0" });
+  const input = el("input", { type: "search", "aria-label": "Find an address", placeholder: "Find an address, owner or country", ...asTyped, style: "border: 0; outline: 0; background: transparent; color: var(--tx); font: inherit; flex: 1; min-width: 0" });
   return el("form", { role: "search", class: "desk", onsubmit: (e) => {
     e.preventDefault();
     const t = input.value.trim();
@@ -35,19 +36,21 @@ export default async function overview(main) {
   const needs = el("div", { style: "display: contents" }), today = el("section", { "aria-label": "Today", class: "g4" });
   const live = el("div", {}, loading()), logs = el("div", {}), owners = el("div", {});
   main.append(head, needs, today, el("div", { class: "split" }, live, el("div", { class: "col", style: "gap: 16px" }, logs, owners)));
-  let lastDecision = 0;
+  let lastDecision = 0, protects = "";
+  const drawSub = () => { sub.textContent = [protects, lastDecision ? "last decision " + when(lastDecision) : ""].filter(Boolean).join(" · "); };
 
   async function draw() {
     const [s, ended] = await Promise.all([api("GET", "/api/v1/summary"),
       api("GET", "/api/v1/bans?offset=0&limit=1&state=ended&hours=24").then((x) => x.total).catch(() => null)]);
     const m = modeOf(s);
     const home = (s.home || []).find((h) => h.addrs && h.addrs.length);
-    sub.textContent = [home ? "Home connection " + home.addrs.join(", ") + " is protected" : m.note, lastDecision ? "last decision " + when(lastDecision) : ""].filter(Boolean).join(" · ");
+    protects = home ? "Home connection " + home.addrs.join(", ") + " is protected" : m.note;
+    drawSub();
 
     const items = needsYou(s);
-    needs.replaceChildren(items.length ? el("section", { class: "card", "aria-labelledby": "needs", style: "border-color: var(--warn)" },
+    fill(needs, items.length ? el("section", { class: "card", "aria-labelledby": "needs", style: "border-color: var(--warn)" },
       el("div", { class: "hd" }, el("h2", { id: "needs" }, "Needs you"), el("span", { class: "chip c-warn" }, items.length)),
-      items.map(({ what, kind, say, href, label, main }) => el("div", { class: "li" },
+      items.map(({ what, kind, say, href, label, main }) => el("div", { class: "li need" },
         el("span", { class: "chip c-" + kind }, what), el("span", { class: "wrap", style: "flex: 1 1 260px" }, say),
         href ? el("a", { class: "btn s" + (main ? " p" : ""), href, rel: href.startsWith("http") ? "noopener" : null }, label) : null))) : "");
 
@@ -55,32 +58,33 @@ export default async function overview(main) {
     const tile = (label, value, note, href, good) => el(href ? "a" : "div", { class: "card pad", href, style: "color: var(--tx); text-decoration: none" },
       el("div", { class: "muted small" }, label), el("div", { style: "font-size: 28px; font-weight: 700; margin-top: 2px" }, num(value)),
       el("div", { class: "small" + (good ? "" : " muted"), style: good ? "color: var(--ok)" : null }, note));
-    today.replaceChildren(
+    fill(today,
       tile("Banned now", s.banned, num(s.newBans24h) + " new in 24 h" + (ended === null ? "" : " · " + num(ended) + " ended"), "#/bans", true),
       tile("Watching", s.watching, "evidence below 100", "#/activity?result=watching"),
       tile("Spared today", s.sparedToday, "people with bot evidence", "#/activity?result=spared"),
       tile("Dropped today", (d.ban || 0) + (d.country || 0) + (d.scan || 0), `${num(d.ban)} bans · ${num(d.country)} countries`, "#/stats"));
 
-    logs.replaceChildren(card("Logs read", el("a", { href: "#/logs", class: "small" }, "Open logs"),
+    fill(logs, card("Logs read", el("a", { href: "#/logs", class: "small" }, "Open logs"),
       (s.sources || []).map((src) => {
         const l = lightOf(src, s.now);
         const quiet = src.light === "green" && src.lastActivity && s.now - src.lastActivity > 3 * 3600;
-        return el("a", { class: "li", href: "#/logs/" + encodeURIComponent(src.name), title: l.why, style: "color: var(--tx); text-decoration: none; flex-wrap: nowrap" },
-          el("span", { class: l.cls }), el("span", { class: "visually-hidden" }, l.state + ":"), el("span", { class: "mono" }, src.name), el("span", { class: "sp" }),
-          el("span", { class: "small wrap" + (quiet ? "" : " muted"), style: (quiet ? "color: var(--warn); " : "") + "text-align: right; min-width: 0" },
-            quiet ? "no lines for " + ago(src.lastActivity, s.now) : (src.error || src.checkText || l.state) + " · " + (!src.lastActivity ? "no lines yet" : ago(src.lastActivity, s.now) === "now" ? "now" : ago(src.lastActivity, s.now) + " ago")));
+        const last = !src.lastActivity ? "no lines yet" : ago(src.lastActivity, s.now) === "now" ? "now" : ago(src.lastActivity, s.now) + " ago";
+        return el("a", { class: "li log", href: "#/logs/" + encodeURIComponent(src.name), title: l.why, style: "color: var(--tx); text-decoration: none" },
+          el("span", { class: l.cls }), el("span", { class: "visually-hidden" }, l.state + ":"), el("span", { class: "mono" }, src.name),
+          el("span", { class: "small wrap says" + (quiet ? "" : " muted"), style: quiet ? "color: var(--warn)" : null },
+            quiet ? el("span", { class: "why" }, "no lines for " + ago(src.lastActivity, s.now)) : [el("span", { class: "why" }, src.error || src.checkText || l.state), el("span", { class: "desk" }, " · "), el("span", { class: "nowrap" }, last)]));
       }), legend()));
   }
 
   async function drawLive() {
     try {
       const [a, dec] = await Promise.all([api("GET", "/api/v1/activity?offset=0&limit=8"), api("GET", "/api/v1/activity?limit=1").catch(() => null)]);
-      if (dec && dec.decisions && dec.decisions[0]) lastDecision = dec.decisions[0].time;
-      live.replaceChildren(card("Live", el("span", { class: "row", style: "gap: 6px" }, el("span", { class: "dot d-ok d-new", "aria-hidden": "true" }), el("a", { href: "#/activity", class: "small" }, "All activity")),
-        a.items.length ? a.items.map((e) => el("a", { class: "li", href: addrHref(e.ip), style: "color: var(--tx); text-decoration: none" },
-          el("span", { class: "mono muted", style: "width: 44px" }, when(e.time)),
-          el("span", { class: "mono", style: "flex: 0 0 128px; overflow-wrap: anywhere" }, addr(e.ip)),
-          el("span", { class: "wrap", style: "flex: 1 1 200px" }, kindWord(e.kind) + " · " + eventLine(e)),
+      if (dec && dec.decisions && dec.decisions[0]) { lastDecision = dec.decisions[0].time; drawSub(); }
+      fill(live, card("Live", el("span", { class: "row", style: "gap: 6px" }, el("span", { class: "dot d-ok d-new", "aria-hidden": "true" }), el("a", { href: "#/activity", class: "small" }, "All activity")),
+        a.items.length ? a.items.map((e) => el("a", { class: "li ev", href: addrHref(e.ip), style: "color: var(--tx); text-decoration: none" },
+          el("span", { class: "mono muted at" }, when(e.time)),
+          el("span", { class: "mono ip" }, addr(e.ip)),
+          el("span", { class: "wrap what" }, kindWord(e.kind) + " · " + eventLine(e)),
           resultChip(e.result, e.score))) : el("p", { class: "empty" }, "Nothing seen yet.")));
     } catch (e) { live.replaceChildren(failed(e)); }
   }
@@ -101,9 +105,7 @@ export default async function overview(main) {
     } catch (e) { owners.replaceChildren(failed(e)); }
   }
 
-  await drawLive();
-  try { await draw(); } catch (e) { main.append(failed(e)); }
-  drawOwners();
-  const t = setInterval(() => { drawLive(); draw().catch(() => {}); }, 10000);
+  await Promise.all([drawLive(), draw().catch((e) => { main.append(failed(e)); }), drawOwners()]);
+  const t = setInterval(() => { if (!selecting(main)) { drawLive(); draw().catch(() => {}); } }, 10000);
   return () => clearInterval(t);
 }

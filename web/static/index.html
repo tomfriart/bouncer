@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>bouncer</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="icon" href="/icon-32.png" sizes="32x32" type="image/png">
@@ -13,7 +13,7 @@
 <body class="app auto">
 <a class="skip" href="#main">Skip to content</a>
 <div class="shell">
-<aside class="side desk" aria-label="bouncer" style="width: 236px; box-sizing: border-box; background: var(--nav); border-right: 1px solid var(--ln); padding: 18px 12px; display: flex; flex-direction: column; gap: 18px">
+<aside class="side desk" aria-label="bouncer">
 <div class="row" style="gap: 10px; padding: 0 8px; flex-wrap: nowrap">
 <img src="/icon.svg" alt="" width="56" height="56" style="flex: none; border-radius: 12px">
 <div><div style="font-weight: 700; font-size: 16px">bouncer</div><div class="muted" style="font-size: 12px" id="version">…</div></div>
@@ -28,13 +28,12 @@
 <button type="button" role="radio" data-theme="light">Light</button><button type="button" role="radio" data-theme="dark">Dark</button><button type="button" role="radio" data-theme="auto">Auto</button>
 </div>
 </aside>
-<header class="mob mhead" style="align-items: center; gap: 10px; padding: 10px 12px 10px 16px; background: var(--nav); border-bottom: 1px solid var(--ln)">
+<header class="mob mhead">
 <img src="/icon.svg" alt="" width="26" height="26" style="flex: none; border-radius: 6px">
-<span style="font-weight: 700; font-size: 16px">bouncer</span>
+<span class="word" style="font-weight: 700; font-size: 16px">bouncer</span>
 <span id="modeMob"></span>
-<span class="sp"></span>
-<a href="#/logs" class="btn q" id="logsMob" style="gap: 5px; padding: 0 10px; min-height: 44px"></a>
-<button type="button" class="btn q" id="themeMob" aria-label="Switch between dark and light" style="min-height: 44px; width: 44px; padding: 0"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"></path></svg></button>
+<a href="#/logs" class="btn q" id="logsMob" style="gap: 5px; padding: 0 6px; min-height: 44px; margin-left: auto"></a>
+<button type="button" class="btn q" id="themeMob" aria-label="Switch between dark and light" style="min-height: 44px; width: 44px; padding: 0; flex: none"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"></path></svg></button>
 </header>
 <main class="main" id="main" tabindex="-1"></main>
 <nav class="mob tabs" aria-label="Main" id="navMob"></nav>

@@ -56,8 +56,14 @@ func TestPageScriptsImportWhatIsThere(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(scripts["map.js"], `import("./world.js")`) {
-		t.Error("the map is loaded only where it is shown")
+	// the map's shapes are big: Statistics fetches them when it is opened, and no script at the start
+	if !strings.Contains(scripts["stats.js"], `import("./world.js")`) {
+		t.Error("Statistics doesn't load the map")
+	}
+	for name, js := range scripts {
+		if regexp.MustCompile(`(?m)^import [^;]*"\./world\.js"`).MatchString(js) {
+			t.Errorf("%s loads the map with every page", name)
+		}
 	}
 	if n < 20 {
 		t.Errorf("found only %d imports", n)

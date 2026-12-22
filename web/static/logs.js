@@ -1,6 +1,7 @@
 import "./plainlog.js"; // the plain sentences (sets window.PlainLog)
-import { el, api, ago, agoText, num, chip, addrHref, prefs, setPref, go, loading, failed, toast, certainRules } from "./lib.js";
+import { el, api, ago, agoText, num, chip, addrHref, prefs, setPref, go, loading, failed, toast, certainRules, visit, asTyped, phone } from "./lib.js";
 import { lightOf, shell } from "./app.js";
+import { fill, selecting } from "./move.js";
 import { kindWord } from "./overview.js";
 
 const PlainLog = window.PlainLog;
@@ -60,18 +61,17 @@ export default async function logs(main, r) {
   if (!files.length) { box.replaceChildren(el("p", { class: "card empty" }, "bouncer reads no logs.")); return; }
   const name = [r.parts[1], p.logName].find((n) => files.some((f) => f.name === n)) || files[0].name;
 
-  const st = { lines: [], kinds: [], cc: {}, cursor: "", plain: p.logView !== "raw", follow: true, shown: STEP, open: new Set(), cache: new Map(), q: "", counted: false, polling: false };
+  const mem = visit.now;
+  const st = { lines: [], kinds: [], cc: {}, cursor: "", plain: p.logView !== "raw", follow: true, shown: Math.max(STEP, mem.rows || 0), open: new Set(), cache: new Map(), q: "", counted: false, polling: false, due: false };
   let stopped = false;
   const timers = [];
 
   // the logs, as tabs
-  const tabs = el("div", { role: "tablist", "aria-label": "Logs", class: "g4" });
+  const tabs = el("div", { role: "tablist", "aria-label": "Logs", class: "g4 logtabs" });
   const drawTabs = () => {
     const now = health.now || Date.now() / 1000;
     const srcs = Object.fromEntries((health.sources || []).map((s) => [s.name, s]));
-    const had = tabs.contains(document.activeElement) ? document.activeElement.id : "";
-    queueMicrotask(() => { if (had) document.getElementById(had)?.focus(); });
-    tabs.replaceChildren(...files.map((f) => {
+    fill(tabs, ...files.map((f) => {
       const on = f.name === name, src = srcs[f.name];
       const l = src ? lightOf(src, now) : { cls: "dot d-off", state: "not checked" };
       return el("button", { type: "button", role: "tab", id: "tab-" + f.name, "aria-selected": on, "aria-controls": "logpanel", tabindex: on ? 0 : -1, title: src ? l.why : null,
@@ -82,14 +82,15 @@ export default async function logs(main, r) {
         } },
       el("div", { class: "row", style: "gap: 8px; flex-wrap: nowrap" }, el("span", { class: l.cls }), el("span", { class: "mono", style: "font-weight: 600" }, f.name),
         el("span", { class: "visually-hidden" }, l.state)),
-      el("div", { class: "small", style: "margin-top: 6px" }, cardLine(src, now)));
+      el("div", { class: "small says" }, cardLine(src, now)));
     }));
+    says.replaceChildren(...cardLine(srcs[name], now)); // on a phone the tabs have only names
   };
   const pick = (n, focus) => {
     if (n === name) return;
     setPref("logName", n);
+    if (focus) document.getElementById("tab-" + n)?.focus();
     go("logs/" + n);
-    if (focus) setTimeout(() => document.getElementById("tab-" + n)?.focus(), 50);
   };
 
   // what the page should know about reading: stuck, or sites without a route
@@ -109,7 +110,7 @@ export default async function logs(main, r) {
 
   // the log
   const f = () => files.find((x) => x.name === name);
-  const sub = el("span", { class: "small muted" });
+  const sub = el("span", { class: "small muted" }), says = el("span", { class: "small mob" });
   const big = el("div", {});
   const drawSize = () => {
     const x = f();
@@ -141,21 +142,21 @@ export default async function logs(main, r) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } }, "Download");
   let typing;
-  const filter = el("input", { class: "in", type: "search", "aria-label": "Filter lines", placeholder: "Filter: address, name, path or status", autocomplete: "off", style: "flex: 1 1 240px",
+  const filter = el("input", { class: "in", type: "search", "aria-label": "Filter lines", placeholder: phone() ? "Address, name or path" : "Filter: address, name, path or status", autocomplete: "off", ...asTyped, style: "flex: 1 1 240px",
     oninput: (e) => { clearTimeout(typing); typing = setTimeout(() => { st.q = e.target.value.trim(); st.shown = STEP; drawLines(); }, 200); } });
   const counted = el("input", { type: "checkbox", style: "width: 18px; height: 18px; accent-color: var(--ac)", onchange: (e) => { st.counted = e.target.checked; st.shown = STEP; drawLines(); } });
   const list = el("div", { class: "mono", style: "font-size: 12.5px; line-height: 1.5", "aria-live": "off" }, loading());
   const fileName = f().file;
   const section = el("section", { id: "logpanel", role: "tabpanel", "aria-labelledby": "tab-" + name, class: "card" },
     el("div", { class: "hd", style: "flex-wrap: wrap" },
-      el("div", { class: "col", style: "gap: 2px; min-width: 0" }, el("h2", { class: "mono wrap" }, name + (fileName ? " · " + fileName : "")), sub),
+      el("div", { class: "col", style: "gap: 2px; min-width: 0" }, el("h2", { class: "mono wrap" }, name + (fileName ? " · " + fileName : "")), says, sub),
       el("div", { class: "row", style: "gap: 8px" }, seg, follow, download)),
     el("div", { class: "row", style: "gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--ln)" }, filter,
       el("label", { class: "row small", style: "gap: 6px; min-height: 44px" }, counted, "Only lines that counted")),
     list);
 
   const rotate = el("details", { class: "card pad" },
-    el("summary", { style: "cursor: pointer; font-weight: 600; min-height: 32px" }, "Rotate Traefik's log"),
+    el("summary", { class: "rest", style: "font-weight: 600", "data-keep": "rotate" }, "Rotate Traefik's log"),
     el("div", { class: "col", style: "gap: 10px; margin-top: 10px" },
       el("p", { class: "small" }, "Traefik writes its access log without end. Let the server's logrotate keep it small: save this as ", el("code", {}, "/etc/logrotate.d/traefik"),
         " on the server, with the path to your Traefik log folder. It rotates daily, or sooner once the log passes 100 MB when logrotate runs, and keeps 7 compressed copies. ",
@@ -188,10 +189,9 @@ export default async function logs(main, r) {
     const who = !g.ip ? null : mine.has(g.ip) ? el("span", { class: "muted", title: g.ip }, "you")
       : /^[\d.]+$|:/.test(g.ip) ? el("a", { href: addrHref(g.ip) }, marked(g.ip, re), country(g.ip) ? el("span", { class: "muted" }, " " + country(g.ip)) : null) : el("span", {}, marked(g.ip, re));
     return el("div", { class: "col", style: "gap: 0", "data-first": first },
-      el("div", { class: "li", style: "gap: 10px; padding-top: 7px; padding-bottom: 7px" + (g.parsed ? "" : "; color: var(--tx2)") },
+      el("div", { class: "li lg", style: g.parsed ? null : "color: var(--tx2)" },
         el("span", { class: "muted nowrap" }, hms(g.t)), who,
         el("button", { type: "button", "aria-expanded": open, title: open ? "Hide the raw line" : "Show the raw line", "data-k": first,
-          style: "flex: 1 1 260px; overflow-wrap: anywhere; text-align: left; background: none; border: 0; padding: 4px 0; margin: 0; color: inherit; font: inherit; cursor: pointer; min-height: 32px",
           onclick: () => { open ? st.open.delete(first) : st.open.add(first); drawLines(); } },
         marked(g.text, re), g.n > 1 ? el("span", { class: "muted" }, " ", more(g)) : null),
         g.tag ? el("span", { style: "color: " + tagColor(g) }, marked(g.tag, re)) : null,
@@ -217,16 +217,20 @@ export default async function logs(main, r) {
       if (re) idx = idx.filter((i) => hit(st.lines[i]));
       idx.reverse();
       rows = { total: idx.length, els: idx.slice(0, st.shown).map((i) =>
-        el("div", { class: "li", style: "padding-top: 5px; padding-bottom: 5px; white-space: pre-wrap; overflow-wrap: anywhere; display: block" }, marked(st.lines[i], re))) };
+        el("div", { class: "li", "data-first": st.lines[i], style: "padding-top: 5px; padding-bottom: 5px; white-space: pre-wrap; overflow-wrap: anywhere; display: block" }, marked(st.lines[i], re))) };
     }
-    // keep the keyboard where it was when lines come in
+    // keep the keyboard, and the line you are reading, where they were when lines come in
     const focused = list.contains(document.activeElement) ? document.activeElement.dataset.k : undefined;
+    const top = (x) => x.getBoundingClientRect().top, at = (first) => [...list.children].find((x) => x.dataset.first === first);
+    const reading = top(list) < 0 ? [...list.children].find((x) => x.getBoundingClientRect().bottom > 70 && x.dataset.first) : null, was = reading && top(reading);
     list.replaceChildren(...rows.els, rows.total > st.shown
       ? el("div", { class: "li", style: "justify-content: center; font-family: var(--sans, inherit)" },
-        el("button", { type: "button", class: "btn", style: "width: 100%", onclick: () => { st.shown += STEP; drawLines(); } }, `Show more (${num(rows.total - st.shown)} older)`))
+        el("button", { type: "button", class: "btn", style: "width: 100%", onclick: () => { mem.rows = st.shown += STEP; drawLines(); } }, `Show more (${num(rows.total - st.shown)} older)`))
       : ""); // null would show as a word here
     if (!rows.total) list.replaceChildren(el("p", { class: "empty", style: "font-family: inherit" }, st.q || st.counted ? "No line matches." : "No lines yet."));
-    if (focused !== undefined) [...list.querySelectorAll("button[data-k]")].find((b) => b.dataset.k === focused)?.focus();
+    if (focused !== undefined) [...list.querySelectorAll("button[data-k]")].find((b) => b.dataset.k === focused)?.focus({ preventScroll: true });
+    const still = reading && at(reading.dataset.first);
+    if (still) scrollBy(0, top(still) - was);
   }
 
   async function poll() {
@@ -242,8 +246,10 @@ export default async function logs(main, r) {
         st.kinds = st.kinds.concat(x.kinds || x.lines.map(() => "")).slice(-KEEP);
         st.lines = st.lines.concat(x.lines).slice(-KEEP);
         Object.assign(st.cc, x.countries || {});
-        if (st.follow) drawLines();
+        st.due = true;
       }
+      // while you read further down or select something, new lines wait: they would push it away
+      if (st.due && st.follow && list.getBoundingClientRect().top >= 0 && !selecting(list)) { st.due = false; drawLines(); }
     } catch { /* the dots show when bouncer doesn't answer */ } finally { st.polling = false; }
   }
 

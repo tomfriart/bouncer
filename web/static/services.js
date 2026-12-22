@@ -1,4 +1,5 @@
-import { el, api, num, when, ago, addr, addrHref, place, chip, card, pager, phone, confirmDo, loading, failed, toast } from "./lib.js";
+import { el, api, num, when, ago, addr, addrHref, place, chip, card, pager, phone, confirmDo, loading, failed, toast, asTyped } from "./lib.js";
+import { fill } from "./move.js";
 
 const MODES = [["off", "Off"], ["watch", "Watch"], ["enforce", "Enforce"]];
 const FOUND = { forward: "found in the firewall", listening: "listening", manual: "added by you" };
@@ -39,7 +40,7 @@ function serviceDialog(s, done) {
   const add = !s;
   const manual = add || s.source === "manual";
   const name = el("input", { class: "in", required: true, maxlength: 100, autocomplete: "off", value: s ? s.name : "", placeholder: "Mail" });
-  const ports = manual ? el("input", { class: "in mono", required: true, autocomplete: "off", value: s ? (s.ports || []).join(", ") : "", placeholder: "25/tcp, 465/tcp, 8000-8010/tcp" }) : null;
+  const ports = manual ? el("input", { class: "in mono", required: true, autocomplete: "off", ...asTyped, value: s ? (s.ports || []).join(", ") : "", placeholder: "25/tcp, 465/tcp, 8000-8010/tcp" }) : null;
   const country = el("input", { type: "checkbox", checked: s ? s.country : true, style: box18 });
   const lists = el("input", { type: "checkbox", checked: s ? s.lists : true, style: box18 });
   let mode = "enforce";
@@ -180,10 +181,10 @@ export default async function services(main, r) {
         (s.overridden || []).map((o) => el("p", { class: "small muted" }, el("span", { class: "mono" }, o.port), `: the switches of ${o.by} apply`)),
         el("div", { class: "seg", role: "radiogroup", "aria-label": s.name, style: "align-self: flex-start" }, MODES.map(([v, l]) =>
           el("button", { type: "button", role: "radio", "aria-checked": v === mode, class: v === mode ? "on" : null, style: touch, onclick: () => v !== mode && setMode(s, v) }, l))),
-        note,
-        el("div", { class: "row", style: "gap: 8px" },
-          el("button", { type: "button", class: "btn s", style: touch, "aria-label": "Edit " + s.name, onclick: () => serviceDialog(s, draw) }, "Edit"),
-          s.source === "manual" ? el("button", { type: "button", class: "btn s d", style: touch, "aria-label": "Remove " + s.name, onclick: () => remove(s) }, "Remove") : null));
+        el("div", { class: "svc" }, note,
+          el("div", { class: "row", style: "gap: 8px; flex: none" },
+            el("button", { type: "button", class: "btn s", style: touch, "aria-label": "Edit " + s.name, onclick: () => serviceDialog(s, draw) }, "Edit"),
+            s.source === "manual" ? el("button", { type: "button", class: "btn s d", style: touch, "aria-label": "Remove " + s.name, onclick: () => remove(s) }, "Remove") : null)));
     });
     parts.push(cards.length ? el("div", { class: "g2" }, cards) : el("p", { class: "card empty" }, "No services found yet. Add one."));
 
@@ -196,13 +197,13 @@ export default async function services(main, r) {
           list.length > limit ? pager({ total: list.length, offset, limit, list: label,
             onPage: (p) => { set((p - 1) * limit, limit); }, onRows: (n) => { set(0, n); } }) : "");
       };
-      const wbRow = (d) => el("a", { class: "li", href: addrHref(d.network), style: "color: var(--tx); align-items: flex-start" },
-        el("span", { class: "mono", style: "flex: 0 0 170px" }, addr(d.network)),
-        el("span", { class: "small wrap", style: "flex: 1 1 260px" }, d.reason),
+      const wbRow = (d) => el("a", { class: "li ev", href: addrHref(d.network), style: "color: var(--tx); align-items: flex-start; --ip: 170px; --what: 260px" },
+        el("span", { class: "mono ip" }, addr(d.network)),
+        el("span", { class: "small wrap what" }, d.reason),
         el("span", { class: "small muted" }, place(d.country, (d.services || []).join(", "))));
-      const gtRow = (b) => el("a", { class: "li", href: addrHref(b.ip), style: "color: var(--tx); align-items: flex-start" },
-        el("span", { class: "mono", style: "flex: 0 0 170px" }, addr(b.ip)),
-        el("span", { class: "small wrap", style: "flex: 1 1 220px" }, "stopped by " + b.by.join(", ") + (b.services.length ? " · reached " + b.services.join(", ") : "")),
+      const gtRow = (b) => el("a", { class: "li ev", href: addrHref(b.ip), style: "color: var(--tx); align-items: flex-start; --ip: 170px; --what: 220px" },
+        el("span", { class: "mono ip" }, addr(b.ip)),
+        el("span", { class: "small wrap what" }, "stopped by " + b.by.join(", ") + (b.services.length ? " · reached " + b.services.join(", ") : "")),
         el("span", { class: "small muted nowrap" }, `${num(b.count)}× · ${ago(b.last)} ago`));
       const drawWb = (o, l) => { wbOffset = o; wbLimit = l; page(wb, o, l, wbRow, wbBox, "Would ban", drawWb); };
       const drawGt = (o, l) => { gtOffset = o; gtLimit = l; page(gt, o, l, gtRow, gtBox, "Got through", drawGt); };
@@ -229,7 +230,7 @@ export default async function services(main, r) {
         el("div", { class: "li small" }, el("span", { style: "flex: 0 0 64px" }, chip("closed", "mute")), el("span", { class: "mono", style: "flex: 0 1 260px" }, "every other port"),
           el("span", { class: "muted", style: "flex: 1 1 220px" }, scanOff ? "port scans are off" : `${num(scan.count)} different ports in ${num(scan.minutes)} minutes count as a scan`))));
     }
-    box.replaceChildren(...parts);
+    fill(box, ...parts);
   }
 
   await draw();

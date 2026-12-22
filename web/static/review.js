@@ -1,4 +1,5 @@
-import { el, api, num, when, agoText, addr, place, addrHref, chip, card, pager, rowsFor, setPref, go, loading, failed, toast, certainRules, reload } from "./lib.js";
+import { el, api, num, when, agoText, addr, place, addrHref, chip, card, pager, rowsFor, setPref, go, loading, failed, toast, certainRules, reload, phone } from "./lib.js";
+import { goPage } from "./bans.js";
 import { lenShort, banFor } from "./words.js";
 
 const verdictChip = { person: ["spared", "ok"], bot: ["banned", "bad"] };
@@ -18,11 +19,11 @@ function asked(reqs) {
   return [...seen].map(([k, n]) => n > 1 ? `${k} (${n}×)` : k);
 }
 // three of them, the others on a click
-function askedFor(lines) {
+function askedFor(lines, key) {
   const first = lines.length > 4 ? lines.slice(0, 3) : lines, row = (l) => el("div", {}, l);
   return el("div", {}, el("h3", {}, "Asked for"),
     el("div", { class: "mono", style: "font-size: 12px; background: var(--sf2); border-radius: 8px; padding: 8px 10px; margin-top: 6px; line-height: 1.7; overflow-wrap: anywhere" }, first.map(row),
-      lines.length > first.length ? el("details", {}, el("summary", { style: "cursor: pointer" }, `and ${lines.length - first.length} more`), lines.slice(first.length).map(row)) : null));
+      lines.length > first.length ? el("details", {}, el("summary", { class: "rest", "data-keep": key }, `and ${lines.length - first.length} more`), lines.slice(first.length).map(row)) : null));
 }
 
 function reviewCard(c, decide) {
@@ -44,12 +45,14 @@ function reviewCard(c, decide) {
     el("div", { class: "g2", style: "gap: 10px" },
       tint("oks", "ok", "Person signs", (s.personSigns || []).map((p, i) => i < s.strong ? [el("b", {}, "strong:"), " ", p] : p)),
       tint("bads", "bad", "Bot evidence", [c.reason, ...(s.botSigns || [])].filter(Boolean))),
-    lines.length ? askedFor(lines) : null,
+    lines.length ? askedFor(lines, id) : null,
     el("div", { class: "row", style: "gap: 8px" },
       el("button", { type: "button", class: "btn d", style: "flex: 1 1 120px", onclick: () => decide(c, "ban") }, "Ban " + banFor(c.nextMinutes)),
       el("button", { type: "button", class: "btn g", style: "flex: 1 1 120px", onclick: () => decide(c, "person") }, "It's a person"),
       el("a", { class: "btn q", href: addrHref(c.network) }, "Open address")));
 }
+
+let decided = 0; // when you decided last
 
 export default async function review(main, r) {
   const q = r.q;
@@ -69,6 +72,8 @@ export default async function review(main, r) {
   }
 
   const decide = async (c, decision) => {
+    if (performance.now() - decided < 600) return; // the second half of a double click: the next card is there by then
+    decided = performance.now();
     try {
       await api("POST", "/api/v1/review", { network: c.network, decision });
       toast(decision === "ban" ? `Banned ${addr(c.network)} ${banFor(c.nextMinutes)}` : addr(c.network) + " counts as a person for 90 days");
@@ -83,13 +88,12 @@ export default async function review(main, r) {
   box.replaceChildren(...[
     ...(cards.length ? [el("div", { class: "g2" }, cards)] : [el("p", { class: "card empty" }, "Nothing waits for you.")]),
     data.total > limit || page > 1 ? el("div", { class: "card" }, pager({ total: data.total, offset: data.offset, limit, list: "Reviews", exportHref: "/api/v1/review?export=csv",
-      onPage: (p) => { const n = new URLSearchParams(); if (p > 1) n.set("page", p); go("review", n); },
-      onRows: async (v) => { await setPref("rowsReview", v); go("review", new URLSearchParams()); } })) : null,
+      onPage: (p) => goPage("review", p, phone()), onRows: async (v) => { await setPref("rowsReview", v); goPage("review", 1); } })) : null,
     card("Decided lately", el("span", { class: "small muted" }, "7 days"),
       (data.decided || []).length ? data.decided.map((d) => {
         const v = (d.mode === "you" ? youChip : verdictChip)[d.verdict] || [d.verdict, "mute"];
-        return el("a", { class: "li", href: addrHref(d.network), style: "color: var(--tx); align-items: flex-start" },
-          el("span", { class: "small muted nowrap", style: "width: 72px" }, when(d.time)), el("span", { class: "mono", style: "width: 150px" }, addr(d.network)),
-          chip(v[0], v[1]), el("span", { class: "small wrap", style: "flex: 1 1 260px" }, d.why));
+        return el("a", { class: "li ev", href: addrHref(d.network), style: "color: var(--tx); align-items: flex-start; --at: 72px; --ip: 150px; --what: 260px" },
+          el("span", { class: "small muted nowrap at" }, when(d.time)), el("span", { class: "mono ip" }, addr(d.network)),
+          chip(v[0], v[1]), el("span", { class: "small wrap what" }, d.why));
       }) : el("p", { class: "empty" }, "Nothing decided in 7 days."))].filter(Boolean));
 }

@@ -1,5 +1,6 @@
-import { el, api, num, plural, addrHref, prefs, setPref, go, loading, failed, ruleWords, countryName } from "./lib.js";
+import { el, api, num, plural, addrHref, prefs, setPref, go, route, fold, loading, failed, ruleWords, countryName } from "./lib.js";
 import byCountry from "./map.js";
+import { seg } from "./bans.js";
 import { kindWord } from "./overview.js";
 
 const periods = [["24h", "24 h"], ["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"], ["3650", "All"]];
@@ -34,57 +35,71 @@ function scale(max) {
 }
 
 // a bar chart: each bar stacks its series from the bottom; series: [[name, colour, value(b)]].
-// A scale on the left; pointing at a bar (or tapping it) shows what it holds.
+// A scale on the left. Pointing at it, tapping it or sliding a finger over it shows what the nearest
+// bar holds: beside that bar, or under a chart too narrow for that.
 function chart(name, bars, series) {
   const total = (b) => series.reduce((a, s) => a + s[2](b), 0);
   const { step, top } = scale(Math.max(1, ...bars.map(total)));
   const ticks = [];
   for (let v = 0; v <= top; v += step) ticks.push(v);
-  const every = Math.ceil(bars.length / 10);
   const cols = `repeat(${bars.length}, minmax(0, 1fr))`, gap = bars.length > 31 ? "2px" : bars.length > 14 ? "6px" : "12px";
   const text = bars.map((b) => short(b.from) + ": " + num(total(b))).join(", ");
   const H = 200;
 
   const tip = el("div", { class: "tip small", hidden: true });
   let shown = -1;
-  const show = (i, col) => {
+  const hide = () => { cbars[shown]?.classList.remove("on"); shown = -1; tip.hidden = true; };
+  const show = (i) => {
     if (i === shown) return;
+    hide();
     shown = i;
-    plot.querySelectorAll(".cbar.on").forEach((x) => x.classList.remove("on"));
-    col.classList.add("on");
+    cbars[i].classList.add("on");
     const bar = bars[i], parts = series.filter((s) => s[2](bar) > 0);
     tip.replaceChildren(el("div", { style: "font-weight: 600; margin-bottom: 4px" }, label(bar)),
-      ...(parts.length ? parts : [["nothing", "transparent", () => 0]]).map((s) => el("div", { class: "row", style: "gap: 8px; flex-wrap: nowrap" },
+      ...(parts.length ? [] : [el("div", {}, "nothing")]), ...parts.map((s) => el("div", { class: "row", style: "gap: 8px; flex-wrap: nowrap" },
         el("i", { style: `width: 10px; height: 10px; border-radius: 2px; background: ${s[1]}; flex: none` }), el("span", { style: "flex: 1" }, s[0]), el("b", {}, num(s[2](bar))))),
       parts.length > 1 ? el("div", { class: "row", style: "gap: 8px; flex-wrap: nowrap; border-top: 1px solid var(--ln); margin-top: 4px; padding-top: 4px" },
-        el("span", { style: "flex: 1" }, "Total"), el("b", {}, num(total(bar)))) : null);
+        el("span", { style: "flex: 1" }, "Total"), el("b", {}, num(total(bar)))) : ""); // null would show as a word here
     tip.hidden = false;
-    const x = (i + 0.5) / bars.length;
-    tip.style.left = x <= 0.5 ? `calc(${x * 100}% + 10px)` : "auto";
-    tip.style.right = x > 0.5 ? `calc(${(1 - x) * 100}% + 10px)` : "auto";
+    // under the chart it keeps the height of the longest one, so what follows stays where it is
+    if (getComputedStyle(tip).position === "static") { tip.style.minHeight = tip.offsetHeight + "px"; return; }
+    const w = plot.offsetWidth, x = ((i + 0.5) / bars.length) * w;
+    const left = x <= w / 2 ? x + 10 : x - 10 - tip.offsetWidth;
+    tip.style.left = plot.offsetLeft + Math.max(0, Math.min(left, w - tip.offsetWidth)) + "px";
   };
-  const hide = () => { shown = -1; tip.hidden = true; plot.querySelectorAll(".cbar.on").forEach((x) => x.classList.remove("on")); };
 
-  const plot = el("div", { style: `position: relative; height: ${H}px` },
+  const cbars = bars.map((b) => {
+    const parts = series.filter((s) => s[2](b) > 0);
+    return el("div", { class: "col cbar", style: "gap: 2px; justify-content: flex-end; height: 100%" },
+      parts.slice().reverse().map((s, j) => el("i", { style: `display: block; height: ${(s[2](b) / top) * 100}%; min-height: 2px; background: ${s[1]}` + (j === 0 ? "; border-radius: 4px 4px 0 0" : "") })));
+  });
+  const plot = el("div", { class: "plot", style: `position: relative; height: ${H}px` },
     ticks.map((v) => el("div", { "aria-hidden": "true", style: `position: absolute; left: 0; right: 0; bottom: ${(v / top) * 100}%; border-top: 1px ${v ? "dashed" : "solid"} var(--ln)` })),
-    el("div", { role: "img", "aria-label": `${name}: ${text}`, style: `position: absolute; inset: 0; display: grid; grid-template-columns: ${cols}; gap: ${gap}; align-items: end` },
-      bars.map((b, i) => {
-        const parts = series.filter((s) => s[2](b) > 0);
-        const col = el("div", { class: "col cbar", style: "gap: 2px; justify-content: flex-end; height: 100%; cursor: pointer",
-          onpointerenter: (e) => { if (e.pointerType === "mouse") show(i, col); },
-          onclick: () => (shown === i ? hide() : show(i, col)) },
-          parts.slice().reverse().map((s, j) => el("i", { style: `display: block; height: ${(s[2](b) / top) * 100}%; min-height: 2px; background: ${s[1]}` + (j === 0 ? "; border-radius: 4px 4px 0 0" : "") })));
-        return col;
-      })),
-    tip);
-  plot.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") hide(); });
+    el("div", { role: "img", "aria-label": `${name}: ${text}`, style: `position: absolute; inset: 0; display: grid; grid-template-columns: ${cols}; gap: ${gap}; align-items: end` }, cbars));
+  const nearest = (x) => {
+    const off = cbars.map((c) => { const r = c.getBoundingClientRect(); return Math.abs(r.x + r.width / 2 - x); });
+    return off.indexOf(Math.min(...off));
+  };
+  const mouse = (e) => e.pointerType === "mouse";
+  let down = null; // where a finger came down, and the bar shown then: tapping that one again closes it
+  plot.addEventListener("pointerdown", (e) => { down = mouse(e) ? null : { x: e.clientX, shown }; });
+  plot.addEventListener("pointermove", (e) => { if (mouse(e) || down && Math.abs(e.clientX - down.x) > 8) show(nearest(e.clientX)); });
+  plot.addEventListener("pointerleave", (e) => { if (mouse(e)) hide(); });
+  plot.addEventListener("click", (e) => { const i = nearest(down ? down.x : e.clientX); if (down?.shown === i) hide(); else show(i); });
 
   const axis = el("div", { "aria-hidden": "true", class: "small muted", style: `position: relative; height: ${H}px; min-width: ${num(top).length + 1}ch` },
     ticks.map((v) => el("span", { style: `position: absolute; right: 0; bottom: ${(v / top) * 100}%; transform: translateY(50%); line-height: 1` }, num(v))));
-  const dates = el("div", { class: "small muted", "aria-hidden": "true", style: `display: grid; grid-template-columns: ${cols}; gap: ${gap}; white-space: nowrap` },
-    bars.map((b, i) => el("span", { style: i === bars.length - 1 && bars.length > 14 ? "display: flex; justify-content: flex-end" : "overflow: visible; text-align: center" }, // the last one ends at the edge
-      i % every === 0 || i === bars.length - 1 && bars.length > 14 && (bars.length - 1) % every > every / 2 ? (b.from.length > 10 ? b.from.slice(11, 13) : bars.length <= 14 && b.from.slice(5, 7) === bars[0].from.slice(5, 7) ? String(Number(b.from.slice(8))) : short(b.from)) : "")));
-  return [el("div", { style: "display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; row-gap: 6px" }, axis, plot, el("span"), dates)];
+  // the dates under it, counted back from the last bar: up to ten, or four on a narrow chart. Hours and
+  // days of one month are short: those all fit
+  const last = bars.length - 1, hours = bars[0].from.length > 10, days = !hours && last < 14 && bars[last].from.slice(0, 7) === bars[0].from.slice(0, 7);
+  const each = (n) => Math.max(1, Math.ceil(last / n)), wide = each(9), narrow = hours || days ? wide : each(3.5);
+  const dates = el("div", { class: "dates small muted", "aria-hidden": "true", style: `grid-template-columns: ${cols}; gap: ${gap}` },
+    bars.map((b, i) => {
+      const w = (last - i) % wide === 0, n = (last - i) % narrow === 0;
+      return el("span", { class: [w && !n && "many", n && !w && "few", i === last && last >= 14 && "end"].filter(Boolean).join(" ") || null },
+        w || n ? hours ? b.from.slice(11, 13) : days ? String(Number(b.from.slice(8))) : short(b.from) : "");
+    }));
+  return el("div", { class: "chart" }, el("div", { style: "display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; row-gap: 6px" }, axis, plot, el("span"), dates, tip));
 }
 
 // the numbers behind a chart, newest first, for screen readers and copying
@@ -96,16 +111,9 @@ function table(bars, cols, unit) {
       : el("tr", {}, el("td", { colspan: cols.length + 1, class: "muted" }, "Nothing in this period.")))));
 }
 
-function tableToggle(t) {
-  t.hidden = true;
-  return el("button", { type: "button", class: "btn s q", "aria-expanded": "false", onclick: (e) => {
-    t.hidden = !t.hidden;
-    e.currentTarget.setAttribute("aria-expanded", !t.hidden);
-    e.currentTarget.textContent = t.hidden ? "Show as table" : "Hide table";
-  } }, "Show as table");
-}
+const tableToggle = (key, t) => { t.hidden = true; return fold(key, t, ["Show as table", "Hide table"], "btn s q", "margin-right: -10px"); };
 
-const legend = (items) => el("span", { class: "row small muted", style: "gap: 14px" }, items.map(([n, c]) =>
+const legend = (items) => el("span", { class: "row small muted legend", style: "gap: 4px 14px" }, items.map(([n, c]) =>
   el("span", { class: "row", style: "gap: 6px" }, el("i", { style: `width: 10px; height: 10px; border-radius: 2px; background: ${c}; display: inline-block` }), n)));
 
 // a card of bars: label, count, bar; five at first, the rest on request
@@ -113,7 +121,7 @@ let ids = 0;
 function bars(title, items, labelOf, colour, extra) {
   const id = "st" + ++ids;
   const max = Math.max(1, ...items.map((x) => x.count));
-  const row = (x) => el("div", {}, el("div", { class: "row small", style: "justify-content: space-between; flex-wrap: nowrap; gap: 10px" },
+  const row = (x) => el("div", { class: "hit" }, el("div", { class: "row small", style: "justify-content: space-between; flex-wrap: nowrap; gap: 10px" },
     el("span", { class: "wrap", style: "min-width: 0" }, labelOf(x)), el("span", { class: "muted" }, num(x.count))),
   el("span", { class: "bar", style: `width: ${Math.max(1, (x.count / max) * 100)}%; margin-top: 4px` + (colour ? "; background: " + colour(x) : "") }));
   const sec = el("section", { "aria-labelledby": id, class: "card pad col" }, el("h2", { id }, title));
@@ -122,11 +130,7 @@ function bars(title, items, labelOf, colour, extra) {
     sec.append(...items.slice(0, 5).map(row));
     if (items.length > 5) {
       const rest = el("div", { class: "col", hidden: true }, items.slice(5).map(row));
-      sec.append(rest, el("button", { type: "button", class: "btn s q", style: "align-self: flex-start", "aria-expanded": "false", onclick: (e) => {
-        rest.hidden = !rest.hidden;
-        e.currentTarget.setAttribute("aria-expanded", !rest.hidden);
-        e.currentTarget.textContent = rest.hidden ? `Show all ${items.length}` : "Show fewer";
-      } }, `Show all ${items.length}`));
+      sec.append(rest, fold(title, rest, [`Show all ${items.length}`, "Show fewer"], "btn s q", "align-self: flex-start; margin-left: -10px"));
     }
   }
   if (extra) sec.append(extra);
@@ -139,15 +143,17 @@ const tile = (name, big, sub, subColour) => el("div", { class: "card pad" }, el(
 export default async function stats(main, r) {
   const saved = (await prefs()).statsPeriod;
   const period = [r.q.get("period"), saved].find((p) => periods.some(([v]) => v === p)) || "90";
-  const pick = (v) => { if (v === period) return; setPref("statsPeriod", v); go("stats", new URLSearchParams({ period: v })); };
+  const pick = (v) => { if (v === (route().q.get("period") || period)) return; setPref("statsPeriod", v); go("stats", new URLSearchParams({ period: v })); };
   main.append(el("header", { class: "row", style: "justify-content: space-between; align-items: flex-end" },
     el("div", { class: "col", style: "gap: 4px" }, el("h1", {}, "Statistics"), el("p", { class: "muted" }, "What bouncer did over time")),
-    el("div", { class: "seg", role: "radiogroup", "aria-label": "Period", style: "max-width: 100%; overflow-x: auto" }, periods.map(([v, l]) =>
-      el("button", { type: "button", role: "radio", "aria-checked": v === period, class: v === period ? "on" : null, style: "white-space: nowrap", onclick: () => pick(v) }, l)))));
+    seg("Period", periods, period, pick)));
   const box = el("div", { class: "col", style: "gap: 20px" }, loading());
   main.append(box);
-  let s, sum;
-  try { [s, sum] = await Promise.all([api("GET", "/api/v1/stats?" + (period === "24h" ? "hours=24" : "days=" + period)), api("GET", "/api/v1/summary")]); } catch (e) { box.replaceChildren(failed(e)); return; }
+  let s, sum, world;
+  try {
+    [s, sum, world] = await Promise.all([api("GET", "/api/v1/stats?" + (period === "24h" ? "hours=24" : "days=" + period)), api("GET", "/api/v1/summary"),
+      import("./world.js").catch(() => null)]); // the map's shapes: big, so only here
+  } catch (e) { box.replaceChildren(failed(e)); return; }
 
   const hourly = s.unit === "hour", days = hourly ? 1 : s.perDay.length;
   const { size, bars: bs } = buckets(s.perDay);
@@ -170,8 +176,7 @@ export default async function stats(main, r) {
 
   const banTable = table(bs, [["New bans", (b) => b.bans], ...banSeries.map(([n, , f]) => [n, f])], hourly ? "Hour" : size === 1 ? "Day" : "From");
   const perday = el("section", { "aria-labelledby": "perday", class: "card pad col", style: "gap: 14px" },
-    el("div", { class: "row", style: "justify-content: space-between" }, el("h2", { id: "perday" }, "New bans " + perHead),
-      el("span", { class: "row", style: "gap: 14px" }, legend(banSeries), tableToggle(banTable))),
+    el("div", { class: "row charthead" }, el("h2", { id: "perday" }, "New bans " + perHead), legend(banSeries), tableToggle("bans", banTable)),
     chart("New bans " + perHead, bs, banSeries), banTable);
 
   const sure = Math.max(0, total - hand - rv.bot);
@@ -188,9 +193,9 @@ export default async function stats(main, r) {
   const kindKeys = (s.kinds || []).map((k) => k.key);
   const attTable = table(bs, [["All", (b) => b.attempts], ...kindKeys.map((k) => [kindWord(k), (b) => b.kinds[k] || 0])], hourly ? "Hour" : size === 1 ? "Day" : "From");
   const tried = el("section", { "aria-labelledby": "tried", class: "card pad col", style: "gap: 14px" },
-    el("div", { class: "row", style: "justify-content: space-between" },
+    el("div", { class: "row charthead" },
       el("div", { class: "col", style: "gap: 2px" }, el("h2", { id: "tried" }, "Attempts " + perHead), el("span", { class: "small muted" }, `${plural(attempts, "attempt")} from ${plural(s.uniqueIPs || 0, "address", "addresses")}`)),
-      tableToggle(attTable)),
+      tableToggle("attempts", attTable)),
     chart("Attempts " + perHead, bs, [["attempts", "var(--ac)", (b) => b.attempts]]), attTable);
 
   const mono = (t) => el("span", { class: "mono" }, t);
@@ -208,6 +213,6 @@ export default async function stats(main, r) {
     bars("Countries", s.topCountries || [], (x) => countryName(x.key)),
     bars("What they tried", s.kinds || [], (x) => kindWord(x.key)));
 
-  const map = byCountry(s, { inPeriod, from: Date.now() / 1000 - days * 86400, hours: inBans });
+  const map = byCountry(s, world, { inPeriod, from: Date.now() / 1000 - days * 86400, hours: inBans });
   box.replaceChildren(totals, perday, map, why, tried, tops);
 }

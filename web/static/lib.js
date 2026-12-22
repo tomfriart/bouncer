@@ -4,10 +4,11 @@
 export function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
-    if (v === null || v === undefined || v === false) continue;
+    const aria = k.startsWith("aria-"); // there false is a word of its own
+    if (v === null || v === undefined || v === false && !aria) continue;
     if (k.startsWith("on") && typeof v === "function") e.addEventListener(k.slice(2), v);
     else if (k === "class") e.className = v;
-    else e.setAttribute(k, v === true ? "" : String(v));
+    else e.setAttribute(k, v === true && !aria ? "" : String(v));
   }
   add(e, kids);
   return e;
@@ -121,6 +122,9 @@ export const chip = (text, kind) => el("span", { class: "chip c-" + (kind || "mu
 const results = { banned: "bad", review: "warn", "would ban": "warn", watching: "info", spared: "ok", ended: "mute", pardoned: "mute" };
 export const resultChip = (r, score) => r ? chip(r === "watching" && score ? "watching " + score : r, results[r] || "mute") : null;
 
+// for a box with addresses, names or paths: a phone shouldn't correct them or start with a capital
+export const asTyped = { autocapitalize: "none", autocorrect: "off", spellcheck: "false" };
+
 // the page's choices, kept by bouncer
 let prefsP;
 export const prefs = () => (prefsP ||= api("GET", "/api/v1/prefs").catch(() => ({})));
@@ -142,23 +146,39 @@ export function route() {
   const dec = (p) => { try { return decodeURIComponent(p); } catch { return p; } };
   return { parts: path.split("/").filter(Boolean).map(dec), q: new URLSearchParams(qs || "") };
 }
+// visit is the memory of the step in the browser's history you are at. now: its rows (how many a phone
+// list had) and from (where you came from); the rest is app.js's. Set before moving: fresh makes the
+// next screen start over at its top; like, the id of an earlier step, makes it repeat that one.
+export const visit = { now: {}, fresh: false, like: "" };
+
 // reload draws the screen again; with a screen name, only while it is still shown (a late timer draws nothing elsewhere)
 export function reload(screen) {
   if (screen !== undefined && (route().parts[0] || "") !== screen) return;
   window.dispatchEvent(new HashChangeEvent("hashchange"));
 }
+// later does that in a while, when bouncer has done its part in the background; not while you are
+// typing something or answering a question. It gives back how to call it off.
+export function later(screen, ms) {
+  let t;
+  const busy = () => document.querySelector("dialog[open]") || document.activeElement?.matches("textarea, input:not([type=checkbox])") && document.activeElement.value;
+  const wait = (n) => { t = setTimeout(() => busy() ? wait(3000) : reload(screen), n); };
+  wait(ms);
+  return () => clearTimeout(t);
+}
+// a click that opens the link here, not in a new tab
+export const plainClick = (e) => !(e.ctrlKey || e.metaKey || e.shiftKey);
 export function go(path, q) {
   const s = q && [...q].length ? "?" + q.toString() : "";
   const h = "#/" + path + s;
   if (location.hash !== h) location.hash = h;
-  else reload();
+  else { visit.fresh = false; reload(); }
 }
 
 // pager is the footer of a list: "51–75 of 3,412", rows per page, First / Previous / page / Next / Last, Export.
 export function pager({ total, offset, limit, list, onPage, onRows, exportHref }) {
   const pages = Math.max(1, Math.ceil(total / limit)), page = Math.floor(offset / limit) + 1;
   const from = total ? offset + 1 : 0, to = Math.min(offset + limit, total);
-  const btn = (label, p, aria) => el("button", { type: "button", class: "btn s", "aria-label": aria, disabled: p < 1 || p > pages || p === page, onclick: () => onPage(p) }, label);
+  const btn = (label, p, aria, more = "") => el("button", { type: "button", class: "btn s" + more, "aria-label": aria, disabled: p < 1 || p > pages || p === page, onclick: () => onPage(p) }, label);
   const rows = el("select", { class: "in", "aria-label": "Rows per page", onchange: (e) => onRows(parseInt(e.target.value, 10)) },
     [15, 25, 50, 100, 200].filter((n) => n !== 15 || limit === 15).map((n) => el("option", { value: n, selected: n === limit }, n)));
   const jump = el("input", { class: "in", type: "number", min: 1, max: pages, value: page, "aria-label": "Page", onchange: (e) => {
@@ -167,11 +187,11 @@ export function pager({ total, offset, limit, list, onPage, onRows, exportHref }
   return el("div", { class: "pager small muted", role: "navigation", "aria-label": (list || "List") + " pages" },
     el("span", { "aria-live": "polite" }, total ? `${num(from)}–${num(to)} of ${num(total)}` : "Nothing"),
     el("span", { class: "row", style: "gap: 6px" },
-      el("label", { class: "row", style: "gap: 6px" }, "Rows", rows),
-      btn("«", 1, "First page"), btn("‹", page - 1, "Previous page"),
-      el("span", { class: "row", style: "gap: 4px" }, "Page", jump, "of " + num(pages)),
-      btn("›", page + 1, "Next page"), btn("»", pages, "Last page"),
-      exportHref ? el("a", { class: "btn s", href: exportHref, download: "" }, "Export") : null));
+      el("label", { class: "row desk", style: "gap: 6px" }, "Rows", rows),
+      btn("«", 1, "First page", " desk"), btn("‹", page - 1, "Previous page"),
+      el("span", { class: "row", style: "gap: 4px" }, el("span", { class: "desk" }, "Page"), jump, "of " + num(pages)),
+      btn("›", page + 1, "Next page"), btn("»", pages, "Last page", " desk"),
+      exportHref ? el("a", { class: "btn s desk", href: exportHref, download: "" }, "Export") : null));
 }
 
 // a phone list adds a page at a time with Show more, up to 200 rows; then Next rows opens the next page
@@ -199,6 +219,15 @@ export function confirmDo(question, yes, action) {
 export function card(title, extra, ...body) {
   const id = "h" + Math.random().toString(36).slice(2, 8);
   return el("section", { class: "card", "aria-labelledby": id }, el("div", { class: "hd" }, el("h2", { id }, title), extra), body);
+}
+
+// fold is the button that opens and closes a part of a screen, with its two texts. key is its name on
+// that screen: opened, it stays open when the screen is drawn again.
+export function fold(key, part, [more, less], cls = "btn s q", style) {
+  const b = el("button", { type: "button", class: cls, style, "data-keep": key, onclick: () => set(part.hidden) });
+  const set = (open) => { part.hidden = !open; b.setAttribute("aria-expanded", open); b.textContent = open ? less : more; };
+  set(!part.hidden);
+  return b;
 }
 
 export const loading = () => el("p", { class: "muted", role: "status" }, "Loading…");

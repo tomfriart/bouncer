@@ -1,6 +1,6 @@
 // Parts the settings pages share: a form that counts its changes for the save
 // bar, and the inputs that go in it.
-import { el, toast } from "./lib.js";
+import { el, toast, asTyped, reload } from "./lib.js";
 
 // A settings form. Each field has a key, a group (changes are counted per group:
 // a level and the counts it sets are one change) and its first value; the save
@@ -21,7 +21,7 @@ export function settingsForm(onSave) {
     if (!keys.length) return;
     busy = true; save.disabled = true;
     try {
-      if (await onSave(new Set(keys)) !== false) { f.rebase(); window.dispatchEvent(new HashChangeEvent("hashchange")); }
+      if (await onSave(new Set(keys)) !== false) { f.rebase(); reload(); }
     } catch (err) { toast(err.message, true); }
     busy = false; save.disabled = false;
   } });
@@ -80,8 +80,7 @@ export const numIn = (value, label, min, max, more) => el("input", { class: "in 
 
 // a list, one entry per line
 export function listIn(f, key, label, values, hint, more) {
-  const ta = el("textarea", { class: "in mono", rows: more?.rows || 6, spellcheck: "false", autocomplete: "off", placeholder: more?.placeholder,
-    style: "padding: 8px 12px; min-height: 0; resize: vertical; width: 100%; font: 13px/1.5 'JetBrains Mono', ui-monospace, monospace" }, (values || []).join("\n"));
+  const ta = el("textarea", { class: "in ta", rows: more?.rows || 6, ...asTyped, autocomplete: "off", placeholder: more?.placeholder }, (values || []).join("\n"));
   const fld = f.field(key, () => ta.value.trim(), (v) => { ta.value = v; });
   return { ta, fld, box: el("label", { class: "f" }, label, ta, hint ? el("span", { class: "small muted", style: "font-weight: 400" }, hint) : null) };
 }
@@ -90,7 +89,7 @@ export const lines = (ta, keep) => ta.value.split("\n").filter((x) => x.trim()).
 
 export const check = (label, on, more) => {
   const cb = el("input", { type: "checkbox", checked: on, style: "width: 18px; height: 18px; accent-color: var(--ac); flex: none", ...more });
-  return { cb, box: el("label", { class: "row small", style: "gap: 8px; flex-wrap: nowrap; min-height: 32px" }, cb, label) };
+  return { cb, box: el("label", { class: "row small check", style: "gap: 8px; flex-wrap: nowrap" }, cb, label) };
 };
 
 // a row of a card: a name and a line under it on the left, a control on the right
@@ -102,5 +101,16 @@ export function head(id, title, sub, extra) {
   return el("div", { class: "hd" }, el("div", { class: "col", style: "gap: 2px" }, el("h2", { id }, title), sub ? el("span", { class: "small muted" }, sub) : null), extra);
 }
 
+// stack makes a table that on a phone turns into blocks, each value under the name of its column. The
+// roles keep it a table for screen readers, also when its rows aren't laid out as rows.
+export function stack(table) {
+  const names = [...table.querySelectorAll("th")].map((x) => x.textContent);
+  table.classList.add("stack");
+  for (const [sel, role] of [["thead, tbody", "rowgroup"], ["tr", "row"], ["th", "columnheader"], ["td", "cell"]]) for (const x of table.querySelectorAll(sel)) x.setAttribute("role", role);
+  table.setAttribute("role", "table");
+  for (const tr of table.tBodies[0].rows) [...tr.cells].forEach((td, i) => { td.dataset.label ??= names[i]; });
+  return table;
+}
+
 export const modeOpts = [["enforce", "Enforce"], ["watch", "Watch"], ["off", "Off"]];
-export const modeSel = (label, cur) => el("select", { class: "in", "aria-label": label, style: "min-height: 34px" }, modeOpts.map(([v, l]) => el("option", { value: v, selected: v === cur }, l)));
+export const modeSel = (label, cur) => el("select", { class: "in s", "aria-label": label }, modeOpts.map(([v, l]) => el("option", { value: v, selected: v === cur }, l)));

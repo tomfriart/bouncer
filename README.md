@@ -721,9 +721,10 @@ list URLs, and the countries to block. See [Blocklists](#blocklists) and
 - **Never ban:** the addresses, mail providers, people and regular visitors it leaves alone.
 - **Services**, **Blocklists & countries** and **Settings.**
 
-Lists show 25 rows at a time (15 on a phone); pick up to 200 under Rows. *Export* saves a list as CSV.
+Lists show 25 rows at a time (15 on a phone). On a bigger screen you can pick up to 200 under
+Rows, and *Export* saves a list as CSV. Back and a reload bring you back to where you were in a list.
 Light, dark or your system's choice: bottom left. On a phone the main screens are tabs at the
-bottom; the rest are under More.
+bottom, the rest are under More, and a list's filters are behind one button.
 
 Links to `/new/` and `/old/`, from before 0.28, open the page.
 
@@ -803,7 +804,7 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.28.0` | exactly that release |
+| `0.28.1` | exactly that release |
 | `0.28` | patch releases of 0.28 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 

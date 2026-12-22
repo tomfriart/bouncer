@@ -1,4 +1,5 @@
-import { el, api, agoText, num, plural, addr, chip, phone, pager, showMore, rowsFor, setPref, go, confirmDo, loading, failed, toast, reload as reloadIf } from "./lib.js";
+import { el, api, agoText, num, plural, addr, chip, phone, pager, showMore, rowsFor, setPref, go, confirmDo, loading, failed, toast, reload as reloadIf, later, visit, asTyped } from "./lib.js";
+import { goPage } from "./bans.js";
 
 // the kinds, in the order of the filter: [hash value, filter label, chip text, chip colour]
 const kinds = [["allowed", "Allowed", "allowed", "ok"], ["home", "Home", "home", "ok"], ["mail", "Mail providers", "mail provider", "ok"],
@@ -15,11 +16,11 @@ const isNet = (s) => s.includes("/") || /^[\d.:a-fA-F]+$/.test(s) && /[.:]/.test
 const reload = () => reloadIf("never");
 
 function allowForm() {
-  const net = el("input", { class: "in mono", name: "network", required: true, placeholder: "203.0.113.5 or 2001:db8::/48", autocomplete: "off" });
-  const note = el("input", { class: "in", name: "note", placeholder: "My other server", maxlength: 200 });
-  const day = el("input", { class: "in", type: "date", min: new Date(Date.now() + 86400000).toISOString().slice(0, 10) });
+  const net = el("input", { class: "in mono", name: "network", required: true, placeholder: "203.0.113.5 or 2001:db8::/48", autocomplete: "off", ...asTyped, "data-typed": "net" });
+  const note = el("input", { class: "in", name: "note", placeholder: "My other server", maxlength: 200, "data-typed": "note" });
+  const day = el("input", { class: "in", type: "date", min: new Date(Date.now() + 86400000).toISOString().slice(0, 10), "data-typed": "day" });
   const dayBox = el("label", { class: "f", style: "flex: 0 1 170px; display: none" }, "End date", day);
-  const len = el("select", { class: "in", onchange: () => { dayBox.style.display = len.value === "date" ? "" : "none"; day.required = len.value === "date"; } },
+  const len = el("select", { class: "in", "data-typed": "len", onchange: () => { dayBox.style.display = len.value === "date" ? "" : "none"; day.required = len.value === "date"; } },
     [["", "Always"], ["1", "1 day"], ["30", "30 days"], ["date", "A date…"]].map(([v, l]) => el("option", { value: v }, l)));
   return el("form", { class: "card pad row", style: "gap: 10px; align-items: flex-end", "aria-label": "Allow an address", onsubmit: async (e) => {
     e.preventDefault();
@@ -31,6 +32,7 @@ function allowForm() {
     try {
       const r = await api("POST", "/api/v1/allow", { network: net.value.trim(), note: note.value.trim(), expires });
       toast("Allowed " + addr(r.network || net.value.trim()) + (r.unbanned?.length ? ". Unbanned " + r.unbanned.map(addr).join(", ") : ""));
+      e.target.reset(); // sent: nothing of it to keep
       reload();
     } catch (err) { toast(err.message, true); }
   } },
@@ -66,13 +68,13 @@ async function mailDialog() {
       } }, "Look up again"),
       el("button", { type: "button", class: "btn p", onclick: () => d.close() }, "Done"))));
   let changed = false;
-  d.addEventListener("close", () => { d.remove(); if (changed) setTimeout(reload, 1500); });
+  d.addEventListener("close", () => { d.remove(); if (changed) later("never", 1500); });
   document.body.append(d);
   d.showModal();
 }
 
 export default async function never(main, r) {
-  const q = r.q, kind = kindOf[q.get("kind")] ? q.get("kind") : "";
+  const q = r.q, kind = kindOf[q.get("kind")] ? q.get("kind") : "", mem = visit.now;
   main.append(el("header", { class: "col", style: "gap: 4px" }, el("h1", {}, "Never ban"),
     el("p", { class: "muted" }, "Allowed, home and mail providers are never banned. People and regular visitors go to review instead of a ban.")),
   allowForm());
@@ -130,9 +132,15 @@ export default async function never(main, r) {
   rows.sort((a, b) => order.indexOf(a.k) - order.indexOf(b.k));
   const count = (k) => k === "mail" ? picked.length : rows.filter((x) => x.k === k).length;
   const all = kinds.reduce((n, [k]) => n + count(k), 0);
-  const pick = (k) => { const n = new URLSearchParams(); if (k) n.set("kind", k); go("never", n); };
-  const filterBtn = (k, label, n) => el("button", { type: "button", role: "radio", "aria-checked": k === kind, class: "chip " + (k === kind ? "c-info" : "c-mute"),
-    style: "border: 0; min-height: " + (phone() ? 44 : 32) + "px; padding: 0 12px; font-size: 13px; cursor: pointer", onclick: () => pick(k) }, label + " " + num(n));
+  const light = (b, on) => { b.className = "chip " + (on ? "c-info" : "c-mute"); b.setAttribute("aria-checked", on); };
+  const filterBtn = (k, label, n) => {
+    const b = el("button", { type: "button", role: "radio", style: "border: 0; min-height: " + (phone() ? 40 : 32) + "px; padding: 0 12px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer", onclick: () => {
+      for (const x of filters.children) light(x, x === b);
+      go("never", k ? new URLSearchParams({ kind: k }) : null);
+    } }, label + " " + num(n));
+    light(b, k === kind);
+    return b;
+  };
   const filters = el("div", { class: "row", style: "gap: 8px", role: "radiogroup", "aria-label": "Kind" },
     filterBtn("", "All", all), kinds.map(([k, label]) => filterBtn(k, label, count(k))));
 
@@ -160,21 +168,20 @@ export default async function never(main, r) {
   if (!shown.length) list.append(el("p", { class: "empty" }, kind === "person" ? "Nobody is marked as a person." : kind === "regular" ? "No regular visitors yet." : "Nothing here."));
   else if (phone()) {
     let n = 0, m = null;
-    const more = () => {
+    const more = (by) => {
       m?.remove();
-      const next = shown.slice(offset + n, offset + n + limit);
+      const next = shown.slice(offset + n, offset + n + by);
       list.append(...next.map(li));
       n += next.length;
-      m = showMore(n, shown.length - offset, more, () => { const p = new URLSearchParams(q); p.set("page", Math.floor((offset + n) / limit) + 1); go("never", p); });
+      m = showMore(n, shown.length - offset, () => { more(limit); mem.rows = n; }, () => goPage("never", Math.floor((offset + n) / limit) + 1, true));
       if (m) list.append(m);
     };
-    more();
+    more(Math.max(limit, mem.rows || 0));
   } else {
     list.append(...shown.slice(offset, offset + limit).map(li));
     if (shown.length > limit) list.append(pager({ total: shown.length, offset, limit, list: "Never ban",
       exportHref: "/api/v1/neverban?export=csv" + (kind && kind !== "mail" ? "&kind=" + kind : kind === "mail" ? "&kind=mail+provider" : ""),
-      onPage: (p) => { const n = new URLSearchParams(q); p > 1 ? n.set("page", p) : n.delete("page"); go("never", n); },
-      onRows: async (v) => { await setPref("rowsNever", v); const n = new URLSearchParams(q); n.delete("page"); go("never", n); } }));
+      onPage: (p) => goPage("never", p), onRows: async (v) => { await setPref("rowsNever", v); goPage("never", 1); } }));
   }
   const reserved = nb.entries.filter((e) => e.kind === "reserved").length;
   box.replaceChildren(filters, list, reserved ? el("p", { class: "small muted" }, "Private and reserved ranges (" + num(reserved) + ") are never banned either.") : "");
