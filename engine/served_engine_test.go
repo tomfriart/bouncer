@@ -40,7 +40,7 @@ func TestServedPagesDontCount(t *testing.T) {
 	v.src.name = "traefik"
 	for i := 0; i < 40; i++ {
 		page := fmt.Sprintf("/items/a%d", i)
-		v.e.Paths.Saw("app.example.com", page, "198.51.100.1", v.now-600)
+		v.e.Paths.Saw("app.example.com", page, "198.51.100.1", false, v.now-600)
 		for ip, host := range map[string]string{"203.0.113.5": "app.example.com", "203.0.113.6": "chat.example.com"} {
 			v.src.queue = append(v.src.queue, event.Event{Time: v.now - int64(40-i)*10, Kind: event.Web, IP: ip, Detail: "403 " + page, Source: "traefik", Host: host, Page: page})
 		}

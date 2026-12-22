@@ -5,7 +5,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"bouncer/detect"
+	"bouncer/event"
 	"bouncer/modes"
 	"bouncer/readers"
 	"bouncer/store"
@@ -89,5 +92,57 @@ func TestRangeSparesPersonInside(t *testing.T) {
 				t.Fatalf("the range was banned over a person inside it: %+v", b)
 			}
 		})
+	}
+}
+
+// "Not banned until you decide": hard proof from someone who logged in stays
+// open, also when bouncer spares them for something small later.
+func TestProofReviewWaitsForYou(t *testing.T) {
+	v := unsure(t, true)
+	v.e.Triage = triage.New()
+	login := func() {
+		v.e.Triage.Saw(readers.Request{IP: tripIP, Site: true, Answered: true, Status: 200, Path: "/users/authenticatebyname", Login: "Jellyfin", Time: v.now - 5})
+	}
+	login()
+	v.at(v.now, event.Probe, "/.env")
+	v.round(t)
+	v.reviews(t, 1)
+	v.now += 2 * hour
+	login()
+	v.ask(2)
+	v.round(t)
+	v.reviews(t, 1)
+}
+
+// An end date you chose for a short ban stays, whatever comes in after it.
+func TestYourEndDateOutlastsProof(t *testing.T) {
+	v := unsure(t, true)
+	v.trip(t, 1, minute)
+	b := v.ban(t)
+	b.Expires, b.HandSet = nil, true // for good
+	if err := v.st.PutBan(b); err != nil {
+		t.Fatal(err)
+	}
+	v.at(v.now, event.Probe, "/.env")
+	v.round(t)
+	if b := v.ban(t); b == nil || !b.Active || b.Expires != nil || !b.HandSet {
+		t.Fatalf("your ban for good became %+v", b)
+	}
+}
+
+// Learning looks up every 404 among all bans there ever were, inside the loop
+// that reads the logs: after a year that must still be quick.
+func TestSuggestWithManyBans(t *testing.T) {
+	var in LearnInput
+	for i := 0; i < 60000; i++ {
+		in.Bans = append(in.Bans, store.Ban{Network: fmt.Sprintf("10.%d.%d.%d/32", i>>16, i>>8&255, i&255), Source: "rule", Rule: "nohost"})
+	}
+	for i := 0; i < 50000; i++ {
+		in.Events = append(in.Events, detect.Stored{ID: int64(i + 1), Event: event.Event{Time: 1, Kind: event.Web, IP: fmt.Sprintf("198.51.100.%d", i%250), Detail: fmt.Sprintf("404 /x%d", i)}})
+	}
+	start := time.Now()
+	Suggest(in)
+	if d := time.Since(start); d > 3*time.Second { // it was 9 seconds, now 0.05
+		t.Fatalf("took %v", d)
 	}
 }

@@ -230,9 +230,10 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		Sent   int `json:"sent"`
 		Bot    int `json:"bot"`
 		Person int `json:"person"`
+		Open   int `json:"open"` // the rest closed by themselves
 	}
-	db.QueryRow(`SELECT count(*), coalesce(sum(decided>0 AND outcome<>'person'),0), coalesce(sum(decided>0 AND outcome='person'),0) FROM reviews WHERE created>=?`, since).
-		Scan(&reviews.Sent, &reviews.Bot, &reviews.Person)
+	db.QueryRow(`SELECT count(*), coalesce(sum(outcome='ban'),0), coalesce(sum(outcome='person'),0), coalesce(sum(decided=0),0) FROM reviews WHERE created>=?`, since).
+		Scan(&reviews.Sent, &reviews.Bot, &reviews.Person, &reviews.Open)
 	var triage struct {
 		Bot    int `json:"bot"`
 		Person int `json:"person"`

@@ -199,6 +199,8 @@ func (e *Engine) ActOnSuggestion(pattern, action string) error {
 			return err
 		}
 	case "never":
+		e.lessons.Lock()
+		defer e.lessons.Unlock()
 		var never []string
 		e.kvList(neverKey, &never)
 		if never = append(never, pattern); len(never) > maxNever {

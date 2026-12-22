@@ -172,15 +172,16 @@ func (s *Server) putMode(w http.ResponseWriter, r *http.Request) {
 		}
 		s.setMu.Lock()
 		defer s.setMu.Unlock()
-		if in.Mode == modes.Off || s.eng.Off() {
-			if err := s.eng.SetOff(r.Context(), in.Mode == modes.Off); err != nil {
-				writeErr(w, 500, err.Error())
+		wasOff := s.eng.Off()
+		if in.Mode != modes.Off { // before it is on again: from Off to Watch nothing may ban in between
+			if err := s.st.SetMode(modes.All, in.Mode, now()); err != nil {
+				fail(err)
 				return
 			}
 		}
-		if in.Mode != modes.Off {
-			if err := s.st.SetMode(modes.All, in.Mode, now()); err != nil {
-				fail(err)
+		if in.Mode == modes.Off || wasOff {
+			if err := s.eng.SetOff(r.Context(), in.Mode == modes.Off); err != nil {
+				writeErr(w, 500, err.Error())
 				return
 			}
 		}

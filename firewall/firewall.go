@@ -476,15 +476,19 @@ type Table struct {
 	errMsg  string
 	errAt   int64
 	applied int64
-	removed bool // deleted by Remove, not written since
-	noCount bool // the kernel refused counters per ban element: written without
+	removed bool      // deleted by Remove, not written since
+	noCount time.Time // the table was refused with counters per ban element: written without until then
 }
+
+// countAgain: an older kernel refuses the counters every time, another error
+// passes. This long after a refusal they are tried again.
+const countAgain = time.Hour
 
 // Apply checks the script, then writes it. On failure the old table stays.
 func (t *Table) Apply(s Spec) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	s.BanCounters = !t.noCount
+	s.BanCounters = time.Now().After(t.noCount)
 	script := Script(s)
 	// one transaction: a bad script is refused as a whole and the old table stays,
 	// so there is no separate check run (it doubled the time of every write)
@@ -504,9 +508,9 @@ func (t *Table) Apply(s Spec) error {
 		s.BanCounters = false
 		if err2 := t.R.Apply(Script(s)); err2 == nil {
 			if t.Log != nil {
-				t.Log.Warn("this kernel can't count packets per ban; the table is written without", "err", err)
+				t.Log.Warn("the firewall refused to count packets per ban; the table is written without for an hour", "err", err)
 			}
-			t.noCount, err = true, nil
+			t.noCount, err = time.Now().Add(countAgain), nil
 		}
 	}
 	if err == nil && t.OnReset != nil && len(old) > 0 {

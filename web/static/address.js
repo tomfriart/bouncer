@@ -161,9 +161,9 @@ export default async function address(main, r) {
   if (a.range && a.range.network !== n && !a.coveredBy) side.push(card("Its network", null, el("div", { class: "pad col", style: "gap: 6px" },
     el("p", { class: "small" }, el("span", { class: "mono" }, a.range.network), a.owner ? " · " + a.owner : ""),
     el("div", { class: "small row", style: "justify-content: space-between" }, el("span", {}, "Banned in this " + a.range.network.replace(/^[^/]*/, "")),
-      el("span", { style: "font-weight: 600" }, `${num(a.range.banned)} of ${num(a.range.need)} for a range ban`)),
-    el("div", { class: "meter", "aria-hidden": "true" }, el("i", { style: `width: ${Math.min(100, 100 * a.range.banned / Math.max(1, a.range.need))}%; background: var(--warn)` })),
-    el("span", { class: "small muted" }, "Addresses you unbanned or called a wrong ban don't count."))));
+      el("span", { style: "font-weight: 600" }, num(a.range.banned) + (a.range.need ? ` of ${num(a.range.need)} for a range ban` : ""))),
+    a.range.need ? el("div", { class: "meter", "aria-hidden": "true" }, el("i", { style: `width: ${Math.min(100, 100 * a.range.banned / Math.max(1, a.range.need))}%; background: var(--warn)` })) : null,
+    a.range.need ? el("span", { class: "small muted" }, "Addresses you unbanned or called a wrong ban don't count.") : null)));
   // your note, kept when you leave the box
   let saved = a.note || "";
   const note = el("textarea", { class: "in", "aria-label": "Note", rows: 3, placeholder: "Only you see this", "data-typed": "note", style: "padding: 10px 12px; resize: vertical" }, saved);

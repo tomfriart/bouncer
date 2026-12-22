@@ -37,7 +37,9 @@ func (s *Server) trapSuggest(w http.ResponseWriter, r *http.Request) {
 	protected := append([]string{}, s.eng.EnvProtectHosts...)
 	protected = append(protected, s.eng.AllowNames()...)
 	if s.eng.Home != nil {
-		protected = append(protected, s.eng.Home.Names...)
+		for _, h := range s.eng.Home.Status() {
+			protected = append(protected, h.Name)
+		}
 	}
 	for i, p := range protected {
 		protected[i] = readers.SiteName(p)

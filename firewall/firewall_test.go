@@ -629,7 +629,7 @@ func TestBanHitsRealNft(t *testing.T) {
 	if err := tb.Apply(full); err != nil {
 		t.Fatal(err)
 	}
-	if tb.noCount {
+	if !tb.noCount.IsZero() {
 		t.Fatal("this kernel refused counters per ban")
 	}
 	if err := tb.AddBans([]netip.Prefix{netip.MustParsePrefix("192.0.2.200/32")}); err != nil {
@@ -754,4 +754,34 @@ func TestBlockedTriesRealNft(t *testing.T) {
 	if err != nil || !strings.Contains(string(out), "drop") {
 		t.Fatalf("%s %v", out, err)
 	}
+}
+
+// One failed write is no proof of an older kernel: the counts per ban come back
+// within the hour.
+func TestOneErrorKeepsTheCounters(t *testing.T) {
+	f := &onceRunner{fakeRunner: &fakeRunner{}, err: errors.New("exit status 1: netlink: Error: Could not process rule: Device or resource busy")}
+	tb := &Table{R: f}
+	if err := tb.Apply(Spec{}); err != nil {
+		t.Fatal(err)
+	}
+	tb.noCount = tb.noCount.Add(-countAgain) // later
+	if err := tb.Apply(Spec{}); err != nil {
+		t.Fatal(err)
+	}
+	if last := f.applied[len(f.applied)-1]; !strings.Contains(last, "counter;") {
+		t.Fatal("the bans aren't counted any more")
+	}
+}
+
+type onceRunner struct {
+	*fakeRunner
+	err error
+}
+
+func (o *onceRunner) Apply(s string) error {
+	if err := o.err; err != nil {
+		o.err = nil
+		return err
+	}
+	return o.fakeRunner.Apply(s)
 }

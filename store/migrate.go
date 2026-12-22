@@ -127,7 +127,14 @@ func backup(db *sql.DB, path string) error {
 	if _, err := os.Stat(dst); err == nil {
 		return nil
 	}
-	if _, err := db.Exec(`VACUUM INTO ?`, dst); err != nil {
+	tmp := dst + ".tmp" // a copy that stopped halfway must not pass for a whole one
+	os.Remove(tmp)
+	_, err = db.Exec(`VACUUM INTO ?`, tmp)
+	if err == nil {
+		err = os.Rename(tmp, dst)
+	}
+	if err != nil {
+		os.Remove(tmp)
 		return fmt.Errorf("copying the database before its upgrade: %w", err)
 	}
 	return nil

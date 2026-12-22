@@ -154,3 +154,25 @@ func TestTailLongLine(t *testing.T) {
 		t.Fatalf("second poll %q", lines)
 	}
 }
+
+// Lines written just before a log was moved away are read from where it went.
+func TestTailRotationKeepsLastLines(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "log")
+	appendTo(t, p, "a\n")
+	tl := &Tail{Path: p}
+	_, cur := poll(t, tl, "")
+	appendTo(t, p, "b\n")
+	if err := os.Rename(p, p+".1"); err != nil {
+		t.Fatal(err)
+	}
+	appendTo(t, p, "c\n")
+	var got []string
+	for range 3 {
+		var lines []string
+		lines, cur = poll(t, tl, cur)
+		got = append(got, lines...)
+	}
+	if !reflect.DeepEqual(got, []string{"b", "c"}) {
+		t.Fatalf("lines = %q", got)
+	}
+}

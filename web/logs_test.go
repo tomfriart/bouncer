@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"bouncer/engine"
+	"bouncer/readers"
 	"bouncer/store"
 )
 
@@ -135,5 +136,26 @@ func TestLogLinesKinds(t *testing.T) {
 	v.get(t, "/api/v1/logs/lines?name=sshd&after="+cur, &l)
 	if _, ok := l.Countries["198.51.100.4"]; !ok || strings.Join(l.Kinds, ",") != "probe" {
 		t.Fatalf("poll: %+v", l)
+	}
+}
+
+// What the rules count a line as is worked out on the whole line, also in the
+// first answer: a long probe isn't harmless because the page shows it cut.
+func TestLogsLongLineKind(t *testing.T) {
+	cur := filepath.Join(t.TempDir(), "access.log")
+	long := strings.Repeat("x", readers.MaxLineShown) + "/.env"
+	os.WriteFile(cur, []byte(long+"\n"), 0o644)
+	v := setupX(t, func(*store.Store, *engine.Engine) Extras {
+		return Extras{Logs: []LogFile{{Name: "traefik", Path: cur, Kind: func(l string) string {
+			if strings.HasSuffix(l, "/.env") {
+				return "probe"
+			}
+			return ""
+		}}}}
+	})
+	var l struct{ Lines, Kinds []string }
+	v.get(t, "/api/v1/logs/lines?name=traefik", &l)
+	if len(l.Lines) != 1 || len(l.Lines[0]) > readers.MaxLineShown+10 || l.Kinds[0] != "probe" {
+		t.Fatalf("%d bytes, %q", len(l.Lines[0]), l.Kinds)
 	}
 }

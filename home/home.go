@@ -6,6 +6,7 @@ package home
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -33,12 +34,49 @@ type Resolver struct {
 }
 
 type nameState struct {
-	Addrs         []string `json:"addrs"`
-	Previous      []string `json:"previous"`
-	PreviousUntil int64    `json:"previousUntil"`
-	LastOK        int64    `json:"lastOK"`
+	Addrs         []string         `json:"addrs"`
+	Previous      []string         `json:"previous"`
+	PreviousUntil int64            `json:"previousUntil"`   // for the last of them
+	Until         map[string]int64 `json:"until,omitempty"` // for each, when it isn't that
+	LastOK        int64            `json:"lastOK"`
 	err           string
 	failingSince  int64
+}
+
+// previous are the addresses the name left, each until its day is over.
+func (s *nameState) previous(now int64) []string {
+	var out []string
+	for _, a := range s.Previous {
+		if now < s.until(a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func (s *nameState) until(a string) int64 {
+	if t, ok := s.Until[a]; ok {
+		return t
+	}
+	return s.PreviousUntil
+}
+
+// moved notes that the name points at got now.
+func (s *nameState) moved(got []string, now int64) {
+	until := map[string]int64{}
+	for _, a := range s.previous(now) { // it moved before, less than a day ago
+		until[a] = s.until(a)
+	}
+	for _, a := range s.Addrs {
+		until[a] = now + Grace
+	}
+	s.Previous = nil
+	for _, a := range slices.Sorted(maps.Keys(until)) {
+		if !slices.Contains(got, a) {
+			s.Previous = append(s.Previous, a)
+		}
+	}
+	s.Until, s.PreviousUntil = until, now+Grace
 }
 
 // NameStatus is one name, for the page.
@@ -117,7 +155,7 @@ func (r *Resolver) Refresh(ctx context.Context) {
 		slices.Sort(got)
 		got = slices.Compact(got)
 		if len(s.Addrs) > 0 && !slices.Equal(got, s.Addrs) {
-			s.Previous, s.PreviousUntil = s.Addrs, now+Grace
+			s.moved(got, now)
 		}
 		s.Addrs, s.LastOK, s.err, s.failingSince = got, now, "", 0
 		raw, _ := json.Marshal(s)
@@ -155,10 +193,7 @@ func (r *Resolver) Prefixes() []netip.Prefix {
 	var out []netip.Prefix
 	for _, n := range r.Names {
 		s := r.state[n]
-		all := s.Addrs
-		if now < s.PreviousUntil {
-			all = append(append([]string{}, all...), s.Previous...)
-		}
+		all := append(slices.Clone(s.Addrs), s.previous(now)...)
 		for _, a := range all {
 			if p, ok := prefixOf(a); ok && !slices.Contains(out, p) {
 				out = append(out, p)
@@ -176,10 +211,7 @@ func (r *Resolver) Covers(p netip.Prefix) (string, bool) {
 	now := r.now()
 	for _, n := range r.Names {
 		s := r.state[n]
-		all := s.Addrs
-		if now < s.PreviousUntil {
-			all = append(append([]string{}, all...), s.Previous...)
-		}
+		all := append(slices.Clone(s.Addrs), s.previous(now)...)
 		for _, a := range all {
 			if hp, ok := prefixOf(a); ok && hp.Overlaps(p) {
 				return n, true
@@ -199,8 +231,8 @@ func (r *Resolver) Status() []NameStatus {
 	for _, n := range r.Names {
 		s := r.state[n]
 		ns := NameStatus{Name: n, Addrs: s.Addrs, LastOK: s.LastOK, Error: s.err, FailingSince: s.failingSince}
-		if now < s.PreviousUntil {
-			ns.Previous, ns.PreviousUntil = s.Previous, s.PreviousUntil
+		if ns.Previous = s.previous(now); len(ns.Previous) > 0 {
+			ns.PreviousUntil = s.PreviousUntil
 		}
 		out = append(out, ns)
 	}

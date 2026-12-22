@@ -72,16 +72,26 @@ func (d *DB) load() {
 func (d *DB) refreshLoop() {
 	for {
 		fi, err := os.Stat(filepath.Join(d.dir, d.file))
+		var failed error
 		if err != nil || time.Since(fi.ModTime()) > 35*24*time.Hour {
-			if err := d.download(); err != nil {
-				d.log.Warn(d.what()+" download failed", "err", err)
+			if failed = d.download(); failed != nil {
+				d.log.Warn(d.what()+" download failed", "err", failed)
 			} else {
 				d.load()
 				d.log.Info(d.what() + " updated")
 			}
 		}
-		time.Sleep(24 * time.Hour)
+		time.Sleep(nextTry(failed))
 	}
+}
+
+// nextTry is how long to wait after a look at the database's age, and a
+// download that worked or failed.
+func nextTry(failed error) time.Duration {
+	if failed != nil {
+		return time.Hour
+	}
+	return 24 * time.Hour
 }
 
 func (d *DB) download() error {

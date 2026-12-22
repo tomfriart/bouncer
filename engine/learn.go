@@ -108,6 +108,7 @@ func scannerLike(p string) bool {
 // pattern "/x" matches every path that starts with it, at any answer, so a
 // suggestion must not start any path a site answered or a user asked for.
 func Suggest(in LearnInput) []Suggestion {
+	base := slices.DeleteFunc(slices.Clone(in.Probe), func(x string) bool { return slices.Contains(in.Learned, x) })
 	learnedOnly := func(b store.Ban) bool { // a probe ban only learned patterns explain
 		if b.Rule != "probe" || len(in.Learned) == 0 || len(b.EvidenceIDs) == 0 {
 			return false
@@ -117,27 +118,28 @@ func Suggest(in LearnInput) []Suggestion {
 			if !ok || !readers.IsProbe(p, in.Learned) {
 				return false
 			}
-			if base := slices.DeleteFunc(slices.Clone(in.Probe), func(x string) bool { return slices.Contains(in.Learned, x) }); readers.IsProbe(p, base) {
+			if readers.IsProbe(p, base) {
 				return false
 			}
 		}
 		return true
 	}
 	bad := map[string]bool{} // ban networks of strong rules (an address or /64)
-	var banned []netip.Prefix
+	banned := map[netip.Prefix]bool{}
+	sizes := map[int]bool{} // the prefix lengths among them
 	for _, b := range in.Bans {
 		p, err := netip.ParsePrefix(b.Network)
 		if err != nil {
 			continue
 		}
-		banned = append(banned, p)
+		banned[p.Masked()], sizes[p.Bits()] = true, true
 		if b.Source == "rule" && strongRules[b.Rule] && !learnedOnly(b) {
 			bad[p.String()] = true
 		}
 	}
 	isBanned := func(a netip.Addr) bool {
-		for _, p := range banned {
-			if p.Contains(a) {
+		for n := range sizes {
+			if p, err := a.Prefix(n); err == nil && banned[p] {
 				return true
 			}
 		}

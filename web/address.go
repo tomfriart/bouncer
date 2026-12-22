@@ -27,7 +27,21 @@ func (s *Server) address(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	hist, err := s.st.CaseHistory(n)
+	b, err := s.st.BanByNetwork(n)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	record := n
+	if pfx, err := detect.ParsePrefix(n); err == nil && pfx.IsSingleIP() && c == nil && b == nil {
+		if record = detect.Key(pfx.Addr()).String(); record != n { // the engine weighs and bans IPv6 by its /64
+			if c, err = s.st.Case(record); err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
+		}
+	}
+	hist, err := s.st.CaseHistory(record)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -36,17 +50,12 @@ func (s *Server) address(w http.ResponseWriter, r *http.Request) {
 	if hist == nil {
 		hist = []store.CaseEvent{}
 	}
-	b, err := s.st.BanByNetwork(n)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
 	length, err := s.eng.Length(b)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	decisions, err := s.st.DecisionsFor(n)
+	decisions, err := s.st.DecisionsFor(record)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -69,27 +78,26 @@ func (s *Server) address(w http.ResponseWriter, r *http.Request) {
 		evs = []detect.Stored{}
 	}
 	judgement := s.eng.Judgement(n, b)
-	if pfx, err := detect.ParsePrefix(n); judgement == nil && err == nil && pfx.IsSingleIP() && pfx.Addr().Is6() {
-		key := detect.Key(pfx.Addr()).String() // the engine weighs and bans IPv6 by its /64
-		kb, err := s.st.BanByNetwork(key)
+	if judgement == nil && record != n {
+		kb, err := s.st.BanByNetwork(record)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		judgement = s.eng.Judgement(key, kb)
+		judgement = s.eng.Judgement(record, kb)
 	}
 	hit, listed := s.eng.NeverBan(n, now())
 	st, _ := s.st.Settings()
 	pfx, _ := detect.ParsePrefix(n)
-	bits := 24
+	bits, need := 24, st.RangeIPs
 	if pfx.Addr().Is6() {
-		bits = 64
+		bits, need = 48, 0 // what "Ban the /48" bans; the range rule is for IPv4
 	}
 	rng, _ := pfx.Addr().Prefix(bits)
 	banned := 0
 	if act, err := s.st.ActiveBans(); err == nil {
 		for _, ab := range act {
-			if bp, err := detect.ParsePrefix(ab.Network); err == nil && bp.IsSingleIP() && rng.Contains(bp.Addr()) {
+			if bp, err := detect.ParsePrefix(ab.Network); err == nil && (bp.IsSingleIP() || bp.Addr().Is6() && bp.Bits() > bits) && rng.Contains(bp.Addr()) {
 				banned++
 			}
 		}
@@ -108,7 +116,7 @@ func (s *Server) address(w http.ResponseWriter, r *http.Request) {
 		"case": c, "history": hist, "ban": b, "length": length, "decisions": decisions, "blocked": s.eng.BanHit(n), "protected": why,
 		"note": s.addressNote(n, b), "judgement": judgement, "never": map[string]any{"listed": listed, "kind": hit.Kind, "why": hit.Why},
 		"events": pageOut[detect.Stored]{Items: evs, Total: total, Offset: p.Offset, Limit: p.Limit},
-		"range":  map[string]any{"network": rng.String(), "banned": banned, "need": st.RangeIPs}})
+		"range":  map[string]any{"network": rng.String(), "banned": banned, "need": need}})
 }
 
 // addressNote is your note on an address ("": none). A banned address's ban

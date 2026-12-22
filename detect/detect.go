@@ -144,8 +144,9 @@ type BanInfo struct {
 	Active   bool
 	Unbanned *int64 // when it was lifted (pardon or expiry)
 	Pardoned bool   // the owner lifted it (or said it was wrong): not a served ban
-	// Unsure: it rests on counts. Hard proof doesn't wait for it to end, and
-	// isn't forgotten when it does. Not for a pardoned one.
+	// Unsure: it rests on counts, and you didn't choose its end. Hard proof
+	// doesn't wait for it to end, and isn't forgotten when it does. Not for a
+	// pardoned one.
 	Unsure bool
 	Brief  bool // shorter than a day: it doesn't count towards a range
 }

@@ -224,7 +224,11 @@ async function alerts() {
   const test = async () => {
     const chans = ["discord", "ntfy"].filter((c) => n[c]);
     if (!chans.length) { toast("Save an address first.", true); return; }
-    for (const c of chans) await act("/api/v1/notify/test", c, `Sent a test alert to ${chans.map((x) => name[x]).join(" and ")}.`);
+    const sent = [], failed = [];
+    for (const c of chans) {
+      try { await api("POST", "/api/v1/notify/test", { channel: c }); sent.push(name[c]); } catch (e) { failed.push(`${name[c]}: ${e.message}`); }
+    }
+    toast([sent.length ? `Sent a test alert to ${sent.join(" and ")}.` : "", ...failed].filter(Boolean).join(" "), failed.length > 0);
   };
   f.form.append(el("section", { class: "card", "aria-labelledby": "al" },
     el("div", { class: "hd" }, el("h2", { id: "al" }, "Alerts"), el("button", { type: "button", class: "btn s", onclick: test, disabled: !n.discord && !n.ntfy }, "Send a test")),

@@ -8,6 +8,7 @@ package services
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"slices"
 	"sort"
 	"strconv"
@@ -276,7 +277,7 @@ func Build(now int64, fwd []Forward, listening []Port, manual []Service, seen ma
 			if f.s.Source == "forward" {
 				sv.Name = forwardName(f.s.Dest)
 			} else {
-				sv.Name = "Listening: " + f.port.String()
+				sv.Name = listeningName + f.port.String()
 			}
 			r.Services = append(r.Services, sv)
 		}
@@ -285,7 +286,7 @@ func Build(now int64, fwd []Forward, listening []Port, manual []Service, seen ma
 		if len(sv.Ports)+len(sv.Gone) == 0 {
 			sv.Country, sv.Lists = pf.Country, pf.Lists
 		}
-		if pf.Name != "" {
+		if pf.Name != "" && !automatic(pf.Name) {
 			sv.Name = pf.Name
 		}
 		if f.gone {
@@ -365,6 +366,23 @@ func forwardName(dest string) string {
 		return "Forwarded by the firewall"
 	}
 	return "Forwarded to " + dest
+}
+
+const listeningName = "Listening: "
+
+// automatic says whether a name is one bouncer gave: the page sends it along
+// with a switch, and it must follow where the ports go.
+func automatic(name string) bool {
+	if name == forwardName("docker") || name == forwardName("firewall") {
+		return true
+	}
+	if p, ok := strings.CutPrefix(name, listeningName); ok {
+		_, err := parsePort(p)
+		return err == nil
+	}
+	dest, ok := strings.CutPrefix(name, forwardName(""))
+	_, err := netip.ParseAddr(dest)
+	return ok && err == nil
 }
 
 // ApplyOff sets the bouncer switch of every service from the owner's choices

@@ -14,7 +14,7 @@ import (
 // MaxLineShown: longer lines are cut when shown on the page.
 const MaxLineShown = 4000
 
-// LastLines returns the last n complete lines of a file, reading at most
+// LastLines returns the last n complete lines of a file, whole, reading at most
 // maxBytes from its end, and a cursor (as Tail's) just after the last one, so
 // Tail.Poll continues from there.
 func LastLines(path string, n int, maxBytes int64) ([]string, string, error) {
@@ -62,7 +62,7 @@ func LastLines(path string, n int, maxBytes int64) ([]string, string, error) {
 	}
 	lines := make([]string, len(parts))
 	for i, p := range parts {
-		lines[i] = Shown(string(p))
+		lines[i] = string(p)
 	}
 	return lines, fmt.Sprintf("%d:%d", ino, start+int64(end)), nil
 }

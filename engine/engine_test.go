@@ -534,8 +534,8 @@ func TestDailySummaryProtectedTimes(t *testing.T) {
 func TestProbeOnUsedPathNoBan(t *testing.T) {
 	v := setup(t, false)
 	v.e.Paths = &Paths{}
-	v.e.Paths.Saw("app.example.com", "/admin/", "198.51.100.1", v.now-60)
-	v.e.Paths.Saw("app.example.com", "/admin/", "198.51.100.2", v.now-60)
+	v.e.Paths.Saw("app.example.com", "/admin/", "198.51.100.1", false, v.now-60)
+	v.e.Paths.Saw("app.example.com", "/admin/", "198.51.100.2", false, v.now-60)
 	v.st.AddEvents("traefik", "1", []event.Event{{Time: v.now - 10, Kind: event.Probe, IP: "203.0.113.5", Detail: "/admin/", Source: "traefik"},
 		{Time: v.now - 10, Kind: event.Probe, IP: "203.0.113.6", Detail: "/.env", Source: "traefik"}})
 	if _, err := v.e.Evaluate(v.ctx); err != nil {

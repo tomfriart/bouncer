@@ -1,6 +1,7 @@
 package geo
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -35,5 +36,15 @@ func TestDownloadTimesOut(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(d.dir, file+".tmp")); err == nil {
 		t.Fatal("left its temporary file")
+	}
+}
+
+// A first start without network: the next try is soon, not a day later.
+func TestFailedDownloadTriesAgainSoon(t *testing.T) {
+	if d := nextTry(errors.New("no network")); d > time.Hour {
+		t.Fatalf("waits %v after a failed download", d)
+	}
+	if d := nextTry(nil); d < 12*time.Hour {
+		t.Fatalf("waits %v after a good one", d)
 	}
 }

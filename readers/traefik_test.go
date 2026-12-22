@@ -403,7 +403,7 @@ func TestTraefikOddMethod(t *testing.T) {
 // learned probe patterns must never cover them.
 func TestTraefikAnswered(t *testing.T) {
 	var got []string
-	r := WebRules{Answered: func(host, p, ip string, at int64) { got = append(got, host+p) }}
+	r := WebRules{Answered: func(host, p, ip string, moved bool, at int64) { got = append(got, host+p) }}
 	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":200,"RequestPath":"/API/Health?x=1"}`, r)
 	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":404,"RequestPath":"/missing"}`, r)
 	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"b.example.com","RouterName":"","DownstreamStatus":200,"RequestPath":"/nosite"}`, r)
@@ -416,7 +416,7 @@ func TestTraefikAnswered(t *testing.T) {
 // recorded as answered: there are too many and they would push out the rest.
 func TestTraefikAnsweredSkipsIgnored(t *testing.T) {
 	var got []string
-	r := WebRules{Ignore: []string{"/remote.php"}, Answered: func(host, p, ip string, at int64) { got = append(got, host+p) }}
+	r := WebRules{Ignore: []string{"/remote.php"}, Answered: func(host, p, ip string, moved bool, at int64) { got = append(got, host+p) }}
 	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":207,"RequestPath":"/remote.php/dav/files/x"}`, r)
 	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":200,"RequestPath":"/index.php"}`, r)
 	if strings.Join(got, ",") != "a.example.com/index.php" {

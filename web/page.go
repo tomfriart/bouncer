@@ -188,16 +188,27 @@ func (s *Server) resultsOf(all bool) func(addr string) addrResult {
 		}
 		var r addrResult
 		if a, err := netip.ParseAddr(ip); err == nil {
-			n := netip.PrefixFrom(a, a.BitLen()).String()
-			if all {
-				r = cases[n]
-			} else if c, _ := s.st.Case(n); c != nil {
-				r = addrResult{c.State, c.Score}
+			// the engine keeps IPv6 by its /64; a ban by hand can be for one address
+			key, own := detect.Key(a).String(), netip.PrefixFrom(a, a.BitLen()).String()
+			record := func(n string) (x addrResult) {
+				if all {
+					return cases[n]
+				}
+				if c, _ := s.st.Case(n); c != nil {
+					x = addrResult{c.State, c.Score}
+				}
+				return x
 			}
-			if spared[n] && (r.result == "" || r.result == "watching") {
+			r = record(key)
+			if own != key {
+				if x := record(own); r.result == "" || x.result == "banned" {
+					r = x
+				}
+			}
+			if spared[key] && (r.result == "" || r.result == "watching") {
 				r.result = "spared"
 			}
-			if would[n] {
+			if would[key] {
 				r.result = "would ban"
 			}
 			if covering(ranges, a) != "" { // a range ban outranks its own record

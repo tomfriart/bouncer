@@ -49,3 +49,20 @@ func TestBugProfileResetDropsRecentLogin(t *testing.T) {
 		t.Fatalf("login from 1 h ago lost: %+v", g)
 	}
 }
+
+// "bot" in a phone's brand is no bot, and an uptime monitor is a known one.
+func TestBotWordInsideAName(t *testing.T) {
+	for ua, bot := range map[string]bool{
+		"Mozilla/5.0 (Linux; Android 13; CUBOT KINGKONG 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36": false,
+		"Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)":                                                       true,
+		"Mozilla/5.0 (Linux; Android 13; CUBOT) AppleWebKit/537.36 (KHTML, like Gecko; compatible; bingbot/2.0)":                         true,
+	} {
+		if got := botUA(ua); got != bot {
+			t.Errorf("%s: %v", ua, got)
+		}
+	}
+	r := readers.Request{Site: true, Answered: true, Status: 200, Path: "/", UA: "Mozilla/5.0+(compatible; UptimeRobot/2.0; http://www.uptimerobot.com/)"}
+	if c := Client(r); c != "UptimeRobot" {
+		t.Errorf("UptimeRobot is %q", c)
+	}
+}

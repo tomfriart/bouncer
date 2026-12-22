@@ -840,6 +840,7 @@ func TestStatsBans(t *testing.T) {
 		`INSERT INTO bans(network,source,rule,reason,note,evidence,created,active) VALUES('203.0.113.5/32','rule','probe','old','','[]',` + fmt.Sprint(n-40*86400) + `,0)`,
 		`INSERT INTO reviews(network,created,rule,reason,why,signs,evidence,decided,outcome) VALUES('198.51.100.1/32',` + fmt.Sprint(n-60) + `,'web','x','y','{}','[]',` + fmt.Sprint(n-50) + `,'ban')`,
 		`INSERT INTO reviews(network,created,rule,reason,why,signs,evidence,decided,outcome) VALUES('198.51.100.2/32',` + fmt.Sprint(n-60) + `,'web','x','y','{}','[]',` + fmt.Sprint(n-50) + `,'person')`,
+		`INSERT INTO reviews(network,created,rule,reason,why,signs,evidence,decided,outcome) VALUES('198.51.100.7/32',` + fmt.Sprint(n-60) + `,'web','x','y','{}','[]',` + fmt.Sprint(n-50) + `,'banned: 198.51.100.0/24')`, // not by you
 		`INSERT INTO reviews(network,created,rule,reason,why,signs,evidence) VALUES('198.51.100.3/32',` + fmt.Sprint(n-60) + `,'web','x','y','{}','[]')`,
 		`INSERT INTO triage_log(time,network,rule,verdict,why,mode) VALUES(` + fmt.Sprint(n-30) + `,'198.51.100.4/32','web','person','a sign','on')`,
 		`INSERT INTO triage_log(time,network,rule,verdict,why,mode) VALUES(` + fmt.Sprint(n-30) + `,'198.51.100.5/32','web','bot','x','on')`,
@@ -858,11 +859,11 @@ func TestStatsBans(t *testing.T) {
 			BansByHand  int            `json:"bansByHand"`
 			ByRule      map[string]int `json:"byRule"`
 		} `json:"perDay"`
-		BanRules     []kv                            `json:"banRules"`
-		BanCountries []kv                            `json:"banCountries"`
-		Reviews      struct{ Sent, Bot, Person int } `json:"reviews"`
-		Triage       struct{ Bot, Person int }       `json:"triage"`
-		WrongBans    int                             `json:"wrongBans"`
+		BanRules     []kv                                  `json:"banRules"`
+		BanCountries []kv                                  `json:"banCountries"`
+		Reviews      struct{ Sent, Bot, Person, Open int } `json:"reviews"`
+		Triage       struct{ Bot, Person int }             `json:"triage"`
+		WrongBans    int                                   `json:"wrongBans"`
 	}
 	v.get(t, "/api/v1/stats?days=7", &s)
 	last := s.PerDay[len(s.PerDay)-1]
@@ -888,7 +889,7 @@ func TestStatsBans(t *testing.T) {
 	if len(s.BanCountries) != 1 || s.BanCountries[0].Count != 4 {
 		t.Fatalf("ban countries %+v", s.BanCountries)
 	}
-	if s.Reviews.Sent != 3 || s.Reviews.Bot != 1 || s.Reviews.Person != 1 {
+	if s.Reviews.Sent != 4 || s.Reviews.Bot != 1 || s.Reviews.Person != 1 || s.Reviews.Open != 1 {
 		t.Fatalf("reviews %+v", s.Reviews)
 	}
 	if s.Triage.Bot != 1 || s.Triage.Person != 1 {

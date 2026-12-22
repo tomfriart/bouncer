@@ -36,7 +36,7 @@ func TestLastLinesShortAndLong(t *testing.T) {
 	if lines, _, _ := LastLines(p, 200, 1<<20); strings.Join(lines, "|") != "one|two" {
 		t.Fatalf("%q", lines)
 	}
-	// a long line is cut, and only maxBytes are read from the end
+	// only maxBytes are read from the end; a long line stays whole (the page cuts it)
 	os.WriteFile(p, []byte(strings.Repeat("x", 10000)+"\nshort\n"), 0o644)
 	lines, _, _ := LastLines(p, 200, 100)
 	if strings.Join(lines, "|") != "short" {
@@ -44,7 +44,7 @@ func TestLastLinesShortAndLong(t *testing.T) {
 	}
 	os.WriteFile(p, []byte(strings.Repeat("y", 10000)+"\n"), 0o644)
 	lines, _, _ = LastLines(p, 5, 1<<20)
-	if len(lines) != 1 || len(lines[0]) > MaxLineShown+10 {
+	if len(lines) != 1 || len(lines[0]) != 10000 {
 		t.Fatalf("%d lines, %d bytes", len(lines), len(lines[0]))
 	}
 	if _, _, err := LastLines(filepath.Join(t.TempDir(), "none"), 5, 100); err == nil {

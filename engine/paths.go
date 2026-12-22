@@ -16,17 +16,29 @@ const maxPaths = 200000
 // memory and filled again from the end of Traefik's log at start. A learned
 // probe pattern never covers one of them.
 type Paths struct {
-	mu sync.Mutex
-	m  map[string]*pathUse // path → when and for whom it was answered
+	mu     sync.Mutex
+	m      map[string]*pathUse // path → when and for whom it was answered
+	blanks map[string]bool     // sites that redirect hidden files too: they send every path on
 }
 
 // pathUse: when a path was last answered, for up to three address groups, and
-// by which sites.
+// by which sites. moved: for whom it was a redirect, where that says something.
 type pathUse struct {
 	at    int64
 	who   []netip.Prefix
+	moved []redirect
 	hosts []string
 }
+
+type redirect struct {
+	who  netip.Prefix
+	host string
+}
+
+const (
+	maxMoved  = 8    // redirects kept per path: one address can ask several sites
+	maxBlanks = 1000 // sites known to redirect everything
+)
 
 // maxPathHosts bounds the sites kept for one path; past it a further site's
 // refusals of it count as before.
@@ -57,16 +69,21 @@ func shorten(path string) string {
 	return path
 }
 
-// Saw notes a path a site answered for an address. Safe on nil.
-func (p *Paths) Saw(host, path, ip string, at int64) {
+// Saw notes a path a site answered for an address; moved: with a redirect. Safe
+// on nil.
+func (p *Paths) Saw(host, path, ip string, moved bool, at int64) {
 	if p == nil {
 		return
 	}
+	hidden := moved && detect.HiddenFile(path)
 	path = shorten(path)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.m == nil {
-		p.m = map[string]*pathUse{}
+		p.m, p.blanks = map[string]*pathUse{}, map[string]bool{}
+	}
+	if hidden && len(p.blanks) < maxBlanks {
+		p.blanks[host] = true
 	}
 	u := p.m[path]
 	if u == nil {
@@ -74,8 +91,15 @@ func (p *Paths) Saw(host, path, ip string, at int64) {
 		p.m[path] = u
 	}
 	u.at = max(u.at, at)
-	if g, ok := group(ip); ok && len(u.who) < 3 && !slices.Contains(u.who, g) {
+	if g, ok := group(ip); ok && !moved && len(u.who) < 3 && !slices.Contains(u.who, g) {
 		u.who = append(u.who, g)
+	} else if r := (redirect{g, host}); ok && moved && !p.blanks[host] && !slices.Contains(u.moved, r) {
+		if len(u.moved) == maxMoved { // full: of a site that sent everything on, it turned out
+			u.moved = slices.DeleteFunc(u.moved, func(r redirect) bool { return p.blanks[r.host] })
+		}
+		if len(u.moved) < maxMoved {
+			u.moved = append(u.moved, r)
+		}
 	}
 	if len(u.hosts) < maxPathHosts && !slices.Contains(u.hosts, host) {
 		u.hosts = append(u.hosts, host)
@@ -163,7 +187,8 @@ func (p *Paths) Answered(host, path string) bool {
 }
 
 // UsedByOthers says whether sites answered a path (as Saw keeps it) for at
-// least two address groups other than ip's. Safe on nil.
+// least two address groups other than ip's. A site that redirects every path,
+// to its login page, doesn't say it has this one. Safe on nil.
 func (p *Paths) UsedByOthers(path, ip string) bool {
 	if p == nil {
 		return false
@@ -175,11 +200,15 @@ func (p *Paths) UsedByOthers(path, ip string) bool {
 	if u == nil {
 		return false
 	}
-	n := 0
+	others := map[netip.Prefix]bool{}
 	for _, g := range u.who {
-		if g != me {
-			n++
+		others[g] = true
+	}
+	for _, r := range u.moved {
+		if !p.blanks[r.host] {
+			others[r.who] = true
 		}
 	}
-	return n >= 2
+	delete(others, me)
+	return len(others) >= 2
 }

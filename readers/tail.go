@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -31,10 +32,37 @@ func parseCursor(c string) (ino uint64, off int64, ok bool) {
 	return i, o, true
 }
 
+// rest returns the lines written to a log after off, before it was moved away
+// (rotation) to another name in its folder; false when there are none, or it is
+// gone.
+func (t *Tail) rest(ino uint64, off int64) ([]string, string, bool) {
+	dir := filepath.Dir(t.Path)
+	es, _ := os.ReadDir(dir)
+	for _, e := range es {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Ino != ino {
+			continue
+		}
+		old := &Tail{Path: filepath.Join(dir, e.Name()), Max: t.Max}
+		if old.Path == t.Path {
+			return nil, "", false
+		}
+		lines, next, err := old.Poll(fmt.Sprintf("%d:%d", ino, off))
+		return lines, next, err == nil && len(lines) > 0
+	}
+	return nil, "", false
+}
+
 // Poll returns the complete lines written after cursor. An empty or unreadable
 // cursor starts at the end of the file: old lines are not replayed. A new file
 // at the path (rotation) or a file shorter than the offset (truncation) is read
-// from the start.
+// from the start, after what is left in the old one.
 func (t *Tail) Poll(cursor string) ([]string, string, error) {
 	f, err := os.Open(t.Path)
 	if err != nil {
@@ -54,7 +82,12 @@ func (t *Tail) Poll(cursor string) ([]string, string, error) {
 	switch {
 	case !ok:
 		return nil, fmt.Sprintf("%d:%d", ino, size), nil
-	case cIno != ino || size < off:
+	case cIno != ino:
+		if lines, next, ok := t.rest(cIno, off); ok {
+			return lines, next, nil
+		}
+		off = 0
+	case size < off:
 		off = 0
 	}
 	max := t.Max

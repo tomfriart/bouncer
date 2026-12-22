@@ -230,7 +230,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	infos := make([]detect.BanInfo, len(all))
 	for i, b := range all {
 		infos[i] = detect.BanInfo{Network: b.Network, Source: b.Source, Created: b.Created, Active: b.Active, Unbanned: b.Unbanned,
-			Pardoned: !b.Active && b.Unbanned != nil && b.Strikes == 0 && b.Step == 0, Unsure: b.Step > 0, Brief: brief(&b)}
+			Pardoned: !b.Active && b.Unbanned != nil && b.Strikes == 0 && b.Step == 0, Unsure: b.Step > 0 && !(b.Active && b.HandSet), Brief: brief(&b)}
 	}
 	svc, err := e.buildServices(now, false)
 	if err != nil {
@@ -338,7 +338,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 			if d.Verdict != string(triage.Person) { // Triage's people are in the Review tab's log
 				e.protected = append(e.protected, d)
 			}
-			if e.St.Reviewing(d.Network) { // a person after all, or allowed since
+			if e.St.Reviewing(d.Network) && !e.St.AskedOnProof(d.Network) { // a person after all; hard proof stays yours to judge
 				e.St.DecideReview(d.Network, "person: "+d.Protected, now)
 			}
 			if seen, _ := e.St.HasDecision(d.Network, d.Reason, false); seen {

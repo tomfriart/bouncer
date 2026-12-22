@@ -3,10 +3,12 @@
 package store
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -352,16 +354,27 @@ func (s *Store) EventsByID(ids []int64) ([]detect.Stored, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
+	ids = slices.Clone(ids)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	var out []detect.Stored
+	for part := range slices.Chunk(ids, 1000) { // SQLite takes only so many in one question
+		args := make([]any, len(part))
+		for i, id := range part {
+			args[i] = id
+		}
+		rows, err := s.db.Query(`SELECT `+eventCols+` FROM events WHERE id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		evs, err := scanEvents(rows, nil, 0)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, evs...)
 	}
-	rows, err := s.db.Query(`SELECT `+eventCols+` FROM events WHERE id IN (`+ph+`) ORDER BY time DESC, id DESC`, args...)
-	if err != nil {
-		return nil, err
-	}
-	return scanEvents(rows, nil, 0)
+	slices.SortFunc(out, func(a, b detect.Stored) int { return cmp.Or(cmp.Compare(b.Time, a.Time), cmp.Compare(b.ID, a.ID)) })
+	return out, nil
 }
 
 // PruneEvents deletes events older than before, except those a ban, decision

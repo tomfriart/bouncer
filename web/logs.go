@@ -144,7 +144,10 @@ func (s *Server) logLines(w http.ResponseWriter, r *http.Request) {
 	if lines == nil {
 		lines = []string{}
 	}
-	kinds, cc := s.annotate(lf, lines)
+	kinds, cc := s.annotate(lf, lines) // on the whole lines
+	for i := range lines {
+		lines[i] = readers.Shown(lines[i])
+	}
 	writeJSON(w, 200, map[string]any{"lines": lines, "cursor": cur, "kinds": kinds, "countries": cc})
 }
 

@@ -165,13 +165,13 @@ export default async function stats(main, r) {
   const banSeries = top.map((k, i) => [ruleWords[k] || k, colours[i], (b) => b.rules[k] || 0]);
   if ((s.banRules || []).length > 5) banSeries.push(["Other", "var(--ln2)", (b) => Object.entries(b.rules).reduce((a, [k, n]) => a + (shown.has(k) ? 0 : n), 0)]);
   const dropped = sum.dropped || {}, allDropped = (dropped.ban || 0) + (dropped.scan || 0) + (dropped.country || 0);
-  const rv = s.reviews || { sent: 0, bot: 0, person: 0 }, waiting = rv.sent - rv.bot - rv.person;
+  const rv = s.reviews || { sent: 0, bot: 0, person: 0, open: 0 }, closed = rv.sent - rv.bot - rv.person - rv.open; // without you: banned or allowed some other way, or a person after all
   const inPeriod = { "24h": "in 24 hours", 7: "this week", 30: "in 30 days", 90: "in 90 days", 365: "this year", 3650: "so far" }[period];
 
   const totals = el("section", { "aria-label": "Totals", class: "g4" },
     tile("New bans", num(total), hourly ? `${num(total)} in 24 hours` : `${num(Math.round(total / Math.max(1, days)))} a day`),
     tile("Packets dropped", num(allDropped), `${num(dropped.ban)} by bans · since counting began`),
-    tile("Sent to review", num(rv.sent), [`${num(rv.bot)} bot`, `${num(rv.person)} person`, waiting > 0 ? `${num(waiting)} waiting` : ""].filter(Boolean).join(" · ")),
+    tile("Sent to review", num(rv.sent), [`${num(rv.bot)} bot`, `${num(rv.person)} person`, closed > 0 ? `${num(closed)} settled without you` : "", rv.open ? `${num(rv.open)} waiting` : ""].filter(Boolean).join(" · ")),
     tile("Wrong bans", num(s.wrongBans || 0), s.wrongBans ? `of ${plural(total, "new ban")}` : "none " + inPeriod, s.wrongBans ? "var(--warn)" : "var(--ok)"));
 
   const banTable = table(bs, [["New bans", (b) => b.bans], ...banSeries.map(([n, , f]) => [n, f])], hourly ? "Hour" : size === 1 ? "Day" : "From");

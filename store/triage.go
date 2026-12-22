@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+
+	"bouncer/detect"
 )
 
 // Review is an address Triage couldn't tell: a person or a bot? The owner decides.
@@ -34,6 +36,13 @@ func (s *Store) AddReview(r Review) (bool, error) {
 		return syncCase(tx, r.Network, r.Created, "review opened: "+r.Reason, byBouncer)
 	})
 	return err == nil, err
+}
+
+// AskedOnProof says whether a network's open review rests on hard proof.
+func (s *Store) AskedOnProof(network string) bool {
+	var rule string
+	s.db.QueryRow(`SELECT rule FROM reviews WHERE decided=0 AND network=?`, network).Scan(&rule)
+	return detect.CertainRules[rule]
 }
 
 // Reviewing says whether a network waits for the owner's decision.
@@ -228,9 +237,10 @@ func (s *Store) Signs(since int64) ([]Sign, error) {
 	return out, rows.Err()
 }
 
-// DecidedReviews are the reviews decided since, newest first, as verdicts by "you".
+// DecidedReviews are the reviews you decided since, newest first, as verdicts by
+// "you"; not those that closed by themselves ("banned: …", "person: …", "allowed: …").
 func (s *Store) DecidedReviews(since int64) ([]TriageEntry, error) {
-	rows, err := s.db.Query(`SELECT decided, network, rule, outcome, reason FROM reviews WHERE decided>=? AND decided>0 ORDER BY decided DESC LIMIT 200`, since)
+	rows, err := s.db.Query(`SELECT decided, network, rule, outcome, reason FROM reviews WHERE decided>=? AND decided>0 AND outcome IN ('ban','person') ORDER BY decided DESC LIMIT 200`, since)
 	if err != nil {
 		return nil, err
 	}

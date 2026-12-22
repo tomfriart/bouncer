@@ -30,7 +30,7 @@ type WebRules struct {
 	Served func(ip string, at int64)
 	// Answered: a path (lower case, no query) a site answered with a status
 	// below 400, with the site's name; learned probe patterns never cover one
-	Answered func(host, path, ip string, at int64)
+	Answered func(host, path, ip string, moved bool, at int64)
 	// Request, when set, hears every request: what Triage tells people from bots by
 	Request func(Request)
 }
@@ -208,7 +208,7 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 		r.Served(ev.IP, ev.Time)
 	}
 	if !noSite && answered && in.DownstreamStatus < 400 && r.Answered != nil && !ignoredPath(path, r.Ignore) {
-		r.Answered(ev.Host, strings.ToLower(path), ev.IP, ev.Time)
+		r.Answered(ev.Host, strings.ToLower(path), ev.IP, in.DownstreamStatus >= 300 && in.DownstreamStatus != 304, ev.Time)
 	}
 	if r.Request != nil {
 		q := Request{IP: ev.IP, Host: SiteName(strings.ToValidUTF8(in.RequestHost, "")), Path: strings.ToLower(path), Method: strings.ToUpper(in.RequestMethod),

@@ -97,7 +97,7 @@ export async function detection() {
     });
     custom[id] = chip("Custom", "info");
     custom[id].style.display = cur === "custom" ? "" : "none";
-    return line(name, hint, el("span", { class: "row", style: "gap: 8px; flex-wrap: nowrap" }, custom[id], segs[id]));
+    return line(name, hint, el("span", { class: "row lvl" }, custom[id], segs[id]));
   });
   const bot = segIn("Bot signs", [["less", "Less"], ["normal", "Normal"], ["more", "More"]], s.botSigns || "normal");
   f.field("botSigns", bot.get, bot.set);

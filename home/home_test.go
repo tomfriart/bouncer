@@ -132,3 +132,18 @@ func TestSetNamesKeepsState(t *testing.T) {
 		t.Fatalf("removed name still protects: %v", ps)
 	}
 }
+
+// A name that moves twice in a day: the first address keeps its day too.
+func TestTwoMovesInADay(t *testing.T) {
+	now := int64(1000)
+	dns := &fakeDNS{}
+	r := newRes(memKV{}, dns, &now)
+	for _, a := range []string{"203.0.113.5", "203.0.113.6", "203.0.113.7"} {
+		dns.addrs = []netip.Addr{netip.MustParseAddr(a)}
+		r.Refresh(context.Background())
+		now += 3600
+	}
+	if ps := r.Prefixes(); !has(ps, "203.0.113.5/32") || !has(ps, "203.0.113.6/32") || !has(ps, "203.0.113.7/32") {
+		t.Fatalf("%v", ps)
+	}
+}

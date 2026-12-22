@@ -64,6 +64,30 @@ func (s *Server) setBouncer(ports []services.Port, on *bool) error {
 	return s.st.SavePortOff(offs)
 }
 
+// sameSwitch gives the ports a service gets the mode it is in: Off when one of
+// its ports is, then Watch, as the page shows it. A port with a switch of its
+// own keeps that.
+func (s *Server) sameSwitch(old, ports []services.Port) error {
+	offs, err := s.st.PortOff()
+	if err != nil {
+		return err
+	}
+	var is services.Off
+	for _, p := range old {
+		o := offs[p.String()]
+		is.Off, is.Silent, is.Since = is.Off || o.Off, is.Silent || o.Silent, max(is.Since, o.Since)
+	}
+	if !is.Off {
+		return nil
+	}
+	for _, p := range ports {
+		if _, has := offs[p.String()]; !has {
+			offs[p.String()] = is
+		}
+	}
+	return s.st.SavePortOff(offs)
+}
+
 func checkService(in serviceIn) ([]services.Port, string) {
 	name := strings.TrimSpace(in.Name)
 	if name == "" || len(name) > 100 {
@@ -145,6 +169,11 @@ func (s *Server) applyServiceEdit(in serviceIn) (int, string) {
 				return 400, msg
 			}
 			old := m.Ports
+			if in.Bouncer == nil { // its new ports take the switch it has
+				if err := s.sameSwitch(old, ps); err != nil {
+					return 500, err.Error()
+				}
+			}
 			m.Name, m.Ports, m.Country, m.Lists = strings.TrimSpace(in.Name), ps, in.Country, in.Lists
 			if err := s.st.PutService(&m); err != nil {
 				return 500, err.Error()

@@ -286,8 +286,12 @@ func asset(path string) bool {
 var botWords = []string{"bot", "crawl", "spider", "scan", "curl", "python", "go-http", "zgrab", "wget", "java/", "libwww",
 	"httpx", "nuclei", "expanse", "censys", "masscan", "nmap", "headless", "fasthttp", "aiohttp", "axios", "node-fetch", "netsupport"}
 
+// notBots: names with a bot word in them that are none: a phone brand, and a
+// monitor of the owner's.
+var notBots = strings.NewReplacer("cubot", "", "uptimerobot", "")
+
 func botUA(ua string) bool {
-	l := strings.ToLower(ua)
+	l := notBots.Replace(strings.ToLower(ua))
 	for _, w := range botWords {
 		if strings.Contains(l, w) {
 			return true

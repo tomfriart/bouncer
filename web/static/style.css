@@ -7,7 +7,7 @@ body{margin:0}
 h1{font-size:24px;line-height:1.25;margin:0;font-weight:700;letter-spacing:-.01em}h2{font-size:15px;margin:0;font-weight:600}h3{font-size:13px;margin:0;font-weight:600;color:var(--tx2)}p{margin:0}
 a{color:var(--ac);text-decoration:none}a:hover{text-decoration:underline}.muted{color:var(--tx2)}.small{font-size:13px}.mono{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:13px}
 .card{background:var(--sf);border:1px solid var(--ln);border-radius:12px;box-shadow:var(--sh)}.pad{padding:16px 18px}.hd{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid var(--ln)}
-.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.sp{flex:1 1 auto}.col{display:flex;flex-direction:column;gap:12px}
+.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.row.lvl{gap:8px;flex-wrap:nowrap}.sp{flex:1 1 auto}.col{display:flex;flex-direction:column;gap:12px}
 .g2,.g3,.g4{display:grid;gap:16px}.g2{grid-template-columns:repeat(2,minmax(0,1fr))}.g3{grid-template-columns:repeat(3,minmax(0,1fr))}.g4{grid-template-columns:repeat(4,minmax(0,1fr))}.split{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:16px;align-items:start}
 .btn{box-sizing:border-box;min-height:40px;padding:0 14px;border-radius:8px;border:1px solid var(--ln2);background:var(--sf);color:var(--tx);font:600 14px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;white-space:nowrap}.btn:hover{text-decoration:none;border-color:var(--tx2)}
 .btn.p{background:var(--ac);border-color:var(--ac);color:var(--acx)}.btn.d{color:var(--bad);border-color:var(--bad)}.btn.g{color:var(--ok);border-color:var(--ok)}.btn.s{min-height:32px;padding:0 10px;font-size:13px}.btn.q{border-color:transparent;background:transparent}
@@ -134,4 +134,4 @@ html{scroll-padding:76px 0 calc(var(--bar) + 12px)}
 .counts .chip{border:7px solid transparent;margin:-7px;padding:3px 11px;background-clip:padding-box;font-size:13px}
 .rest{padding:12px 0;margin:-6px 0}summary.line{padding:12px 0;margin:-12px 0}.lg button{min-height:40px}
 }
-@media (max-width:350px){.mhead .word{display:none}header>.seg button{font-size:12px;padding:0 1px}.dates{font-size:11px}}
+@media (max-width:350px){.row.lvl{flex-wrap:wrap}.mhead .word{display:none}header>.seg button{font-size:12px;padding:0 1px}.dates{font-size:11px}}
