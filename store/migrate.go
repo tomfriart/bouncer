@@ -32,6 +32,8 @@ var upgrades = []upgrade{
 	// 5: the rules engine and the way back to 0.19.1 are gone: their tables,
 	// 0.19.1's switches, and the engine setting "rules".
 	cleanup026,
+	// 6: what each line asked for.
+	upgrade028,
 }
 
 // The disagreements of the rules and the new engine, 0.22 to 0.25.
@@ -70,7 +72,7 @@ DELETE FROM kv WHERE key IN ('off','portoff');`); err != nil {
 
 // upgradeRelease names the release whose upgrade a database of each version
 // gets first: its copy is kept as bouncer.db.pre-<release>.
-var upgradeRelease = []string{"0.20", "0.20", "0.21", "0.22", "0.26"}
+var upgradeRelease = []string{"0.20", "0.20", "0.21", "0.22", "0.26", "0.28"}
 
 // version reads the database's version (0: before 0.20, or new).
 func version(q querier) (int, error) {

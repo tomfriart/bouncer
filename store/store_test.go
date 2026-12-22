@@ -119,7 +119,7 @@ func TestBanStrikes(t *testing.T) {
 	if b, _ := s.BanByNetwork("203.0.113.4/32"); b.Strikes != 2 {
 		t.Fatalf("got %+v", b)
 	}
-	s.ResetStrikes("203.0.113.4/32")
+	s.Pardon("203.0.113.4/32", 50, "unbanned")
 	if b, _ := s.BanByNetwork("203.0.113.4/32"); b.Strikes != 0 {
 		t.Fatalf("not reset %+v", b)
 	}
@@ -322,7 +322,7 @@ func TestLiftMany(t *testing.T) {
 	s := open(t)
 	s.PutBan(&Ban{Network: "203.0.113.1/32", Source: "rule", Created: 1, Active: true, Strikes: 2})
 	s.PutBan(&Ban{Network: "203.0.113.2/32", Source: "rule", Created: 1, Active: false, Strikes: 2})
-	n, err := s.LiftMany([]string{"203.0.113.1/32", "203.0.113.2/32", "198.51.100.1/32"}, 50)
+	n, err := s.LiftMany([]string{"203.0.113.1/32", "203.0.113.2/32", "198.51.100.1/32"}, 50, "unbanned")
 	if err != nil || n != 1 {
 		t.Fatalf("%d %v", n, err)
 	}

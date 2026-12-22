@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 
 	"bouncer/detect"
 	"bouncer/event"
@@ -15,7 +16,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db    *sql.DB
+	saves atomic.Int64 // of the settings
+}
 
 type Ban struct {
 	ID          int64   `json:"id"`
@@ -29,12 +33,20 @@ type Ban struct {
 	Active      bool    `json:"active"`
 	Unbanned    *int64  `json:"unbanned,omitempty"`
 	EvidenceIDs []int64 `json:"evidence,omitempty"`
-	// Strikes: which step of the escalating ban lengths a rule ban is on (0: none)
+	// Strikes: how many bans on hard proof the network had, this one included: its
+	// length follows from it (0: none)
 	Strikes int `json:"strikes,omitempty"`
+	// Step: which of the lengths for uncertain evidence this ban got (0: hard
+	// proof, by hand, or from before 0.28)
+	Step int `json:"step,omitempty"`
 	// Started: when the current step began (its end date counts from here; 0: Created)
 	Started int64 `json:"-"`
 	// HandSet: the owner set the end date; changing the ban lengths leaves it alone
 	HandSet bool `json:"-"`
+	// Weighed: the evidence and signs that led to it (engine.Weighing as JSON)
+	Weighed string `json:"-"`
+	// By: who made it, for the history; "": the engine, or you when Source is manual
+	By string `json:"-"`
 }
 
 type Settings = detect.Settings
@@ -48,6 +60,7 @@ func DefaultSettings() Settings {
 		*l = append([]string{}, (*l)...)
 	}
 	s.WebCodes = append([]int(nil), s.WebCodes...)
+	s.UnsureMinutes = append([]int(nil), s.UnsureMinutes...)
 	return s
 }
 
@@ -105,7 +118,6 @@ CREATE TABLE IF NOT EXISTS triage_log(id INTEGER PRIMARY KEY, time INTEGER NOT N
 CREATE INDEX IF NOT EXISTS triage_log_time ON triage_log(time);
 CREATE INDEX IF NOT EXISTS triage_log_net ON triage_log(network, rule, verdict, time);
 CREATE TABLE IF NOT EXISTS wrong_bans(time INTEGER NOT NULL, network TEXT NOT NULL, rule TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS short_bans(network TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS person_signs(network TEXT NOT NULL, sign TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(network, sign));
 `
 
@@ -165,7 +177,7 @@ func (s *Store) AddEvents(source, cursor string, evs []event.Event) (int, error)
 	}
 	defer tx.Rollback()
 	if len(evs) > 0 {
-		st, err := tx.Prepare(`INSERT INTO events(time,kind,ip,addr,ipnum,detail,source,raw) VALUES(?,?,?,?,?,?,?,?)`)
+		st, err := tx.Prepare(`INSERT INTO events(time,kind,ip,addr,ipnum,detail,source,raw,host,page,conn,tried) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
 		if err != nil {
 			return 0, err
 		}
@@ -176,7 +188,7 @@ func (s *Store) AddEvents(source, cursor string, evs []event.Event) (int, error)
 			if src == "" {
 				src = source
 			}
-			if _, err := st.Exec(e.Time, string(e.Kind), e.IP, addr, num, e.Detail, src, e.Raw); err != nil {
+			if _, err := st.Exec(e.Time, string(e.Kind), e.IP, addr, num, e.Detail, src, e.Raw, e.Host, e.Page, e.Conn, b2i(e.Tried)); err != nil {
 				return 0, err
 			}
 		}
@@ -192,7 +204,7 @@ func (s *Store) AddEvents(source, cursor string, evs []event.Event) (int, error)
 // Cursor returns a reader's stored position ("" when none).
 func (s *Store) Cursor(source string) (string, error) { return s.Get("cursor:" + source) }
 
-const eventCols = `id,time,kind,ip,detail,source,raw,addr`
+const eventCols = `id,time,kind,ip,detail,source,raw,addr,host,page,conn,tried`
 
 func scanEvents(rows *sql.Rows, keep func(addr string) bool, limit int) ([]detect.Stored, error) {
 	return scanEventsFrom(rows, keep, 0, limit)
@@ -206,7 +218,7 @@ func scanEventsFrom(rows *sql.Rows, keep func(addr string) bool, skip, limit int
 	for rows.Next() {
 		var e detect.Stored
 		var kind, addr string
-		if err := rows.Scan(&e.ID, &e.Time, &kind, &e.IP, &e.Detail, &e.Source, &e.Raw, &addr); err != nil {
+		if err := rows.Scan(&e.ID, &e.Time, &kind, &e.IP, &e.Detail, &e.Source, &e.Raw, &addr, &e.Host, &e.Page, &e.Conn, &e.Tried); err != nil {
 			return nil, err
 		}
 		e.Kind = event.Kind(kind)
@@ -414,14 +426,14 @@ func v4Range(p netip.Prefix) (int64, int64) {
 	return lo, lo + size - 1
 }
 
-const banCols = `id,network,source,rule,reason,note,created,expires,active,unbanned,evidence,strikes,started,handset`
+const banCols = `id,network,source,rule,reason,note,created,expires,active,unbanned,evidence,strikes,started,handset,step,weighed`
 
 func scanBan(sc interface{ Scan(...any) error }) (Ban, error) {
 	var b Ban
 	var exp, unb sql.NullInt64
 	var active, handset int
 	var ev string
-	if err := sc.Scan(&b.ID, &b.Network, &b.Source, &b.Rule, &b.Reason, &b.Note, &b.Created, &exp, &active, &unb, &ev, &b.Strikes, &b.Started, &handset); err != nil {
+	if err := sc.Scan(&b.ID, &b.Network, &b.Source, &b.Rule, &b.Reason, &b.Note, &b.Created, &exp, &active, &unb, &ev, &b.Strikes, &b.Started, &handset, &b.Step, &b.Weighed); err != nil {
 		return b, err
 	}
 	b.Active = active == 1
@@ -500,48 +512,74 @@ func (s *Store) PutBans(bans []*Ban) error {
 	return tx.Commit()
 }
 
-func putBan(q querier, b *Ban) error {
+func putBan(q querier, b *Ban) error { return putBanWords(q, b, b.words(false)) }
+
+// putBanWords is putBan, with what a new ban's line in the history says.
+func putBanWords(q querier, b *Ban, why string) error {
+	was := int64(-1) // when the ban that runs now began
+	if err := q.QueryRow(`SELECT created FROM bans WHERE network=? AND active=1`, b.Network).Scan(&was); err != nil && err != sql.ErrNoRows {
+		return err
+	}
 	ev, _ := json.Marshal(b.EvidenceIDs)
 	if b.EvidenceIDs == nil {
 		ev = []byte("[]")
 	}
-	if err := q.QueryRow(`INSERT INTO bans(network,source,rule,reason,note,created,expires,active,unbanned,evidence,strikes,started,handset) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+	if err := q.QueryRow(`INSERT INTO bans(network,source,rule,reason,note,created,expires,active,unbanned,evidence,strikes,started,handset,step,weighed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	  ON CONFLICT(network) DO UPDATE SET source=excluded.source, rule=excluded.rule, reason=excluded.reason, note=excluded.note,
 	  created=excluded.created, expires=excluded.expires, active=excluded.active, unbanned=excluded.unbanned, evidence=excluded.evidence,
-	  strikes=excluded.strikes, started=excluded.started, handset=excluded.handset
+	  strikes=excluded.strikes, started=excluded.started, handset=excluded.handset, step=excluded.step, weighed=excluded.weighed
 	  RETURNING id`, b.Network, b.Source, b.Rule, b.Reason, b.Note, b.Created, b.Expires, b2i(b.Active), b.Unbanned, string(ev),
-		b.Strikes, b.Started, b2i(b.HandSet)).Scan(&b.ID); err != nil {
+		b.Strikes, b.Started, b2i(b.HandSet), b.Step, b.Weighed).Scan(&b.ID); err != nil {
 		return err
 	}
-	why, at := "banned", b.Created
+	at := b.Created
 	if !b.Active {
-		why, at = "ban stored as ended", nowUnix()
-		if b.Unbanned != nil {
+		if at = nowUnix(); b.Unbanned != nil {
 			at = *b.Unbanned
 		}
+		why = "ban stored as ended"
 	}
-	return syncCase(q, b.Network, at, why, byOld)
+	return noteCase(q, b.Network, at, why, b.by(), b.Active && was >= 0 && was != b.Created)
 }
 
-// Unban deactivates a ban; at is remembered as the pardon time.
+// Unban deactivates a ban, because its time is over or another replaces it; at
+// is remembered. For the owner's word on it: Pardon.
 func (s *Store) Unban(network string, at int64) error {
 	return s.inTx(func(tx *sql.Tx) error {
+		var from int64
+		var end sql.NullInt64
+		if err := tx.QueryRow(`SELECT created, expires FROM bans WHERE network=?`, network).Scan(&from, &end); err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		why, by := "unbanned", byYou
+		if end.Valid && at >= end.Int64 {
+			why, by = overWords(end.Int64-from), byBouncer
+		}
+		if err := stepEnded(tx, network, at); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`UPDATE bans SET active=0, unbanned=? WHERE network=?`, at, network); err != nil {
 			return err
 		}
-		return syncCase(tx, network, at, "ban ended", byOld)
+		return syncCase(tx, network, at, why, by)
 	})
 }
 
-// ResetStrikes starts the escalating ban lengths over for a network (after the
-// owner unbanned it: that ban was a mistake, not a served one).
-func (s *Store) ResetStrikes(network string) error {
-	return s.inTx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`UPDATE bans SET strikes=0 WHERE network=?`, network); err != nil {
-			return err
-		}
-		return syncCase(tx, network, nowUnix(), "unbanned by the owner", byOld)
-	})
+// Pardon is the owner's word on a ban, running or over: it was a mistake, not a
+// served one. It ends, and its strikes start over; its step stays (SayPerson
+// forgets that too). why goes in the history.
+func (s *Store) Pardon(network string, at int64, why string) error {
+	return s.inTx(func(tx *sql.Tx) error { return pardon(tx, network, at, why) })
+}
+
+func pardon(tx *sql.Tx, network string, at int64, why string) error {
+	if err := stepEnded(tx, network, at); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE bans SET unbanned=CASE WHEN active=1 THEN ? ELSE unbanned END, active=0, strikes=0, step=0 WHERE network=?`, at, network); err != nil {
+		return err
+	}
+	return syncCase(tx, network, at, why, byYou)
 }
 
 // Settings returns the stored settings over the defaults (a setting added in a
@@ -562,7 +600,12 @@ func (s *Store) Settings() (Settings, error) {
 	return st, s.overlayModes(&st)
 }
 
+// SettingsSaves goes up with every save: a copy kept elsewhere is old when it
+// changed.
+func (s *Store) SettingsSaves() int64 { return s.saves.Load() }
+
 func (s *Store) SaveSettings(st Settings) error {
+	defer s.saves.Add(1)
 	b, _ := json.Marshal(st)
 	return s.inTx(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`INSERT INTO settings(id,json) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json`, string(b)); err != nil {
@@ -577,13 +620,13 @@ func (s *Store) SaveSettings(st Settings) error {
 
 func (s *Store) AddDecision(d Decision) error {
 	ev, _ := json.Marshal(d.EvidenceIDs)
-	_, err := s.db.Exec(`INSERT INTO decisions(time,network,rule,reason,evidence,applied,protected) VALUES(?,?,?,?,?,?,?)`,
-		d.Time, d.Network, d.Rule, d.Reason, string(ev), b2i(d.Applied), d.Protected)
+	_, err := s.db.Exec(`INSERT INTO decisions(time,network,rule,reason,evidence,applied,protected,step,secs) VALUES(?,?,?,?,?,?,?,?,?)`,
+		d.Time, d.Network, d.Rule, d.Reason, string(ev), b2i(d.Applied), d.Protected, d.Step, d.Secs)
 	return err
 }
 
 func (s *Store) decisions(where string, args ...any) ([]Decision, error) {
-	rows, err := s.db.Query(`SELECT time,network,rule,reason,evidence,applied,protected FROM decisions `+where, args...)
+	rows, err := s.db.Query(`SELECT time,network,rule,reason,evidence,applied,protected,step,secs FROM decisions `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -593,7 +636,7 @@ func (s *Store) decisions(where string, args ...any) ([]Decision, error) {
 		var d Decision
 		var ev string
 		var ap int
-		if err := rows.Scan(&d.Time, &d.Network, &d.Rule, &d.Reason, &ev, &ap, &d.Protected); err != nil {
+		if err := rows.Scan(&d.Time, &d.Network, &d.Rule, &d.Reason, &ev, &ap, &d.Protected, &d.Step, &d.Secs); err != nil {
 			return nil, err
 		}
 		json.Unmarshal([]byte(ev), &d.EvidenceIDs)
@@ -886,9 +929,9 @@ func (s *Store) PruneSites(before int64) error {
 	return err
 }
 
-// LiftMany ends the owner's chosen bans in one transaction and starts their
-// steps over; it answers how many were active.
-func (s *Store) LiftMany(networks []string, at int64) (int, error) {
+// LiftMany pardons the owner's chosen bans that still run, in one transaction;
+// it answers how many those were.
+func (s *Store) LiftMany(networks []string, at int64, why string) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
@@ -896,15 +939,17 @@ func (s *Store) LiftMany(networks []string, at int64) (int, error) {
 	defer tx.Rollback()
 	n := 0
 	for _, net := range networks {
-		res, err := tx.Exec(`UPDATE bans SET active=0, unbanned=?, strikes=0 WHERE network=? AND active=1`, at, net)
-		if err != nil {
+		var active bool
+		if err := tx.QueryRow(`SELECT active FROM bans WHERE network=?`, net).Scan(&active); err != nil && err != sql.ErrNoRows {
 			return 0, err
 		}
-		c, _ := res.RowsAffected()
-		n += int(c)
-		if err := syncCase(tx, net, at, "unbanned by the owner", byOld); err != nil {
+		if !active {
+			continue
+		}
+		if err := pardon(tx, net, at, why); err != nil {
 			return 0, err
 		}
+		n++
 	}
 	return n, tx.Commit()
 }

@@ -56,8 +56,9 @@ type Spec struct {
 	Off                 []PortRange
 	OffLog              uint16
 	ScanRate, ScanBurst int // scan log limit per source and minute; 0: 10 and 20
-	// BanCounters: the ban sets count packets per element (Table sets it,
-	// unless the kernel refused it once)
+	// BanCounters: the ban sets count packets per element, and what country
+	// blocking stops is counted per address (Table sets it, unless the kernel
+	// refused it once)
 	BanCounters bool
 }
 
@@ -167,6 +168,14 @@ func Script(s Spec) string {
 		set("country4", "ipv4_addr", elements(v4))
 		set("country6", "ipv6_addr", elements(v6))
 	}
+	tries := country && s.BanCounters
+	if tries {
+		// counted before the drop, in rules of their own: when a set is full, its
+		// rule ends there, and the drop must not. IPv6 per /48.
+		b.WriteString("\tset tried4 { type ipv4_addr; size 65535; flags dynamic,timeout; timeout 1d; counter; }\n")
+		b.WriteString("\tset tried6 { type ipv6_addr; size 65535; flags dynamic,timeout; timeout 1d; counter; }\n")
+		b.WriteString("\tchain blocked {\n\t\tupdate @tried4 { ip saddr }\n\t\tupdate @tried6 { ip6 saddr and ffff:ffff:ffff:: }\n\t\tdrop\n\t}\n")
+	}
 	for _, x := range []struct {
 		name  string
 		ports []PortRange
@@ -225,24 +234,26 @@ func Script(s Spec) string {
 	b.WriteString("\t\tip saddr @ban4 counter drop comment \"ban\"\n")
 	b.WriteString("\t\tip6 saddr @ban6 counter drop comment \"ban\"\n")
 	// new connections from a set, except to the exempt ports; other protocols always
-	drops := func(set4, set6, exempt, comment string, outside bool) {
+	drops := func(set4, set6, exempt, comment, verdict string, outside bool) {
 		op := ""
 		if outside {
 			op = "!= "
 		}
 		for _, f := range []struct{ fam, set string }{{"ip", set4}, {"ip6", set6}} {
 			for _, proto := range []string{"tcp", "udp"} {
-				fmt.Fprintf(&b, "\t\tct state new %s saddr %s@%s meta l4proto %s %s dport != @%s_%s counter drop comment %q\n",
-					f.fam, op, f.set, proto, proto, exempt, proto, comment)
+				fmt.Fprintf(&b, "\t\tct state new %s saddr %s@%s meta l4proto %s %s dport != @%s_%s counter %s comment %q\n",
+					f.fam, op, f.set, proto, proto, exempt, proto, verdict, comment)
 			}
-			fmt.Fprintf(&b, "\t\tct state new %s saddr %s@%s meta l4proto != { tcp, udp } counter drop comment %q\n", f.fam, op, f.set, comment)
+			fmt.Fprintf(&b, "\t\tct state new %s saddr %s@%s meta l4proto != { tcp, udp } counter %s comment %q\n", f.fam, op, f.set, verdict, comment)
 		}
 	}
 	for _, l := range s.Lists {
-		drops(fmt.Sprintf("l%dv4", l.ID), fmt.Sprintf("l%dv6", l.ID), "lx", fmt.Sprintf("l%d", l.ID), false)
+		drops(fmt.Sprintf("l%dv4", l.ID), fmt.Sprintf("l%dv6", l.ID), "lx", fmt.Sprintf("l%d", l.ID), "drop", false)
 	}
-	if country {
-		drops("country4", "country6", "cx", "country", s.CountryAllow)
+	if tries {
+		drops("country4", "country6", "cx", "country", "goto blocked", s.CountryAllow)
+	} else if country {
+		drops("country4", "country6", "cx", "country", "drop", s.CountryAllow)
 	}
 	if s.LogGroup > 0 {
 		rate, burst := s.ScanRate, s.ScanBurst
@@ -378,9 +389,14 @@ func (n NFT) ListJSON() ([]byte, error) {
 
 // ListBans lists the two ban sets with their element counters, as one
 // `nft -j` document.
-func (n NFT) ListBans() ([]byte, error) {
+func (n NFT) ListBans() ([]byte, error) { return n.listSets("ban4", "ban6") }
+
+// ListTries lists the addresses country blocking stopped, the same way.
+func (n NFT) ListTries() ([]byte, error) { return n.listSets("tried4", "tried6") }
+
+func (n NFT) listSets(names ...string) ([]byte, error) {
 	var all []json.RawMessage
-	for _, set := range []string{"ban4", "ban6"} {
+	for _, set := range names {
 		out, err := n.run("", "-j", "list", "set", "inet", "bouncer", set)
 		if err != nil {
 			return nil, err
@@ -403,6 +419,16 @@ type banLister interface{ ListBans() ([]byte, error) }
 func (t *Table) listBans() ([]byte, error) {
 	if l, ok := t.R.(banLister); ok {
 		return l.ListBans()
+	}
+	return t.R.ListJSON()
+}
+
+// triesLister is the same for the tries country blocking stopped.
+type triesLister interface{ ListTries() ([]byte, error) }
+
+func (t *Table) listTries() ([]byte, error) {
+	if l, ok := t.R.(triesLister); ok {
+		return l.ListTries()
 	}
 	return t.R.ListJSON()
 }
@@ -443,6 +469,8 @@ type Table struct {
 	OnReset func(Counters)
 	// OnResetHits gets the ban sets' element counts of that table.
 	OnResetHits func([]BanHit)
+	// OnResetTries gets that table's counts of what country blocking stopped.
+	OnResetTries func([]BanHit)
 
 	mu      sync.Mutex
 	errMsg  string
@@ -461,12 +489,15 @@ func (t *Table) Apply(s Spec) error {
 	// one transaction: a bad script is refused as a whole and the old table stays,
 	// so there is no separate check run (it doubled the time of every write)
 	var old Counters
-	var oldHits []BanHit
+	var oldHits, oldTries []BanHit
 	if js, lerr := t.R.ListJSON(); lerr == nil {
 		old, _ = ParseCounters(js)
 	}
 	if js, lerr := t.listBans(); lerr == nil {
 		oldHits, _ = ParseBanHits(js)
+	}
+	if t.OnResetTries != nil {
+		oldTries, _ = t.Tries()
 	}
 	err := t.R.Apply(script)
 	if err != nil && s.BanCounters { // an older kernel: the table without counters per ban
@@ -483,6 +514,9 @@ func (t *Table) Apply(s Spec) error {
 	}
 	if err == nil && t.OnResetHits != nil && len(oldHits) > 0 {
 		t.OnResetHits(oldHits)
+	}
+	if err == nil && len(oldTries) > 0 {
+		t.OnResetTries(oldTries)
 	}
 	now := time.Now().Unix()
 	if err != nil {
@@ -604,7 +638,9 @@ type BanHit struct {
 
 // ParseBanHits reads the element counters of the ban sets from
 // `nft -j list table inet bouncer`.
-func ParseBanHits(js []byte) ([]BanHit, error) {
+func ParseBanHits(js []byte) ([]BanHit, error) { return parseHits(js, "ban4", "ban6") }
+
+func parseHits(js []byte, names ...string) ([]BanHit, error) {
 	var doc struct {
 		Nftables []map[string]json.RawMessage `json:"nftables"`
 	}
@@ -628,7 +664,7 @@ func ParseBanHits(js []byte) ([]BanHit, error) {
 				} `json:"elem"`
 			} `json:"elem"`
 		}
-		if json.Unmarshal(raw, &set) != nil || (set.Name != "ban4" && set.Name != "ban6") {
+		if json.Unmarshal(raw, &set) != nil || !slices.Contains(names, set.Name) {
 			continue
 		}
 		for _, e := range set.Elem {
@@ -698,4 +734,14 @@ func (t *Table) BanHits() ([]BanHit, error) {
 		return nil, err
 	}
 	return ParseBanHits(js)
+}
+
+// Tries returns how often country blocking stopped each address since the table
+// was written (IPv6: each /48).
+func (t *Table) Tries() ([]BanHit, error) {
+	js, err := t.listTries()
+	if err != nil {
+		return nil, err
+	}
+	return parseHits(js, "tried4", "tried6")
 }

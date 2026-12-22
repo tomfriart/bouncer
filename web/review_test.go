@@ -2,6 +2,8 @@ package web
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 
 	"bouncer/event"
@@ -85,5 +87,43 @@ func TestStrayRuleCanBeOff(t *testing.T) {
 	v := setup(t)
 	if w := v.do("PUT", "/api/v1/settings", `{"rulesOff":["stray"]}`, lan, nil); w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+// A review says which bans the address had so far, and which one "ban" gives.
+func TestReviewSaysSoFar(t *testing.T) {
+	v := setup(t)
+	s, _ := v.st.Settings()
+	s.Escalate = false // on certain evidence: for good
+	v.st.SaveSettings(s)
+	end := now() - 10
+	v.st.PutUnsure(&store.Ban{Network: "203.0.113.5/32", Source: "rule", Rule: "nohost", Created: end - 600, Expires: &end, Active: true, Step: 3}, true)
+	v.st.Unban("203.0.113.5/32", end)
+	for i, rv := range []store.Review{{Network: "203.0.113.5/32", Rule: "nohost"}, {Network: "203.0.113.6/32", Rule: "nohost"}, {Network: "203.0.113.7/32", Rule: "probe"}} {
+		rv.Created, rv.Reason = now()-20+int64(i), "r"
+		v.st.AddReview(rv)
+	}
+	type card struct {
+		Network     string
+		SoFar       []int
+		NextMinutes *int
+	}
+	var old struct{ Open []card }
+	v.get(t, "/api/v1/review", &old)
+	var paged struct{ Items []card }
+	v.get(t, "/api/v1/review?offset=0", &paged)
+	for _, got := range [][]card{old.Open, paged.Items} {
+		if len(got) != 3 {
+			t.Fatalf("%+v", got)
+		}
+		slices.SortFunc(got, func(a, b card) int { return strings.Compare(a.Network, b.Network) })
+		for i, want := range []struct {
+			soFar []int
+			next  int
+		}{{[]int{1, 5, 10}, 1440}, {[]int{}, 1440}, {[]int{}, 0}} {
+			if c := got[i]; c.SoFar == nil || !slices.Equal(c.SoFar, want.soFar) || c.NextMinutes == nil || *c.NextMinutes != want.next {
+				t.Errorf("%s: %+v, want %+v", c.Network, c, want)
+			}
+		}
 	}
 }

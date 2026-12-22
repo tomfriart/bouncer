@@ -311,7 +311,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		"days": days, "unit": unit, "perDay": perDay, "topIPs": topIPs, "kinds": kinds, "ports": ports, "paths": paths, "users": users,
 		"topNets": topMap(nets, 15, s), "topCountries": topMap(countries, 15, nil), "uniqueIPs": len(perIP),
 		"suggest":  s.suggest(),
-		"banRules": topMap(banRules, 15, nil), "banCountries": topMap(banCountries, 15, nil),
+		"banRules": topMap(banRules, 15, nil), "banCountries": topMap(banCountries, len(banCountries), nil), "blocked": s.blocked(since),
 		"reviews": reviews, "triage": triage, "wrongBans": wrong,
 	})
 }
@@ -443,13 +443,17 @@ func (s *Server) pagedBans(w http.ResponseWriter, r *http.Request, p pageQ) {
 		writeErr(w, 400, "state is banned, ended or pardoned")
 		return
 	}
-	category, network, rule := r.URL.Query().Get("category"), r.URL.Query().Get("network"), r.URL.Query().Get("rule")
+	category, network, rule, country := r.URL.Query().Get("category"), r.URL.Query().Get("network"), r.URL.Query().Get("rule"), r.URL.Query().Get("country")
 	if category != "" && category != "certain" && category != "uncertain" && category != "range" && category != "manual" {
 		writeErr(w, 400, "category is certain, uncertain, range or manual")
 		return
 	}
 	if network != "" && network != "hosting" && network != "home" {
 		writeErr(w, 400, "network is hosting or home")
+		return
+	}
+	if country != "" && country != "??" && !countryRe.MatchString(country) {
+		writeErr(w, 400, "country is a two letter code, or ?? for unknown")
 		return
 	}
 	all, err := s.st.AllBans()
@@ -478,7 +482,7 @@ func (s *Server) pagedBans(w http.ResponseWriter, r *http.Request, p pageQ) {
 		if p.Q != "" && !matches(p.Q, b.Network, b.Reason, b.Rule, b.Note, b.Source, s.geo.Country(b.Network), s.owner(b.Network)) {
 			continue
 		}
-		if category != "" && banCategory(b) != category || network != "" && s.hosting(b.Network) != (network == "hosting") || rule != "" && banRule(b) != rule {
+		if category != "" && banCategory(b) != category || network != "" && s.hosting(b.Network) != (network == "hosting") || rule != "" && banRule(b) != rule || country != "" && s.geo.Country(b.Network) != country {
 			continue
 		}
 		keep = append(keep, b)
@@ -705,7 +709,7 @@ func (s *Server) addBan(w http.ResponseWriter, r *http.Request) {
 	}
 	s.eng.Lock()
 	old, err := s.st.BanByNetwork(n)
-	if err == nil && old != nil && old.Active {
+	if err == nil && old != nil && old.Active && old.Step == 0 { // a ban on uncertain evidence gives way to yours
 		s.eng.Unlock()
 		writeErr(w, 409, n+" is already banned")
 		return
@@ -800,13 +804,12 @@ func (s *Server) unban(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, n+" is not banned")
 		return
 	}
-	if err := s.st.Unban(n, now()); err != nil {
-		s.eng.Unlock()
+	err = s.st.Pardon(n, now(), "unbanned") // its strikes start over
+	s.eng.Unlock()
+	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.st.ResetStrikes(n) // the owner lifted it: a later ban starts at the first step again
-	s.eng.Unlock()
 	writeJSON(w, 200, map[string]any{"ok": true, "warning": s.reconcile(r)})
 }
 
@@ -836,7 +839,7 @@ func (s *Server) unbanMany(w http.ResponseWriter, r *http.Request) {
 		nets = append(nets, n)
 	}
 	s.eng.Lock()
-	done, err := s.st.LiftMany(nets, now())
+	done, err := s.st.LiftMany(nets, now(), "unbanned")
 	s.eng.Unlock()
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -1077,12 +1080,7 @@ func (s *Server) addAllowName(w http.ResponseWriter, r *http.Request, name, note
 }
 
 // lift ends a ban and its strikes, for an address that is now allowed.
-func (s *Server) lift(network string) error {
-	if err := s.st.Unban(network, now()); err != nil {
-		return err
-	}
-	return s.st.ResetStrikes(network)
-}
+func (s *Server) lift(network string) error { return s.st.Pardon(network, now(), "never ban") }
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	st, err := s.st.Settings()
@@ -1160,12 +1158,10 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 	}{{"scan ports", st.ScanPorts, 1}, {"scan events", st.ScanEvents, 1}, {"ssh", st.SSH, 2}, {"probes", st.Probe, 1},
 		{"web errors", st.Web, 2}, {"logins", st.Login, 2}, {"trap ports", st.Trap, 1}, {"no matching site", st.NoHost, 1}, {"no matching site, your domains", st.NoHostOwn, 1},
 		{"exploit strings", st.Exploit, 1}, {"scanner tools", st.Agent, 1}, {"unused user names", st.SSHUser, 1},
-		{"several kinds", st.Multi, 2}, {"trap names", st.TrapName, 1}} {
+		{"trap names", st.TrapName, 1}} {
 		switch {
 		case t.th.Count < 0 || t.th.Count > 100000:
 			return fmt.Errorf("%s: the count must be between 0 and 100000 (0 turns the rule off)", t.name)
-		case t.th.Count > 0 && t.th.Count < t.min && t.name == "several kinds":
-			return fmt.Errorf("%s: one kind is not several; use at least 2", t.name)
 		case t.th.Count > 0 && t.th.Count < t.min:
 			return fmt.Errorf("%s: a count of 1 would ban after a single mistake; use at least 2", t.name)
 		case t.th.Count > 0 && (t.th.Minutes < 1 || t.th.Minutes > 7*1440):
@@ -1186,6 +1182,17 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 	}
 	if st.Escalate && (st.HomeFirstDays < 1 || st.HomeSecondDays < st.HomeFirstDays || st.HomeSecondDays > 3650) {
 		return fmt.Errorf("home network ban lengths: the first must be at least 1 day, the second at least as long as the first, and at most 3650 days")
+	}
+	if len(st.UnsureMinutes) != len(detect.DefaultUnsureMinutes) {
+		return fmt.Errorf("ban lengths for uncertain evidence: give all %d", len(detect.DefaultUnsureMinutes))
+	}
+	for i, m := range st.UnsureMinutes {
+		if m < 1 || m > 3650*1440 {
+			return fmt.Errorf("ban lengths for uncertain evidence: between 1 minute and 3650 days")
+		}
+		if i > 0 && m < st.UnsureMinutes[i-1] {
+			return fmt.Errorf("ban lengths for uncertain evidence: each at least as long as the one before")
+		}
 	}
 	var err error
 	if st.ProbePaths, err = cleanList("probe paths", st.ProbePaths); err != nil {
@@ -1307,7 +1314,7 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 			if !slices.Contains(detect.RuleKeys, k) {
 				return fmt.Errorf("rules in watch: %q is not a rule", k)
 			}
-			if !slices.Contains(off, k) { // off and in watch: off wins (the old page turns rules off)
+			if !slices.Contains(off, k) { // off and in watch: off wins
 				watch = append(watch, k)
 			}
 		}
@@ -1354,7 +1361,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if old.Escalate != st.Escalate || old.FirstDays != st.FirstDays || old.SecondDays != st.SecondDays ||
-		old.HomeFirstDays != st.HomeFirstDays || old.HomeSecondDays != st.HomeSecondDays {
+		old.HomeFirstDays != st.HomeFirstDays || old.HomeSecondDays != st.HomeSecondDays || !slices.Equal(old.UnsureMinutes, st.UnsureMinutes) {
 		if err := s.eng.ApplyBanLengths(); err != nil {
 			writeErr(w, 500, err.Error())
 			return

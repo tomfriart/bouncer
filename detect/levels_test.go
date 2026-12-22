@@ -36,14 +36,10 @@ func TestWorth(t *testing.T) {
 	s := DefaultSettings
 	s.SSH.Count = 5
 	s.Web.Count = 40
-	for k, want := range map[event.Kind]float64{event.Probe: 100, event.Exploit: 100, event.TrapName: 100, event.SSH: 20, event.Web: 2.5, event.Scan: 100.0 / 30} {
+	for k, want := range map[event.Kind]float64{event.Probe: 100, event.Exploit: 100, event.TrapName: 100, event.Agent: 100, event.SSH: 20, event.Web: 2.5, event.Scan: 100.0 / 30} {
 		if got := Worth(s, k); got != want {
 			t.Errorf("%s: %v, want %v", k, got, want)
 		}
-	}
-	s.Agent.Count = 2 // scanner tools are uncertain: their own count
-	if Worth(s, event.Agent) != 50 {
-		t.Errorf("agent %v", Worth(s, event.Agent))
 	}
 	s.SSH.Count = 0 // a rule switched off: worth nothing
 	if Worth(s, event.SSH) != 0 {

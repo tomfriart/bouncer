@@ -29,8 +29,8 @@ type WebRules struct {
 	// (below 400): someone using the site, whatever else they ask for
 	Served func(ip string, at int64)
 	// Answered: a path (lower case, no query) a site answered with a status
-	// below 400; learned probe patterns never cover one
-	Answered func(path, ip string, at int64)
+	// below 400, with the site's name; learned probe patterns never cover one
+	Answered func(host, path, ip string, at int64)
 	// Request, when set, hears every request: what Triage tells people from bots by
 	Request func(Request)
 }
@@ -41,6 +41,7 @@ type Request struct {
 	Status                 int
 	Proto, Scheme, UA      string // "HTTP/2.0", "https", the User-Agent
 	Site                   bool   // routed to one of the owner's sites
+	Internal               bool   // answered by Traefik's own router (http to https, ACME), for any name
 	Answered               bool   // a site answered it (below 400)
 	Login                  string // the app a password was accepted by
 	Time                   int64
@@ -190,6 +191,7 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	full := strings.ToValidUTF8(in.RequestPath, "�")
 	path, _, _ := strings.Cut(full, "?")
 	ev := event.Event{IP: a.Unmap().String(), Source: "traefik", Raw: event.Clean(line), Time: time.Now().Unix()}
+	ev.Host, ev.Page = asked(in.RequestHost, in.RequestPath)
 	if t, err := time.Parse(time.RFC3339Nano, in.StartUTC); err == nil {
 		ev.Time = t.Unix()
 	}
@@ -197,7 +199,8 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	noSite := in.RouterName == "" || slices.Contains(r.CatchAll, in.RouterName)
 	// Traefik's own routes (http to https, ACME) match any name, and a 404 or a
 	// server error doesn't show that a site answered
-	answered := in.DownstreamStatus != 404 && in.DownstreamStatus < 500 && !strings.HasSuffix(in.RouterName, "@internal")
+	internal := strings.HasSuffix(in.RouterName, "@internal")
+	answered := in.DownstreamStatus != 404 && in.DownstreamStatus < 500 && !internal
 	if !noSite && answered && r.Routed != nil && in.RequestHost != "" {
 		r.Routed(SiteName(strings.ToValidUTF8(in.RequestHost, "")), ev.Time)
 	}
@@ -205,13 +208,13 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 		r.Served(ev.IP, ev.Time)
 	}
 	if !noSite && answered && in.DownstreamStatus < 400 && r.Answered != nil && !ignoredPath(path, r.Ignore) {
-		r.Answered(strings.ToLower(path), ev.IP, ev.Time)
+		r.Answered(ev.Host, strings.ToLower(path), ev.IP, ev.Time)
 	}
 	if r.Request != nil {
 		q := Request{IP: ev.IP, Host: SiteName(strings.ToValidUTF8(in.RequestHost, "")), Path: strings.ToLower(path), Method: strings.ToUpper(in.RequestMethod),
 			Status: in.DownstreamStatus, Proto: in.RequestProtocol, Scheme: in.RequestScheme, UA: strings.ToValidUTF8(in.UserAgent, ""),
-			Site: !noSite, Answered: !noSite && answered && in.DownstreamStatus < 400, Time: ev.Time}
-		if q.Answered {
+			Site: !noSite, Internal: internal, Answered: !noSite && answered && in.DownstreamStatus < 400, Time: ev.Time}
+		if q.Answered && in.DownstreamStatus >= 200 && in.DownstreamStatus < 300 { // a redirect to a login page accepts nothing
 			q.Login = appLoginOK(in.RequestMethod, path)
 		}
 		r.Request(q)
@@ -349,8 +352,8 @@ func appLogin(method, path string, status int) (string, bool) {
 	return "", false
 }
 
-// appLoginOK names the app whose login form a request was: answered, it
-// accepted the password.
+// appLoginOK names the app whose login form a request was: answered with a
+// 2xx, it accepted the password.
 func appLoginOK(method, path string) string {
 	if !strings.EqualFold(method, "POST") {
 		return ""

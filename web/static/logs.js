@@ -1,14 +1,13 @@
-import "./plainlog.js"; // the old page's plain sentences (sets window.PlainLog)
-import { el, api, ago, num, chip, addrHref, prefs, setPref, go, loading, failed, toast } from "./lib.js";
+import "./plainlog.js"; // the plain sentences (sets window.PlainLog)
+import { el, api, ago, agoText, num, chip, addrHref, prefs, setPref, go, loading, failed, toast, certainRules } from "./lib.js";
 import { lightOf, shell } from "./app.js";
 import { kindWord } from "./overview.js";
 
 const PlainLog = window.PlainLog;
-const KEEP = 2000; // lines kept, as on the old page
+const KEEP = 2000; // lines kept
 const STEP = 50; // rows shown at a time
 const BIG = 1 << 30; // a log with its copies above this gets a warning
 const QUIET = 4 * 3600; // no lines for this long: said in the log's card
-const certain = new Set(["probe", "exploit", "trap", "trapname", "sshuser", "stray"]);
 
 export function bytes(n) {
   if (n < 1024) return n + " bytes";
@@ -25,7 +24,6 @@ function hms(t) {
   return d.toDateString() === new Date().toDateString() ? s : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }) + " " + s;
 }
 const span = (s) => s < 60 ? s + " s" : s < 3600 ? Math.round(s / 60) + " min" : Math.round(s / 3600) + " h";
-const agoText = (t, now) => { const a = ago(t, now); return a === "now" || a === "never" ? a : a + " ago"; };
 
 // s as text, with what re matches marked
 function marked(s, re) {
@@ -197,7 +195,7 @@ export default async function logs(main, r) {
           onclick: () => { open ? st.open.delete(first) : st.open.add(first); drawLines(); } },
         marked(g.text, re), g.n > 1 ? el("span", { class: "muted" }, " ", more(g)) : null),
         g.tag ? el("span", { style: "color: " + tagColor(g) }, marked(g.tag, re)) : null,
-        g.kind ? chip(kindWord(g.kind), certain.has(g.kind) ? "bad" : "warn") : null),
+        g.kind ? chip(kindWord(g.kind), certainRules.has(g.kind) ? "bad" : "warn") : null),
       open ? el("div", { class: "raw", style: "padding: 8px 18px; white-space: pre-wrap; overflow-wrap: anywhere; border-bottom: 1px solid var(--ln); background: var(--sf2)" },
         g.lines.map((i, j) => [j ? "\n" : "", ...marked(st.lines[i], re)])) : null);
   }
@@ -226,7 +224,7 @@ export default async function logs(main, r) {
     list.replaceChildren(...rows.els, rows.total > st.shown
       ? el("div", { class: "li", style: "justify-content: center; font-family: var(--sans, inherit)" },
         el("button", { type: "button", class: "btn", style: "width: 100%", onclick: () => { st.shown += STEP; drawLines(); } }, `Show more (${num(rows.total - st.shown)} older)`))
-      : null);
+      : ""); // null would show as a word here
     if (!rows.total) list.replaceChildren(el("p", { class: "empty", style: "font-family: inherit" }, st.q || st.counted ? "No line matches." : "No lines yet."));
     if (focused !== undefined) [...list.querySelectorAll("button[data-k]")].find((b) => b.dataset.k === focused)?.focus();
   }

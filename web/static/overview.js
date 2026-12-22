@@ -1,5 +1,6 @@
 import { el, api, num, when, ago, addr, addrHref, resultChip, card, searchIcon, loading, failed, go } from "./lib.js";
 import { modeOf, lightOf } from "./app.js";
+import { needsYou } from "./words.js";
 
 const kindWords = { probe: "probe", exploit: "exploit string", agent: "scanner tool", nohost: "unknown name", trapname: "trap name", web: "web error", login: "failed login", scan: "port knock", ssh: "SSH" };
 export const kindWord = (k) => kindWords[k] || k;
@@ -43,15 +44,11 @@ export default async function overview(main) {
     const home = (s.home || []).find((h) => h.addrs && h.addrs.length);
     sub.textContent = [home ? "Home connection " + home.addrs.join(", ") + " is protected" : m.note, lastDecision ? "last decision " + when(lastDecision) : ""].filter(Boolean).join(" · ");
 
-    const items = [];
-    if (s.reviews) items.push(["Review", "warn", (s.reviews === 1 ? "1 address has" : num(s.reviews) + " addresses have") + " bot evidence and person signs. Nothing happens until you decide.", "#/review", "Review them", true]);
-    if (s.update && s.update.available) items.push(["Update", "info", `bouncer ${s.update.latest} is out. You run ${s.version}.`, s.update.url, "What changed"]);
-    for (const src of s.sources || []) if (src.light === "red") items.push(["Logs", "mute", `${src.name}: ${src.error || src.checkText}`, "#/logs/" + encodeURIComponent(src.name), "Open the " + src.name + " log"]);
-    if (s.firewall && s.firewall.error) items.push(["Firewall", "bad", s.firewall.error, null, null]);
+    const items = needsYou(s);
     needs.replaceChildren(items.length ? el("section", { class: "card", "aria-labelledby": "needs", style: "border-color: var(--warn)" },
       el("div", { class: "hd" }, el("h2", { id: "needs" }, "Needs you"), el("span", { class: "chip c-warn" }, items.length)),
-      items.map(([what, kind, text, href, label, main]) => el("div", { class: "li" },
-        el("span", { class: "chip c-" + kind }, what), el("span", { class: "wrap", style: "flex: 1 1 260px" }, text),
+      items.map(({ what, kind, say, href, label, main }) => el("div", { class: "li" },
+        el("span", { class: "chip c-" + kind }, what), el("span", { class: "wrap", style: "flex: 1 1 260px" }, say),
         href ? el("a", { class: "btn s" + (main ? " p" : ""), href, rel: href.startsWith("http") ? "noopener" : null }, label) : null))) : "");
 
     const d = s.droppedToday || {};

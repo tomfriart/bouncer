@@ -1,4 +1,5 @@
-import { el, api, num, when, ago, ends, addr, addrHref, chip, place, stamp, card, pager, rowsFor, setPref, go, loading, failed, toast, confirmDo, plural } from "./lib.js";
+import { el, api, num, when, ago, ends, addr, addrHref, chip, icon, place, stamp, card, pager, rowsFor, setPref, go, loading, failed, toast, confirmDo, plural, reload as redraw, ruleWords } from "./lib.js";
+import { banLength, nextLength, told, low } from "./words.js";
 import { kindWord, eventLine } from "./overview.js";
 import { seg, banKind } from "./bans.js";
 
@@ -11,6 +12,21 @@ function quiet(a) {
   const n = (a.events && a.events.total) || 0;
   if (n) return `${plural(n, "log line")} from it, too few to count as evidence (or too long ago). Nothing happened.`;
   return "Nothing from this address in the logs bouncer keeps.";
+}
+
+// Unban asks whether it was a person: only that answer teaches bouncer something
+function askPerson(n, no, yes) {
+  const answer = (label, cls, fn) => el("button", { type: "button", class: "btn" + cls, style: "flex: 1 1 0; min-height: 44px", onclick: () => { d.close(); fn(); } }, label);
+  const d = el("dialog", { "aria-labelledby": "wph", style: "width: min(480px, calc(100vw - 24px))" }, el("div", { class: "pad col", style: "gap: 14px" },
+    el("div", { class: "row", style: "justify-content: space-between; flex-wrap: nowrap" }, el("h2", { id: "wph", class: "wrap", style: "font-size: 17px" }, `Was ${addr(n)} a person?`),
+      el("button", { type: "button", class: "btn q", "aria-label": "Cancel", style: "width: 44px; min-height: 44px; padding: 0; margin: -8px -8px -8px 0; flex: none", onclick: () => d.close() }, icon("M6 6l12 12M18 6 6 18", 18))),
+    el("ul", { class: "small", style: "margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px" },
+      el("li", {}, el("b", {}, "Yes:"), " unbanned, and it counts as a person for 90 days. What it asked for stops counting against anyone."),
+      el("li", {}, el("b", {}, "No:"), " unbanned, and bouncer learns nothing.")),
+    el("div", { class: "row", style: "gap: 8px; flex-wrap: nowrap" }, answer("No, just unban", "", no), answer("Yes, a person", " p", yes))));
+  d.addEventListener("close", () => d.remove());
+  document.body.append(d);
+  d.showModal();
 }
 
 export default async function address(main, r) {
@@ -27,13 +43,22 @@ export default async function address(main, r) {
   const act = (label, cls, fn) => el("button", { type: "button", class: "btn " + cls, onclick: fn }, label);
   const call = async (what, method, path, body, done) => { try { await api(method, path, body); toast(done); reload(); } catch (e) { toast(e.message, true); } };
 
+  // a short ban can end while you decide
+  const unban = async () => {
+    try { await api("DELETE", "/api/v1/bans?network=" + encodeURIComponent(n)); toast("Unbanned " + addr(n)); } catch (e) { e.status === 404 ? toast("That ban was over already.") : toast(e.message, true); }
+    reload();
+  };
+  const person = () => call("wrong", "POST", "/api/v1/bans/wrong", { network: n }, (banned ? "Unbanned; it" : addr(n)) + " counts as a person for 90 days");
+
   const st = a.case ? stateChip[a.case.state] : null;
+  const mayBePerson = a.ban && a.ban.source === "rule" && a.ban.rule !== "range"; // bouncer judged this one address
   const actions = [];
-  if (banned) {
-    actions.push(act("Unban", "d", () => call("unban", "DELETE", "/api/v1/bans?network=" + encodeURIComponent(n), undefined, "Unbanned " + addr(n))));
-    if (a.ban.source === "rule") actions.push(act("Wrong ban: a person", "", () => confirmDo(`Unban ${addr(n)} and treat it as a person for 90 days?`, "It's a person", () => call("wrong", "POST", "/api/v1/bans/wrong", { network: n }, "Unbanned; it counts as a person for 90 days"))));
-  } else if (!a.never.listed && !a.coveredBy) {
+  if (banned) actions.push(act("Unban", "d", () => mayBePerson ? askPerson(n, unban, person) : unban()));
+  else if (!a.never.listed && !a.coveredBy) {
     actions.push(act("Ban", "p", () => confirmDo(`Ban ${addr(n)} for good? You can set an end date afterwards.`, "Ban", () => call("ban", "POST", "/api/v1/bans", { network: n, note: "by hand", expires: null }, "Banned " + addr(n)))));
+  }
+  if (!banned && mayBePerson && a.ban.unbanned > Date.now() / 1000 - 30 * 86400 && (!a.never.listed || a.never.kind === "regular")) {
+    actions.push(act("It was a person", "", () => confirmDo(`Was ${addr(n)} a person? It counts as one for 90 days, and what it asked for stops counting against anyone.`, "Yes, a person", person)));
   }
   if (!a.never.listed) actions.push(act("Never ban", "", () => confirmDo(a.coveredBy ? `Never ban ${addr(n)}? This unbans the whole range ${addr(a.coveredBy)} it is part of.` : `Never ban ${addr(n)}? Any ban on it is lifted.`, "Never ban", () => call("allow", "POST", "/api/v1/allow", { network: n, note: "from its page" }, addr(n) + " is never banned now"))));
   if (a.range && a.range.network !== n && !a.coveredBy) actions.push(act("Ban the " + (a.range.network.includes(":") ? "/48" : "/24"), "", () => confirmDo(`Ban the whole ${a.range.network.includes(":") ? "/48" : "/24 (256 addresses)"} around ${addr(n)}, for good? You can set an end date afterwards.`, "Ban", () => call("widen", "POST", "/api/v1/bans", { network: n, widen: true, note: "the range of " + addr(n), expires: null }, "Banned the range"))));
@@ -58,13 +83,14 @@ export default async function address(main, r) {
   };
   const box = (bg, color, parts) => el("div", { class: "card pad", style: `box-shadow: none; background: var(--${bg}); border-color: transparent` }, parts);
   const list = (items) => el("ul", { class: "small", style: "margin: 6px 0 0; padding-left: 18px" }, items.map((x) => el("li", { class: "wrap" }, x)));
+  const kind = (e) => j.evidence.some((x) => x !== e && x.rule === e.rule) ? e.reason : low(ruleWords[e.rule] || e.rule); // ports and knocks are both port scans
   const why = j ? el("section", { class: "card pad col", "aria-labelledby": "why", style: "gap: 14px" },
     el("h2", { id: "why" }, j.result === "ban" || banned ? "Why it was banned" : "How it's judged"),
     meter(j.score, j.certain),
     j.why ? el("p", { class: "small wrap muted" }, j.why) : null,
     el("div", { class: "g2" },
       box("bads", "bad", [el("h3", { style: "color: var(--bad)" }, "Bot evidence"),
-        (j.evidence || []).length ? list(j.evidence.map((e) => [e.reason, ": ", e.certain ? "certain" : `${e.count} of ${e.need}`])) : el("p", { class: "small muted", style: "margin-top: 6px" }, "None."),
+        (j.evidence || []).length ? list(j.evidence.map((e) => [kind(e), ": ", e.certain ? "certain" : `${num(e.count)}\u00a0of\u00a0${num(e.need)}`])) : el("p", { class: "small muted", style: "margin-top: 6px" }, "None."),
         el("h3", { style: "color: var(--bad); margin-top: 10px" }, "Bot signs"),
         (j.bot || []).length ? list(j.bot) : el("p", { class: "small muted", style: "margin-top: 6px" }, "None.")]),
       (j.strong || []).length || (j.weak || []).length
@@ -79,11 +105,10 @@ export default async function address(main, r) {
   // timeline: all of it, its decisions, or its log lines; log lines come a page at a time
   const lines = a.events;
   const toView = (v, p) => { const x = new URLSearchParams(); if (v !== "all") x.set("view", v); if (p > 1) x.set("page", p); go(here, x); };
-  const decisions = [...a.history.map((h) => ({ t: h.at, what: h.to, why: h.reason + (h.by ? " · " + h.by : "") })),
-    ...a.decisions.map((d) => ({ t: d.time, what: d.applied ? "banned" : "would ban", why: d.reason }))].sort((x, y) => y.t - x.t);
+  const decisions = told(a.history, a.decisions);
   const decRow = (x) => el("div", { class: "li", style: "align-items: flex-start" },
     el("span", { class: "mono muted small", style: "width: 92px" }, stamp(x.t)), chip(x.what, { banned: "bad", review: "warn", watching: "info", "would ban": "warn" }[x.what] || "mute"),
-    el("span", { class: "wrap", style: "flex: 1 1 240px" }, x.why));
+    el("span", { class: "wrap", style: "flex: 1 1 240px" }, x.say, x.why ? el("div", { class: "small muted" }, x.why) : null));
   const lineRow = (e) => el("details", { class: "li", style: "display: block" },
     el("summary", { class: "row", style: "gap: 12px; align-items: flex-start; cursor: pointer" },
       el("span", { class: "mono muted small", style: "width: 92px" }, stamp(e.time)), chip(e.source || kindWord(e.kind), "mute"),
@@ -117,14 +142,19 @@ export default async function address(main, r) {
       const d = parseInt(endIn.value, 10);
       call("end", "PUT", "/api/v1/bans", { network: n, note: saved, expires: d ? Math.floor(Date.now() / 1000) + d * 86400 : null }, "End date changed");
     });
+    const l = a.length || { step: 0, minutes: b.expires ? (b.expires - b.created) / 60 : 0 };
+    const len = banLength(l, a.case?.length === "hand" || b.source === "manual"), last = a.blocked?.last ? ago(a.blocked.last) : "never";
+    const kv = (k, v) => el("div", {}, el("dt", {}, k), el("dd", {}, v));
     side.push(card("Ban", null, el("div", { class: "pad col" },
-      el("dl", { class: "kv" },
-        el("div", {}, el("dt", {}, "Since"), el("dd", {}, when(b.created))),
-        el("div", {}, el("dt", {}, "Ends"), el("dd", {}, banned ? ends(b.expires) : b.unbanned ? "pardoned " + when(b.unbanned) : "ended")),
-        el("div", {}, el("dt", {}, "Strike"), el("dd", {}, b.strikes ? b.strikes + " of 3" + (b.strikes < 3 ? " (then for good)" : "") : "—")),
-        el("div", {}, el("dt", {}, "Length"), el("dd", {}, a.case?.length || (b.source === "manual" ? "by hand" : "rule"))),
-        el("div", {}, el("dt", {}, "Packets dropped"), el("dd", {}, num(a.blocked?.packets))),
-        el("div", {}, el("dt", {}, "Last dropped"), el("dd", {}, a.blocked?.last ? ago(a.blocked.last) + " ago" : "never"))),
+      el("dl", { class: "kv", style: "margin: 0" },
+        kv("Since", when(b.created)),
+        kv("Ends", banned ? ends(b.expires) : ((a.case?.state === "pardoned" ? "pardoned " : "ended ") + when(b.unbanned)).trim()),
+        b.strikes && !a.length ? kv("Strike", b.strikes + " of 3" + (a.hosting && b.strikes < 3 ? " (then for good)" : "")) : null,
+        kv("Length", l.waiting ? el("a", { href: "#/review" }, len) : len),
+        a.length ? kv("If it does it again", nextLength(l)) : null,
+        kv("Packets dropped", num(a.blocked?.packets)),
+        kv("Last dropped", /^\d/.test(last) ? last + " ago" : last)),
+      a.length ? el("p", { class: "small muted" }, "Starts over after 30 quiet days.") : null,
       banned ? endIn : null)));
   }
   if (a.range && a.range.network !== n && !a.coveredBy) side.push(card("Its network", null, el("div", { class: "pad col", style: "gap: 6px" },
@@ -143,4 +173,11 @@ export default async function address(main, r) {
   side.push(card("Never ban", null, el("div", { class: "pad" }, el("p", { class: "small" }, a.never.listed ? `On the list (${a.never.kind}): ${a.never.why}` : "Not on the list."))));
 
   main.append(el("div", { class: "split" }, el("div", { class: "col", style: "gap: 16px" }, why, timeline), el("div", { class: "col", style: "gap: 16px" }, side)));
+
+  // a ban of a minute is soon over: then draw the page again, unless you are in the middle of something
+  if (!banned || !a.ban.expires || a.ban.expires - Date.now() / 1000 > 86400) return;
+  let t;
+  const over = () => { if (document.querySelector("dialog[open]") || document.activeElement === note) t = setTimeout(over, 5000); else redraw("address"); };
+  t = setTimeout(over, Math.max(0, a.ban.expires * 1000 - Date.now()) + 2000);
+  return () => clearTimeout(t);
 }

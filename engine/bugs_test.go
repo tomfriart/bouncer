@@ -11,15 +11,16 @@ import (
 	"bouncer/triage"
 )
 
-// A home browser that asks an old name 6 times (nohost needs 2) is banned at
-// first sight as "kept going while waiting for a review": no review ever opened.
+// A home browser that asks for 6 old names at once (nohost needs 2) got a long
+// ban at first sight as "kept going while waiting for a review", though no
+// review ever opened.
 func TestBugGoingOnFirstSight(t *testing.T) {
 	v := triageSetup(t, triage.On)
-	unknownSite(v, "203.0.113.5", 6, "HTTP/2.0", "https", "Mozilla/5.0 (iPhone)")
+	v.onStep(t, "203.0.113.5/32", 3)
+	unknownSite(v, "203.0.113.5", 6, "HTTP/2.0", "https", iPhone)
 	v.e.Evaluate(v.ctx)
-	b, _ := v.st.BanByNetwork("203.0.113.5/32")
-	if b != nil && b.Active {
-		t.Fatalf("banned without ever being reviewed: %s", b.Reason)
+	if b, _ := v.st.BanByNetwork("203.0.113.5/32"); *b.Expires > v.now+600 || !v.st.Reviewing("203.0.113.5/32") {
+		t.Fatalf("a long ban without ever being reviewed: %+v", b)
 	}
 }
 
@@ -78,7 +79,7 @@ func TestBugWrongBanStillCountsForRange(t *testing.T) {
 // open, and its "Ban" button turns the permanent ban into a 3-day rule ban.
 func TestBugReviewBanOverwritesManual(t *testing.T) {
 	v := triageSetup(t, triage.On)
-	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", "Mozilla/5.0 (iPhone)")
+	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", iPhone)
 	v.e.Evaluate(v.ctx)
 	v.st.PutBan(&store.Ban{Network: "203.0.113.5/32", Source: "manual", Reason: "added by hand", Created: v.now, Active: true})
 	v.now += 60
@@ -98,11 +99,11 @@ func TestBugReviewBanOverwritesManual(t *testing.T) {
 // Allowlisting an address under review leaves the review open for good.
 func TestBugReviewOpenAfterAllow(t *testing.T) {
 	v := triageSetup(t, triage.On)
-	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", "Mozilla/5.0 (iPhone)")
+	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", iPhone)
 	v.e.Evaluate(v.ctx)
 	v.st.SetAllow("203.0.113.5/32", "my phone", true)
 	v.now += 60
-	unknownSite(v, "203.0.113.5", 1, "HTTP/2.0", "https", "Mozilla/5.0 (iPhone)")
+	unknownSite(v, "203.0.113.5", 1, "HTTP/2.0", "https", iPhone)
 	v.e.Evaluate(v.ctx)
 	if v.st.Reviewing("203.0.113.5/32") {
 		t.Fatal("review open for an allowlisted address")
@@ -113,7 +114,7 @@ func TestBugReviewOpenAfterAllow(t *testing.T) {
 // Triage is On: the person it spared never shows in the On log.
 func TestBugLoggedIgnoresMode(t *testing.T) {
 	v := triageSetup(t, triage.Trial)
-	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", "Mozilla/5.0")
+	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", iPhone)
 	v.e.Triage.Saw(readers.Request{IP: "203.0.113.5", Site: true, Answered: true, Path: "/users/authenticatebyname", Login: "Jellyfin", Time: v.now - 5})
 	v.e.Evaluate(v.ctx)
 	v.st.Unban("203.0.113.5/32", v.now) // trial: the rule banned it; the owner lifts it
@@ -121,7 +122,7 @@ func TestBugLoggedIgnoresMode(t *testing.T) {
 	s.Triage = triage.On
 	v.st.SaveSettings(s)
 	v.now += 120
-	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", "Mozilla/5.0")
+	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", iPhone)
 	v.e.Evaluate(v.ctx)
 	if l, _ := v.st.TriageLog(0, triage.On); len(l) == 0 {
 		all, _ := v.st.TriageLog(0, "")
@@ -153,7 +154,7 @@ func TestBugRangeCountsOwnerUnban(t *testing.T) {
 	for _, ip := range []string{"198.51.100.1", "198.51.100.2", "198.51.100.3", "198.51.100.4", "198.51.100.5"} {
 		v.st.PutBan(&store.Ban{Network: ip + "/32", Source: "rule", Rule: "login", Created: v.now - days, Started: v.now - days, Active: true, Strikes: 1})
 	}
-	if n, err := v.st.LiftMany([]string{"198.51.100.5/32"}, v.now-100); err != nil || n != 1 {
+	if n, err := v.st.LiftMany([]string{"198.51.100.5/32"}, v.now-100, "unbanned"); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
 	v.round(t)

@@ -29,6 +29,8 @@ type reviewCard struct {
 	Owner    string          `json:"owner"`
 	Hosting  bool            `json:"hosting"`
 	Requests []reviewRequest `json:"requests"`
+	SoFar    []int64         `json:"soFar"`       // the bans it had on uncertain evidence, in minutes
+	Next     int64           `json:"nextMinutes"` // the one your "ban" gives; 0: for good
 }
 
 // review is the Review tab: open reviews, what Triage did, people marks and
@@ -83,7 +85,7 @@ func (s *Server) review(w http.ResponseWriter, r *http.Request) {
 		entries = entries[:200]
 	}
 	people, _ := s.st.People(now())
-	wrong, _ := s.st.WrongBans(now() - 90*86400)
+	wrong, _ := s.st.WrongBans(now()-90*86400, now()+1)
 	writeJSON(w, 200, map[string]any{"mode": mode, "open": cards, "log": entries, "counts": counts, "since": since,
 		"people": people, "wrongBans": wrong})
 }
@@ -99,6 +101,7 @@ func (s *Server) reviewCard(rv store.Review) reviewCard {
 		if s.eng.Hosting != nil {
 			c.Hosting = s.eng.Hosting(ip)
 		}
+		c.SoFar, c.Next, _ = s.eng.ReviewLengths(rv)
 		evs, _ := s.st.EventsByID(rv.Evidence)
 		for _, ev := range evs {
 			var l struct {

@@ -9,6 +9,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -189,7 +191,7 @@ func TestLearnSitesFillsPaths(t *testing.T) {
 	os.WriteFile(log, []byte(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":200,"RequestPath":"/api/health","StartUTC":"2026-12-18T20:24:05Z"}`+"\n"), 0o644)
 	paths := &engine.Paths{}
 	profiles := triage.New()
-	learnSites(st, log, &engine.Sites{}, &engine.Served{}, paths, profiles)
+	learnSites(st, log, &engine.Sites{}, &engine.Served{}, paths, profiles.Saw)
 	if p := profiles.Get(netip.MustParsePrefix("203.0.113.5/32"), 1797560645); p.Answered != 1 {
 		t.Fatalf("Triage not filled: %+v", p)
 	}
@@ -206,11 +208,76 @@ func TestPersonSignsSurviveRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	before := personProfiles(st, 1000)
+	before, _ := startProfiles(st, 1000)
 	before.Saw(readers.Request{IP: "203.0.113.5", Site: true, Answered: true, Path: "/identity/connect/token", Login: "Vaultwarden", Time: 1000})
-	after := personProfiles(st, 1000+600) // a restart ten minutes later
+	after, _ := startProfiles(st, 1000+600) // a restart ten minutes later
 	g := after.Get(netip.MustParsePrefix("203.0.113.5/32"), 1000+600)
 	if len(g.Logins) != 1 || g.Logins[0] != "Vaultwarden" {
 		t.Fatalf("after a restart %+v", g)
+	}
+}
+
+// The first start counts the last 24 hours from the end of the log. A later one
+// goes on with what was saved, and the same lines don't count twice.
+func TestProfilesCountOnce(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	log := filepath.Join(t.TempDir(), "access.log")
+	line := `{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":200,"RequestPath":"/","StartUTC":"2026-12-18T20:24:05Z"}` + "\n"
+	os.WriteFile(log, []byte(strings.Repeat(line, 3)), 0o644)
+	const now = 1797560645 + 60
+	start := func(at int64) (*triage.Profiles, bool) {
+		p, fromLog := startProfiles(st, at)
+		learnSites(st, log, &engine.Sites{}, &engine.Served{}, &engine.Paths{}, fromLog)
+		return p, fromLog == nil
+	}
+	count := func(p *triage.Profiles, at int64) int {
+		return p.Get(netip.MustParsePrefix("203.0.113.5/32"), at).Answered
+	}
+	first, kept := start(now)
+	if n := count(first, now); kept || n != 3 {
+		t.Fatalf("first start: kept %v, %d answers", kept, n)
+	}
+	if err := first.Flush(func(ps []triage.Saved) error { return st.SaveProfiles(ps, now-triage.Window) }); err != nil {
+		t.Fatal(err)
+	}
+	again, kept := start(now + 60)
+	if n := count(again, now+60); !kept || n != 3 {
+		t.Fatalf("second start: kept %v, %d answers", kept, n)
+	}
+	// away for longer than a day: the log again
+	if _, kept := start(now + 2*86400); kept {
+		t.Fatal("kept what is over a day old")
+	}
+}
+
+// A saved change counts from the next line on: a probe pattern just dropped
+// doesn't catch the same person again.
+func TestWebRulesFollowASave(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rules := &webRules{st: st}
+	line := `{"ClientAddr":"203.0.113.5:1","RequestHost":"chat.example.com","RouterName":"chat@http","DownstreamStatus":200,"RequestPath":"/config.json","StartUTC":"2026-12-18T20:24:05Z"}`
+	probe := func() bool {
+		_, ok := readers.ParseTraefik(line, rules.get())
+		return ok
+	}
+	s, _ := st.Settings()
+	was := s.ProbePaths
+	s.ProbePaths = append(slices.Clone(was), "/config.js")
+	st.SaveSettings(s)
+	if !probe() {
+		t.Fatal("not a probe")
+	}
+	s.ProbePaths = was
+	st.SaveSettings(s)
+	if probe() {
+		t.Fatal("still a probe after the pattern went")
 	}
 }

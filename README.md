@@ -5,8 +5,11 @@
 Keeps repeat attackers off a VPS.
 
 bouncer reads the server's logs: failed SSH logins, Traefik's access log,
-Pangolin's failed logins, and the connections UFW blocked (UFW's log). It decides who keeps coming back and bans them in an nftables
-table of its own. It can also block whole countries, except for the services
+Pangolin's failed logins, and the connections UFW blocked (UFW's log). What is
+clearly an attack is banned at once. What a person could also do by mistake gets
+a minute first, and longer only for who keeps coming back. Every night bouncer
+learns what is normal on your server. Its bans are in an nftables table of its
+own. It can also block whole countries, except for the services
 you choose. A web page, reachable only through your tunnel, shows statistics,
 every ban with the reason and the log lines behind it, and lets you change
 every setting. Scripts can do the same through an API.
@@ -16,21 +19,47 @@ any Linux server with nftables.
 
 ## What it does
 
+**Certain evidence: one is enough.** Nobody does these by accident.
+
+| Rule | What it is | Read from |
+|---|---|---|
+| **Probe** | a request for a path like `/.env` or `/wp-login.php` | Traefik's access log |
+| **Exploit string** | a request with `${jndi:`, `../`, `/etc/passwd` and the like in its path or query | Traefik's access log |
+| **Scanner tool** | a request from zgrab, masscan, nuclei, sqlmap and the like, by User-Agent | Traefik's access log |
+| **Stray page** | a request for a page on the bare IP address, or on a name that isn't yours, other than what browsers ask for by themselves | Traefik's access log |
+| **Trap name** | a request for a name on your *trap names* list (`test.example.com`, or `*.test.example.com` for every name under it) | Traefik's access log |
+| **Trap port** | a connection to a port nobody has a reason to try here (telnet, SMB, RDP, databases…) | UFW's log (`/var/log/ufw.log`) |
+| **Unused user name** | an SSH login as a user that doesn't exist and is on the list (`admin`, `test`, `pi`…) | `/var/log/auth.log` |
+| **Bad range** | 5 banned addresses in one /24 within 30 days → the whole /24, only at hosting providers; bans of less than a day don't count | bouncer's bans |
+
+**Uncertain evidence: it adds up.** A person can do one of these by mistake.
+
 | Rule | Default | Read from |
 |---|---|---|
-| **Port scan** | 5 different closed ports within 10 minutes, or 30 connections to closed ports within 60 minutes | UFW's log (`/var/log/ufw.log`) |
-| **Trap port** | 1 connection to a port nobody has a reason to try here (telnet, SMB, RDP, databases…) within 60 minutes | UFW's log |
-| **SSH** | 5 failed logins within 10 minutes | `/var/log/auth.log` |
-| **Unused user name** | 1 login as a user that doesn't exist and is on the list (`admin`, `test`, `pi`…) within 60 minutes | `/var/log/auth.log` |
-| **Probe** | 1 request for a path like `/.env` or `/wp-login.php` within 60 minutes | Traefik's access log |
-| **Exploit string** | 1 request with `${jndi:`, `../`, `/etc/passwd` and the like in its path or query | Traefik's access log |
-| **Scanner tool** | 1 request from zgrab, masscan, nuclei, sqlmap and the like, by User-Agent | Traefik's access log |
-| **No matching site** | 2 requests within 60 minutes for a site this server doesn't have (the bare IP, someone else's domain); unknown names under *your domains*: 10 within 10 minutes | Traefik's access log |
-| **Web errors** | 40 answers 400, 403 or 404 within 10 minutes, when they are more than the requests the sites answered for that address in that time | Traefik's access log |
+| **Unknown names** | 2 different requests within 60 minutes for a site this server doesn't have (the bare IP, someone else's domain); names under *your domains*: 10 within 10 minutes | Traefik's access log |
+| **Error answers** | 40 different pages answered 400, 403 or 404 within 10 minutes, when they are more than the requests the sites answered for that address in that time | Traefik's access log |
+| **Refused bursts** | 10 different refused requests within 2 seconds, when they are more than twice the answered ones | Traefik's access log |
 | **Failed logins** | 10 failed logins within 15 minutes: Pangolin's, and a wrong password at Vaultwarden, Immich, Jellyfin, Overseerr, Paperless or SOGo (see below) | Pangolin's log, Traefik's access log |
-| **Trap name** | 1 request for a name on your *trap names* list (`test.example.com`, or `*.test.example.com` for every name under it) | Traefik's access log |
-| **Several kinds** | 2 different kinds of attack within 60 minutes (scans, SSH, probes, exploit strings, scanner tools, unknown sites) | all of the above |
-| **Bad range** | 5 banned addresses in one /24 within 30 days → the whole /24, only at hosting providers | bouncer's bans |
+| **SSH** | 5 failed logins within 10 minutes | `/var/log/auth.log` |
+| **Port scan** | 5 different closed ports within 10 minutes, or 30 connections to closed ports within 60 minutes | UFW's log |
+
+**The same request again adds nothing.** Refreshing a page, an app that retries,
+or 13 rooms of a chat app are one request: a request counts by its page, with
+the ids in it left out, and one for an unknown name by its name too. These never
+add up either:
+
+- what browsers ask any site for by themselves: `/`, the favicon and app icons,
+  `robots.txt`, `sitemap.xml`, `/.well-known/`. On an unknown name they count
+  that name once, so someone trying 50 names is still seen;
+- names phones and mail programs try under your domains: `autodiscover.`,
+  `autoconfig.`, `mta-sts.` and `openpgpkey.`;
+- the files of a page on your sites (scripts, styles, images, fonts, JSON);
+- a page a site of yours answered before;
+- what bouncer learned is [normal here](#what-bouncer-learns).
+
+Hidden files such as `/.env` are never excused. Passwords are the exception:
+guessing one *is* the same request again, so every failed login counts. One
+wrong SSH password is one try, however many lines sshd writes about it.
 
 A failed app login is a POST to the app's own login address that gets its
 answer for a wrong password. Other refused requests from an app (an expired
@@ -47,9 +76,21 @@ session, say) never count as a login.
 | SOGo (mailcow) | `/SOGo/connect` | 403 |
 
 IPv6 addresses are counted and banned per /64. One web request counts once, as
-the first that fits: trap name, exploit string, scanner tool, probe, no matching site, web error.
+the first that fits: trap name, exploit string, scanner tool, failed login, probe, unknown name, error answer.
 
-Rule bans get longer each time an address comes back. How long depends on who
+### How long a ban lasts
+
+**On uncertain evidence** a mistake costs a person a minute. Who does something
+odd again after the ban ended climbs:
+
+| 1st time | 2nd | 3rd | 4th | 5th | 6th and later |
+|---|---|---|---|---|---|
+| 1 minute | 5 minutes | 10 minutes | 1 day | 3 days | 30 days |
+
+What an address does during a ban doesn't count towards the next one. After 30
+quiet days it starts over at a minute. These bans never last for good.
+
+**On certain evidence** bans get longer each time too. How long depends on who
 runs the network (DB-IP's network-owner data):
 
 - **Hosting providers** (Google, Amazon, DigitalOcean, OVH, Hetzner and the
@@ -58,24 +99,25 @@ runs the network (DB-IP's network-owner data):
   time, never for good. Their addresses go to someone else within days, and a
   long ban would land on that person.
 
-Each ban counts the packets it drops (the Ban list shows "blocked 12 packets,
-last 2 h ago"), so you can see which bans matter. Neighbouring bans merged into
+The two are counted apart: short bans never lead to a long one on certain
+evidence. A /24 is banned only at a hosting provider, and gets the lengths of
+home networks: many people can share a range. Bans you add by hand never end
+unless you give them an end date.
+
+Each ban counts the packets it drops (shown on Bans and on the address's page),
+so you can see which bans matter. Neighbouring bans merged into
 one range share their count. On a kernel that can't count per ban the table is
 written without, and nothing is shown.
 
-A /24 is banned only at a hosting provider, and gets the short lengths: many
-people can share a range. Bans you add by hand never end unless you give them
-an end date.
-
-Every number and list can be changed on the page (Settings), and each rule has a
-switch in front of it: a rule switched off keeps its numbers for when you switch
-it on again. A count of 0 also turns a rule off. SSH, web errors, failed logins and several kinds need at least 2.
-bouncer starts in **dry run**: the rules only list what they would ban until you
-press *Start enforcing*.
+Every number and list can be changed on the page (Settings), and each rule can be
+Off, on Watch (it only lists what it would ban) or on Enforce. A count of 0 also
+turns a rule off. SSH, error answers and failed logins need at least 2.
+bouncer starts on **Watch** (dry run): the rules only list what they would ban until you
+choose *Enforce* under Settings, Enforcement.
 
 Never banned: private networks, loopback, 100.64.0.0/10, link-local, the
-addresses and host names in `PROTECT` and on the page (Settings, Protection),
-the allowlist (addresses, networks and host names), and the sending networks of
+addresses and host names in `PROTECT` and on the page (Settings, Network owners),
+the addresses, networks and host names you allow on the Never ban page, and the sending networks of
 the mail providers you allow while the server receives mail (see below). A host
 name, such as the dynamic DNS name of your home connection, is looked up every
 5 minutes. When it moves, the old address stays
@@ -83,7 +125,7 @@ protected for 24 hours. If the lookup fails, the last known address stays
 protected. Unbanning is a pardon: an address is only banned again for new
 offences.
 
-When a rule fires on a protected address, the Ban list tab shows it under
+When a rule fires on a protected address, the Bans page shows it under
 "Would be banned, but protected" for as long as the rule still fires. Dismiss a
 row to hide it until that address does something new.
 
@@ -92,34 +134,32 @@ row to hide it until that address does something new.
 The rules are strict where only attackers go, and patient where real people
 and servers can make mistakes:
 
-- **One hit is enough** for a trap port, an exploit string, a scanner tool or
-  an SSH login as an unused user name: nobody does those by accident.
-- **Unknown names under your domains** (Settings, Web, *Your domains*) count at
-  a higher bar than the bare IP: mail servers fetch `mta-sts.<domain>`, phones
-  try `autodiscover.<domain>`, people mistype a subdomain.
+- **Unknown names under your domains** (Settings, Your sites and apps) count at
+  a higher bar than the bare IP: people mistype a subdomain, or open an old
+  bookmark.
 - **Your own sites are never unknown names.** bouncer remembers every name a
   site of yours answered for in the last 30 days (a route of its own, not
   Traefik's built-in ones; it also reads them from the end of the log at
   start). When Pangolin restarts, Traefik briefly has no routes and its visitors
   look like someone guessing names. Once 2 or more addresses ask for a site that
   answered in the day before and find no route, every unknown-name rule waits
-  until 15 minutes after the last such request, and the top of the page says so.
-- **Lifting many bans at once:** filter the Ban list by rule, by when it was
-  banned or by text, then use *Unban all shown*.
-- **Moving bans to another bouncer:** *Download list* on the Ban list saves every
-  current ban (address, reason, note, end) as a file; *Import list* on the other
+  until 15 minutes after the last such request, and the Logs page says so.
+- **Lifting many bans at once:** search the Bans page, or filter it by evidence,
+  network or time, then use *Unban all*. bouncer learns nothing from that.
+- **Moving bans to another bouncer:** *Import* on the Bans page has *Download this
+  list*, which saves every current ban (address, reason, note, end) as a file; *Import* on the other
   bouncer reads it back. It also takes a plain list, one address or range per
   line (a comma or semicolon after it is fine), and asks how long to ban those. Before anything changes it says how many
   bans it adds and makes longer, and what it skips: protected addresses, ended
   bans and addresses already banned for at least as long. Imported bans count
   as added by hand, keep their end date, and never shorten a ban.
-- **Learning probe patterns:** every 10 minutes bouncer looks at the "not
-  found" paths of the last 30 days. A path becomes a suggestion (Settings, top)
+- **Finding probe patterns:** every 10 minutes bouncer looks at the "not
+  found" paths of the last 30 days. A path becomes a suggestion (Settings, Probes and traps)
   when addresses banned by a clear rule (probe, exploit string, scanner tool,
   trap port or name, SSH, port scan) asked for it from at least 3 different
   networks. A probe pattern matches every path that starts with it, so a
-  suggestion must not start any path a user asked for or any of your sites
-  answered (bouncer remembers answered paths since it started, and reads back
+  suggestion must not start any path a user asked for, any of your sites
+  answered or that is normal here (bouncer remembers answered paths since it started, and reads back
   the end of Traefik's log at start). Only files (`/env.js`) and hidden or
   deeper folders (`/.config/gcloud/`, `/app/assets/`) are suggested, never a
   bare word like `/api`. *Add* puts one on the probe list, *Never suggest*
@@ -127,16 +167,16 @@ and servers can make mistakes:
   by default), bouncer adds up to 5 per run itself, only those that look like
   scanner targets (hidden files and folders, `.env`, `.sql`, `.bak`, `.zip`,
   `.php` and the like), and lists the last few under the probe list; the rest
-  waits for you. Bans by the weaker rules (web errors, unknown names, bursts,
-  ranges), and probe bans only learned patterns explain, never teach it, so it
+  waits for you. Bans by the weaker rules (error answers, unknown names, bursts,
+  ranges), and probe bans only found patterns explain, never teach it, so it
   can't feed on its own results.
-- **Remembered choices:** the Statistics period, the Activity filter and the log
+- **Remembered choices:** the period on Statistics, the rows per list and the log
   last opened are kept by bouncer, so every browser opens on them.
 - **Probe patterns that match a file ending** (`*.php`, `*.zip`) count only when the
-  file doesn't exist (404), so PHP apps such as Nextcloud never trip them. Paths
-  on the *never web errors* list (Nextcloud's `/remote.php/dav/` by default) never
-  count as probes at all: a file there can have any name.
-- **401 answers don't count** as web errors: apps with an expired login retry
+  file doesn't exist (404), so PHP apps such as Nextcloud never trip them. Some
+  paths never count at all (Settings, Your sites and apps), Nextcloud's
+  `/remote.php/dav/` by default: a file there can have any name.
+- **401 answers don't count** as error answers: apps with an expired login retry
   them without end.
 - **Trap names:** a name on the *trap names* list bans whoever asks for it,
   routed or not. Bots only ask for names they can find: give the name a DNS
@@ -146,7 +186,7 @@ and servers can make mistakes:
   certificate are never published, so nobody comes.
   A `*.` trap name that covers one of your sites is refused (its visitors would
   be banned); list a decoy site on its own if it only exists to be a trap.
-  *Find unused names in the certificate logs* (under the list) asks crt.sh
+  *Find unused names in the certificate logs* (Settings, Probes and traps) asks crt.sh
   which names under *your domains* had certificates. It suggests only names
   whose certificates all expired and that Traefik hasn't served within 30 days,
   never a trap, a home-connection name or `www.`: scanners still know them, and
@@ -154,25 +194,22 @@ and servers can make mistakes:
   asked only when you click.
 - **Regular visitors aren't banned by mistake:** an address your sites
   answered on 3 different days within 30 days (an IPv6 /64 counts as one) is
-  not banned for refused requests, bursts, failed logins, unknown names or
-  several kinds of attack; an alert says so, and you can ban it by hand. Probes,
-  exploit strings, scanner tools, traps, SSH and port scans still ban it. The
-  days are kept in bouncer's database.
+  not banned on uncertain evidence; an alert says so, and you can ban it by hand. Certain
+  evidence asks you first. The days are kept in bouncer's database.
 - **A probe path your site really has doesn't ban:** when your sites answered a
   path for at least two other addresses (an app's own `/admin/`, say), asking
   for it is no probe. Hidden files (`/.env`, `/.git`) always count. bouncer
   learns the answered paths from the end of Traefik's log at start, and as
   they come.
-- **Someone using a site isn't banned for its errors:** web errors ban only
+- **Someone using a site isn't banned for its errors:** error answers ban only
   when they outnumber the requests your sites answered for that address in the
   same stretch. A Plex TV asks for things the server may not have, but among
   hundreds of answers; a scanner gets almost nothing but errors. bouncer keeps
   these answers for 7 days, in memory, and reads them again from the end of
   Traefik's log when it starts.
-  This makes web errors the soft rule: a scanner that also asks for pages your
-  sites answer can stay below it. Probes, exploit strings, scanner tools,
-  unknown names and trap names don't depend on it and ban at once.
-- **Mail providers** (Allowlist tab): while the server receives mail (25/tcp is
+  This makes error answers the soft rule: a scanner that also asks for pages your
+  sites answer can stay below it. Certain evidence and unknown names don't depend on it.
+- **Mail providers** (Never ban page): while the server receives mail (25/tcp is
   a service), the networks Google and Microsoft send mail from never get banned
   or blocked. They come from the providers' own SPF records and are checked
   daily. Apple iCloud, Proton, Yahoo and Zoho can be switched on. A server
@@ -187,51 +224,78 @@ and servers can make mistakes:
 
 Every address gets a score from what it did; at 100 it is banned.
 
-- **Certain evidence** counts 100 at once: a probe path, an exploit string, a
-  trap port or trap name, an unused SSH user name, a stray page (below), or a
-  range ban.
-- **Uncertain evidence** counts 100 divided by its rule's count: failed
-  logins, unknown names, error answers, refused bursts, port knocks, SSH
-  failures, several kinds. With the SSH count at 5, each failed login adds 20.
+- **Certain evidence** counts 100 at once.
+- **Uncertain evidence** counts 100 divided by its rule's count. With the SSH
+  count at 5, each failed login adds 20.
 - **Bot signs** multiply the uncertain evidence by 1.5 each, 3 at most: a
-  hosting network, never HTTP/2, plain http only, a crawler or tool User-Agent
-  or none, three or more unknown names under your domains. Research scanners
-  (Censys, Shodan, Palo Alto…) are bots outright. The `botSigns` setting makes
-  that less (×1.25, up to ×2) or more (×1.75, up to ×3.5). A ban on a hosting network that needed the signs to reach 100
-  gets the short lengths.
+  hosting network, never HTTP/2 or plain http only on your sites, a crawler or tool User-Agent
+  (and never a browser's), none at all, or a fake browser name: one that starts like
+  a browser's and lacks the rest, such as a bare `Mozilla/5.0`. A sign never bans by itself. Research scanners
+  (Censys, Shodan, Palo Alto…) are bots outright. *Bot signs* under Settings,
+  Detection makes them weigh less (×1.25, up to ×2) or more (×1.75, up to ×3.5).
 - **Person signs** change what 100 does. A strong one (it logged in at one of
-  your apps, you marked it as a person, a regular visitor) sends certain
+  the apps above, you marked it as a person, a regular visitor) sends certain
   evidence to review and spares the rest. A weak one (a known app or server:
   Matrix servers, Let's Encrypt, mail, calendar and the Jellyfin, Bitwarden,
   Home Assistant and Immich apps; or answers from your sites with their page
-  assets) sends uncertain evidence to review.
-- **No sign either way**: refused requests, failed logins at your apps,
-  unknown names or several kinds from an address with neither bot nor person
-  signs go to review too: it may be a person with an old bookmark. If it keeps
-  going while it waits, 3 times the rule's count, it is banned. SSH guessing,
-  port scans and scanner tools ban without signs.
+  assets) sends uncertain evidence to review before a ban of a day or longer.
+- **No sign either way:** error answers, failed logins at your apps, unknown
+  names and bursts get the short bans at once, and go to review before one of a
+  day or longer: it may be a person with an old bookmark. SSH guessing and port
+  scans don't wait for you.
 
-An address on the **Review** tab is left alone, with one alert (at most one
-every 10 minutes); while it waits, only certain evidence or going on as above
-bans it. You choose *Ban* or *It's a person*. *It's a person* spares it for 90
+An address on the **Review** page is there because bouncer can't tell. While it
+waits for you, each new try gets ten minutes; one with a strong person sign isn't
+banned at all until you decide. One alert says so (at most one
+every 10 minutes). You choose *Ban* or *It's a person*, which spares it for 90
 days. Logins and known apps are kept in the database for 24 hours, so a
 restart doesn't forget them.
 
 A request that reaches none of your sites, on the bare IP or a name that isn't
-yours, for anything but `/`, favicon, robots, sitemap or `/.well-known/`, bans
-at once (the *stray* rule). Your own domains are left out: a phone with an old
+yours, for anything browsers don't ask for by themselves, bans
+at once (the *stray page* rule). Your own domains are left out: a phone with an old
 bookmark asks those.
 
-Every ban has a **Wrong ban** button: it unbans, marks the address as a
-person, and counts the mistake against the rule. The Review tab lists the
-counts, so you see which rule is too tight.
-
 Every address with a score of 50 or more gets a record with its score, shown
-on its address page; one that stays quiet is forgotten after 30 days.
+on its page with the signs it was weighed by; one that stays quiet is forgotten after 30 days.
 
-Until 0.25 the old rules ran beside this engine and could take over; 0.26
-removed them, with the way back to 0.19.1. Each database upgrade leaves a copy
-of the database from before it (`bouncer.db.pre-0.26` and older ones).
+### What bouncer learns
+
+Every night at 04:00 (or at the next start) bouncer looks at what people did in
+the last 30 days. Settings, Learned shows all of it, each with a button to undo it.
+
+**Who teaches it.** Only addresses that are a person beyond doubt: your home
+connection, single addresses you allowed, one that logged in at one of the
+apps above, and one you called a person: *Unban* asks "Was it a person?", and *Yes*
+marks it for 90 days and teaches at once. *No, just unban* and *Unban all* teach
+nothing. Regular visitors don't either: a patient bot can become one. A day on
+which someone also did something certain teaches nothing; that is you, testing.
+
+**What it learns:**
+
+- **Normal here:** requests your people make that your sites refuse, such as an
+  app asking for something that isn't there. They stop counting for everyone.
+  Never hidden files, and never anything a proven scanner also asked for.
+  Forgotten after 90 days without use.
+- **Limits:** the counts of unknown names, error answers and bursts follow what
+  people do: twice the most any person did, at most 3 times your own count.
+  Only the two for unknown names may also go below it, never under 5. A count goes up
+  at once and comes down a quarter a night at most. A change that would have
+  banned someone you know in the last 30 days is dropped. *Adjust these limits every night* turns this off.
+  Failed logins, SSH, ports and certain evidence never move.
+- **Wrong probe patterns:** one bouncer found by itself goes when a person's
+  request matches it, and isn't suggested again.
+
+An attacker can't teach it to let them in: that takes your word, your home
+address or a working login. Even then no count goes above 3 times yours, and a
+probe pattern you put on the list yourself stays.
+
+Statistics counts your wrong bans. The summary on Mondays tells whether it is
+getting better: wrong bans, how many bans rest on certain evidence, and how many
+short bans came back, next to the week before.
+
+A database upgrade leaves a copy
+of the database from before it (`bouncer.db.pre-0.28` and older ones).
 
 ### Services
 
@@ -245,48 +309,52 @@ apply to it. It finds them by itself, every 5 minutes:
   those are grouped as "Forwarded by the firewall" and "Published by Docker";
 - **listening ports** of the host itself, such as SSH: "Listening: 22/tcp".
 
-You can add services by hand on the Services tab, with a **Mail preset** for
-the usual mail ports. Per port, a service you added wins over a forward, and a
+You can add services by hand on the Services page; *Fill in the mail ports* does
+the usual ones for you. Per port, a service you added wins over a forward, and a
 forward over a listening socket.
 
 Your choices are kept per port, so they stay when a forward gets a new
 destination. A port that disappears (a firewall reload, a recreated container)
 stays open for 24 hours. When new forwarded ports turn up, the page asks once
 whether to exempt them from country blocking. Ports that many addresses try
-show up on the Statistics tab with *Add as service*.
+show up on the Statistics page with *Add as service*.
 
-Bans apply to every port, unless bouncer is off for the service.
+Bans apply to every port, unless the service is on Off or Watch.
 
-#### bouncer off for a service
+#### Off, Watch or Enforce per service
 
-Each service has a **bouncer** switch. Turned off, nothing bouncer does applies to
-that service's ports: banned addresses, blocklists and country blocking all let
-connections through, while every other port stays protected. bouncer goes on
-reading the service's log (sshd's for the SSH port, Traefik's and Pangolin's for
-Traefik's port) and lists on the Ban list what its traffic would ban, and who got
-through in the last 24 hours that a ban, a blocklist or country blocking would
-have stopped. The firewall logs those (at most 6 a minute per address) to the
-`OFF_LOG_GROUP` NFLOG group. Traffic from while it was off never leads to a ban,
-also not after you turn bouncer on again. The top of the page says which
-services have bouncer off. Both lists show only while bouncer is off for a service.
+Each service has its own switch. On **Enforce** bans apply to it. On **Watch**
+and **Off** nothing bouncer does applies to that service's ports: banned
+addresses, blocklists and country blocking all let
+connections through, while every other port stays protected.
 
-All sites behind Pangolin share Traefik's port, so bouncer can only be off for all
+On Watch bouncer goes on reading the service's log (sshd's for the SSH port,
+Traefik's and Pangolin's for Traefik's port). The Services page lists what its
+traffic would ban, and who got through in the last 24 hours that a ban, a
+blocklist or country blocking would have stopped. The firewall logs those (at
+most 6 a minute per address) to the `OFF_LOG_GROUP` NFLOG group. On Off its
+traffic isn't read at all. Traffic from while it was on either never leads to a
+ban, also not after you choose Enforce again.
+
+All sites behind Pangolin share Traefik's port, so this goes for all
 of them at once: the firewall can't tell which site a connection is for.
 
 ### Country blocking
 
-On the Blocklists tab you choose countries, in one of two modes:
+On the Blocklists & countries page you choose countries, in one of two modes:
 
 - **Block these countries:** new connections from them are dropped.
 - **Allow only these countries:** new connections from every other country are dropped.
 
-*Select all* and *Select none* help with long lists (*Select all* takes the
-countries the search shows). Either way, services where country blocking is off
+Either way, services where *Country blocks* is off
 stay reachable from everywhere: forward your mail to a server at home and its
 ports stay open to all, while the rest of the server is closed. Off until you
 choose a country; with no country chosen nothing is blocked, in either mode.
-Your home connection, the allowlist and protected networks are never blocked;
+Your home connection, allowed addresses and protected networks are never blocked;
 the page warns when your home address would be.
+
+The world map on Statistics shows how often each country was stopped: new
+connections, counted from 0.28 on. bouncer keeps only the number per country.
 
 ### Blocklists
 
@@ -302,15 +370,15 @@ Ready to switch on (off by default, they are larger):
 - [CINS Army](https://cinsscore.com/#list): addresses with a poor CINS score
 - [Emerging Threats compromised](https://rules.emergingthreats.net/): known compromised hosts
 
-Add your own lists on the Blocklists tab: any URL with one address or network
+Add your own lists on the same page: any URL with one address or network
 per line. Lists are fetched once a day; a failed fetch keeps the last good copy.
-Protected networks and the allowlist are never blocked, whatever a list says.
+Protected networks and allowed addresses are never blocked, whatever a list says.
 A service can be exempted from the blocklists.
 
 ### Alerts
 
 Optionally bouncer sends a message to an [ntfy](https://ntfy.sh) topic or a
-Discord webhook (Settings, with test buttons), once per problem: a log that
+Discord webhook (Settings, Alerts), once per problem: a log that
 can't be read, a program behind one that stops (sshd, Traefik, UFW), a firewall table that can't be written, a
 home name that stops resolving, or country blocking that can't be built. It also
 says when visitors of your sites have found no route for 5 minutes (Pangolin down or
@@ -318,25 +386,27 @@ restarting), and when they find one again. A
 message follows when it is fixed. It also tells you when someone logs in over
 SSH from an address that hasn't in 90 days (your home connection excepted).
 
-Bans that could hit a legitimate person or server are reported right away,
-with the reason, the country, how long, and a link to the page to lift them:
-failed logins, web errors, unknown names under your domains and bad
-ranges. Bans for clear attacks (probes, exploit strings, scanner tools, trap
-ports, port scans, SSH) only appear in the summary, sent every morning at 8
-for the last 24 hours. It starts with what needs you (protected addresses that
+Bans of a day or longer that could hit a legitimate person or server are
+reported right away, with the reason, the country, how long, and a link to the
+page to lift them: failed logins, error answers, unknown names under your
+domains and bad ranges. So is an address that waits for you in Review. Short
+bans and bans for clear attacks only appear in the summary, sent every morning
+at 8 for the last 24 hours. It starts with what needs you (protected addresses that
 set off a rule, problems, dry run, suggested probe patterns), then groups the
 new bans by what they were after (`/wp-…` WordPress, `/boaform/…` router
 logins, a scanner tool), the countries and networks they came from (Google,
-DigitalOcean: DB-IP's network-owner data), and the active bans,
+DigitalOcean: DB-IP's network-owner data), how many short bans there were and
+how many came back, what bouncer learned last night, and the active bans,
 those that ended, how many bans blocked traffic and the packets dropped.
-Nothing to say, no message. *Send
-summary to Discord* (or ntfy) under Alerts sends it right away.
+On Mondays it ends with last week's score.
+Nothing to say, no message. *Send the
+summary now* under Alerts sends it right away.
 
 ### Logs and their rotation
 
-The Logs tab shows each log bouncer reads as it is written: the last 200 lines,
-then new ones every 2 seconds, with a filter and a pause button. A dot at the
-top of the page opens its log. Above the lines: the size of the file and of its
+The Logs page shows each log bouncer reads as it is written: the last 200 lines,
+then new ones every 2 seconds (*Follow*), with a filter and *Only lines that
+counted*. Above the lines: the size of the file and of its
 older copies next to it (`access.log.1`, `auth.log.2.gz`), with a warning past
 1 GB. The page shows whole lines of auth.log too, so keep it behind your tunnel.
 
@@ -351,11 +421,9 @@ plain view, query values whose name says they are secret (token, key, password,
 session, …) show as `•••`; the raw view shows lines exactly as they are written.
 Lines the plain view doesn't know are shown in grey as they are.
 
-The **Activity** tab has the same **Plain** switch (also on by default and
-remembered on its own): each event as that short sentence instead of its raw
-line, with the same `•••` for secrets, and the same event from one address
-repeated folds into one (`×6 in 2 min`). Click it for the raw lines. Events
-whose line it doesn't know show bouncer's own summary.
+The **Activity** page lists every event bouncer noted, newest first, with what it
+was worth and what came of the address: banned, review, spared or watching. Click
+one for the address's page, which has the raw lines.
 
 bouncer only reads logs; rotating them is the server's job. sshd's and UFW's
 logs are rotated by the system, and Pangolin rotates its own. Traefik's access
@@ -388,7 +456,7 @@ table, `inet bouncer`, which it rewrites in one step from its database. Its
 chain hooks in at `prerouting`, before Docker's port forwarding, so it also
 covers ports Docker publishes (those bypass UFW). In order:
 
-1. the allow set (protected networks and the allowlist) is accepted;
+1. the allow set (protected networks and the addresses you allowed) is accepted;
 2. banned addresses and ranges are dropped, every packet;
 3. blocklist networks are dropped, new connections only, except to services exempted from the blocklists;
 4. country blocking: new connections from blocked countries (or, in allow mode, from every country not allowed) are dropped, except to services exempted from country blocking;
@@ -409,8 +477,8 @@ To remove it by hand: `nft delete table inet bouncer`.
 
 Outside your server bouncer connects only to: the blocklist URLs, db-ip.com
 (country and network-owner data, monthly), crt.sh when you ask it for trap
-names, GitHub 4 times a day to see whether a newer release is out (Settings →
-Enforcement turns it off), and the ntfy or Discord address if you set one. It
+names, GitHub 4 times a day to see whether a newer release is out (Settings,
+Alerts turns it off), and the ntfy or Discord address if you set one. It
 sends nothing about your server but its version, in the User-Agent.
 
 ## Install
@@ -492,17 +560,18 @@ nothing.
    ```
 5. **The page.** Set `LISTEN` to the server's tunnel address and allow the port
    on the tunnel interface only, e.g. `ufw allow in on wg0 to any port 47233 proto tcp`.
-6. **Watch it.** Leave it in dry run for a few days. Check the Services tab:
-   every port you use should be there. Check the ban list's *would be banned*
-   table and the ports suggested on the Statistics tab. Then press *Start enforcing*.
+6. **Watch it.** Leave it on Watch for a few days. Check the Services page:
+   every port you use should be there. Check who would be banned (Activity,
+   *Would ban*) and the ports suggested on Statistics. Then choose *Enforce* under
+   Settings, Enforcement.
 
 ### Check on your server
 
 Some log formats can't be checked without a live server. After a few days:
 
-- **No matching site:** a request to the server's bare IP address should show in
-  Activity as *no matching site*. If Pangolin answers those with a router of its
-  own, put that router's name under Settings, Web, *Catch-all routers*.
+- **Unknown names:** a request to the server's bare IP address should show in
+  Activity as *unknown name*. If Pangolin answers those with a router of its
+  own, put that router's name under Settings, Your sites and apps, *Catch-all routers*.
 - **Scanner tools:** the page warns when Traefik logs no User-Agent (step 2).
 - **Failed logins:** a wrong password on Pangolin, or on one of the apps below, should show in Activity as *failed login*.
 
@@ -534,12 +603,12 @@ log paths that turns that reader off.
 | `SSH_PORT` | `22` | The port sshd listens on. bouncer checks that something listens there, to show the sshd dot green. |
 | `TRAEFIK_PORT` | `443` | The port Traefik answers HTTPS on. bouncer opens a secure connection there once a minute, without sending a request, to show the Traefik dot green. |
 | `NFLOG_GROUP` | `0` (off) | Only for servers without UFW logging: an NFLOG group (such as `7`) makes bouncer's own table log new connections to closed ports and read them back as scans. With UFW's log also on, scans count twice. |
-| `OFF_LOG_GROUP` | `4725` | The NFLOG group the table logs connections to, for services with bouncer off, that a ban, a blocklist or country blocking would have dropped. With `NFLOG_GROUP` set, that group is used instead. `0`: not logged (the Ban list then lists only what would be banned). |
+| `OFF_LOG_GROUP` | `4725` | The NFLOG group the table logs connections to, for services on Watch, that a ban, a blocklist or country blocking would have dropped. With `NFLOG_GROUP` set, that group is used instead. `0`: not logged (the Services page then lists only what would be banned). |
 | `NFT_BIN` | `nft` | The nft program. The image includes it; there's no reason to change this. |
 | `DATA_DIR` | `/data` | Where the database (`bouncer.db`) and the country data are kept. Mount a volume here, or bans and settings are lost when the container is recreated. |
-| `TZ` | `UTC` | Time zone for the morning summary (sent at 8) and the times in the container log, such as `Europe/Brussels`. The page shows times in your browser's time zone. |
+| `TZ` | `UTC` | Time zone for the morning summary (sent at 8), the nightly learning (at 4) and the times in the container log, such as `Europe/Brussels`. The page shows times in your browser's time zone. |
 
-Each log has a dot at the top of the page:
+Each log has a dot on the page, under *Logs read*:
 
 - **Green**: the program behind the log runs. Once a minute bouncer checks that
   sshd listens on `SSH_PORT`, that Traefik answers on `TRAEFIK_PORT`, and that
@@ -560,93 +629,103 @@ doesn't exist yet is retried every second.
 |---|---|
 | `network_mode: host` | bouncer sees real client addresses and the host's listening ports. |
 | `cap_add: NET_ADMIN` | Lets it write its own nftables table and read the NAT rules and NFLOG. It changes no other table. |
-| `./bouncer-data:/data` | The database: bans, settings, services, history. Before a release upgrades the database, it keeps a copy of it, once, as `bouncer.db.pre-<release>` (for example `bouncer.db.pre-0.21`). |
+| `./bouncer-data:/data` | The database: bans, settings, services, history. Before a release upgrades the database, it keeps a copy of it, once, as `bouncer.db.pre-<release>` (for example `bouncer.db.pre-0.28`). |
 | `/var/log:/host/log:ro` | sshd's and UFW's logs. Mount the folder, not `auth.log` itself: logrotate replaces the file, and a file mount would keep showing the old one. |
 | `./config/traefik/logs:/host/traefik:ro` | Traefik's access log. |
 | `./config/logs:/host/pangolin:ro` | Pangolin's log. |
 
 ### Settings on the page
 
-A rule's count of 0 turns it off. Its minutes are the window the count must be
-reached in. These defaults apply until you change them.
+Settings has a page for each of these, and each page saves on its own. A rule's
+count of 0 turns it off. Its minutes are the window the count must be
+reached in. These defaults apply until you change them; an update never changes
+what you saved.
 
-**Port scans**
+**Enforcement:** Off, Watch or Enforce for all of bouncer. It starts on Watch.
 
-| Setting | Default | |
-|---|---|---|
-| Different closed ports | 5 within 10 minutes | an address trying many ports |
-| Connections to closed ports | 30 within 60 minutes | an address trying the same closed port over and over |
-| Trap ports | 1 within 60 minutes | connections to ports in the trap list that aren't a service here |
-| Trap port list | telnet, SMB, RDP, VNC, databases and other ports nobody needs on this server | one per line, such as `23/tcp` or `8000-8010/tcp` |
-| Log rate | 10 a minute per address, bursts of 20 | only with `NFLOG_GROUP` set: how many closed-port connections per address bouncer's table logs |
-
-**SSH**
+**Detection:** the uncertain evidence. *How sure before banning* is Careful
+(twice the default counts), Normal or Strict (half) for web, logins, SSH and the
+firewall. *Bot signs* weigh less, normal or more. *Advanced* has the exact numbers:
 
 | Setting | Default | |
 |---|---|---|
-| Failed logins | 5 within 10 minutes | wrong passwords, refused keys, invalid users |
-| Unused user names | 1 within 60 minutes | a login as a user that doesn't exist here and is on the list |
-| Unused user name list | `admin`, `test`, `ubnt`, `oracle`, `guest`, `pi`, `user`, `postgres` and more | one per line; only counts when the user doesn't exist |
-
-**Web** (Traefik)
-
-| Setting | Default | |
-|---|---|---|
-| Probe paths | 1 within 60 minutes | requests for paths on the probe list, and requests with a made-up HTTP method (such as `ODGF`; WebDAV and CalDAV methods are real) answered 400, 403, 404, 405 or 501, also on ignored paths |
-| Exploit strings | 1 within 60 minutes | requests with a string from the list in the path or query, after decoding |
-| Scanner tools | 1 within 60 minutes | requests whose User-Agent contains a name from the list |
-| Burst | 10 within 2 seconds | refused web requests of any kind (errors, probes, unknown names…) fired at once, when they are more than twice the answered requests of that address in that time. Scanners send a dozen in a second; people don't |
-| Unknown sites | 2 within 60 minutes | requests no router took, or a catch-all router took |
+| Error answers | 40 within 10 minutes | different pages refused with one of the error codes, when they outnumber the answered requests of that address in that time |
+| Error answers: status codes | `400, 403, 404` | comma separated, 100–599 |
+| Unknown names | 2 within 60 minutes | different requests no router took, or a catch-all router took |
 | Unknown names under your domains | 10 within 10 minutes | the same, for names under *Your domains* |
+| Refused bursts | 10 within 2 seconds | different refused web requests of any kind (errors, probes, unknown names…) fired at once, when they are more than twice the answered requests of that address in that time. Scanners send a dozen in a second; people don't |
+| Failed logins | 10 within 15 minutes | failed logins on Pangolin and the apps above |
+| Failed SSH logins | 5 within 10 minutes | wrong passwords, refused keys, invalid users; what sshd writes more about the same try counts once |
+| Closed ports tried | 5 within 10 minutes | an address trying many ports |
+| Closed-port knocks | 30 within 60 minutes | an address trying the same closed port over and over |
+| Range: banned in one /24 | 5 within 30 days | bans the whole /24, only at hosting providers |
+
+**Ban lengths**
+
+| Setting | Default | |
+|---|---|---|
+| Uncertain evidence, 1st to 6th time | 1, 5 and 10 minutes, 1, 3 and 30 days | starts over after 30 quiet days; never for good |
+| Certain evidence, hosting | 30 and 365 days | the third is for good |
+| Certain evidence, home and mobile | 3 and 30 days | never for good |
+| These bans end, and last longer each time | on | certain evidence only; off: those bans are for good |
+
+**Learned:** the limits as they are now next to yours, what is normal here, the
+probe patterns that were dropped, and what changed in the last 30 days. See
+[What bouncer learns](#what-bouncer-learns).
+
+**Your sites and apps**
+
+| Setting | Default | |
+|---|---|---|
 | Your domains | none | domains of yours, such as `example.com`; covers every name under them |
-| Trap names | 1 within 60 minutes | requests for a name on the list below |
-| Trap names list | none | names nobody has a reason to ask for; `*.x` covers every name under x |
-| Error answers | 40 within 10 minutes | answers with one of the error codes, when they outnumber the answered requests of that address in that time |
-| Error codes | `400, 403, 404` | comma separated, 100–599 |
-| Failed logins | 10 within 15 minutes | failed logins on Pangolin and the apps below |
-| Probe paths list | about 150: secret files (`/.env`, `/.git`, `/.ssh`, `/.aws`, `/id_rsa`, `/wp-config`), tool settings, backups and dumps (`*.sql`, `*.zip`), `*.php` and more | `/path` matches the start, `*.ext` the end (only when the answer is 404), anything else matches anywhere |
-| Never web errors | `/favicon.ico`, `/robots.txt`, `/_next/`, Nextcloud's WebDAV and share paths and more | paths whose errors are never counted, and that never count as probes |
-| Exploit string list | `${jndi:`, `../`, `/etc/passwd`, `union select` and more | spaces count |
-| Scanner tool list | `zgrab`, `masscan`, `nuclei`, `sqlmap` and more | |
+| Paths that never count as web errors or probes | `/favicon.ico`, `/robots.txt`, `/_next/`, Nextcloud's WebDAV and share paths and more | `/path` matches the start, `*.ext` the end, anything else matches anywhere |
 | Catch-all routers | none | Traefik router names that answer requests for unknown sites |
 
-**Other rules**
+**Probes and traps:** the certain evidence. Each rule's count is 1 within 60
+minutes, and each has its own Off, Watch or Enforce.
 
-| Setting | Default | |
+| List | Default | |
 |---|---|---|
-| Several kinds | 2 within 60 minutes | different kinds of attack from one address: scans, SSH, probes, exploit strings, scanner tools, unknown sites |
-| Bad range | 5 banned addresses in one /24 within 30 days | bans the whole /24, only at hosting providers |
+| Probe paths | about 150: secret files (`/.env`, `/.git`, `/.ssh`, `/.aws`, `/id_rsa`, `/wp-config`), tool settings, backups and dumps (`*.sql`, `*.zip`), `*.php` and more | `/path` matches the start, `*.ext` the end (only when the answer is 404), anything else matches anywhere. A made-up HTTP method (such as `ODGF`; WebDAV and CalDAV methods are real) answered 400, 403, 404, 405 or 501 counts too, also on ignored paths |
+| Exploit strings | `${jndi:`, `../`, `/etc/passwd`, `union select` and more | matched in the path or query, after decoding; spaces count |
+| Scanner tools | `zgrab`, `masscan`, `nuclei`, `sqlmap` and more | matched anywhere in the User-Agent |
+| Trap names | none | names nobody has a reason to ask for; `*.x` covers every name under x |
+| Trap ports | telnet, SMB, RDP, VNC, databases and other ports nobody needs on this server | one per line, such as `23/tcp` or `8000-8010/tcp`; a port that is a service here never counts |
+| Unused SSH user names | `admin`, `test`, `ubnt`, `oracle`, `guest`, `pi`, `user`, `postgres` and more | one per line; only counts when the user doesn't exist |
 
-**Bans**
-
-| Setting | Default | |
-|---|---|---|
-| Dry run | on | the rules only list what they would ban; press *Start enforcing* to turn it off |
-| Ban lengths that grow | on | off: every rule ban is for good |
-| Hosting providers: first and second ban | 30 and 365 days | the third is for good |
-| Home and mobile networks: first and later bans | 3 and 30 days | never for good |
-
-**Protection**: extra addresses, networks and host names that are never
+**Network owners:** extra addresses, networks and host names that are never
 banned, one per line, on top of `PROTECT`.
 
-**Alerts**: an [ntfy](https://ntfy.sh) topic URL (with an optional access token)
-and a Discord webhook, each with a test button.
+**Alerts:** an [ntfy](https://ntfy.sh) topic URL (with an optional access token)
+and a Discord webhook, *Send a test*, *Send the summary now*, and whether to ask GitHub for new versions.
 
-**Services** (its own tab): the ports in use, found or added by you, each with
-*Country blocking* and *Blocklists* switches. See [Services](#services).
+**Logs read:** which logs bouncer reads and how they are, and, only with
+`NFLOG_GROUP` set, how many closed-port connections per address its table logs
+(10 a minute, in bursts of 20).
 
-**Blocklists** and **Countries** (Blocklists tab): which lists are on, your own
+**Services** (its own page): the ports in use, found or added by you, each with
+Off, Watch or Enforce and its *Country blocks* and *Blocklists* switches. See [Services](#services).
+
+**Blocklists & countries** (its own page): which lists are on, your own
 list URLs, and the countries to block. See [Blocklists](#blocklists) and
 [Country blocking](#country-blocking).
 
 ### The page
 
-Since 0.27 the page has every screen: Overview, Activity, Logs, Statistics, Bans (with one page per
-address), Review, Never ban, Services, Blocklists & countries and Settings. Lists show 25 rows at a
-time (15 on a phone); pick up to 200 under Rows. Light, dark or your system's choice: bottom left.
-On a phone the main screens are tabs at the bottom; the rest are under More.
+- **Overview:** what needs you, today's numbers and what comes in.
+- **Activity**, **Logs** and **Statistics:** every event, the logs themselves, and what bouncer did over time,
+  with a world map of the bans and of what country blocking stopped.
+- **Bans:** who is banned, whose ban ended and who was pardoned. Each address has a page with
+  why it was banned, what comes next if it does it again, its history and its log lines.
+- **Review:** who bouncer isn't sure about.
+- **Never ban:** the addresses, mail providers, people and regular visitors it leaves alone.
+- **Services**, **Blocklists & countries** and **Settings.**
 
-The page before 0.27 stays at `/old/` until 0.28. Links to `/new/` open the page.
+Lists show 25 rows at a time (15 on a phone); pick up to 200 under Rows. *Export* saves a list as CSV.
+Light, dark or your system's choice: bottom left. On a phone the main screens are tabs at the
+bottom; the rest are under More.
+
+Links to `/new/` and `/old/`, from before 0.28, open the page.
 
 ### Page access
 
@@ -661,9 +740,9 @@ bouncer changes one thing on the server by itself: its firewall table,
 `inet bouncer`. The table stays when the container stops or is removed, so bans
 keep working through restarts and updates.
 
-**Turn off** (Settings, *Remove bouncer*): the table is deleted and stays gone,
-also after a restart, until you press *Turn on*. Logs are still read and the rules
-list what they would ban, as in dry run; nothing is
+**Turn off** (Settings, Enforcement: *Off*): the table is deleted and stays gone,
+also after a restart, until you choose Watch or Enforce. Logs are still read and the rules
+list what they would ban, as on Watch; nothing is
 banned, blocked or logged as a scan. The API does the same with
 `POST /api/v1/power`.
 
@@ -724,20 +803,21 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.27.3` | exactly that release |
-| `0.27` | patch releases of 0.27 (recommended while bouncer is 0.x) |
+| `0.28.0` | exactly that release |
+| `0.28` | patch releases of 0.28 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor
 version can change settings; read the release notes before updating. The
-running version is shown at the bottom of the page. When a newer release is out,
-the page says so at the top with a link to what changed, and you get one alert
+running version is shown on the page, under the name. When a newer release is out,
+Overview says so with a link to what changed, and you get one alert
 for it. bouncer never updates itself.
 
 ## Develop
 
 ```sh
 go test ./...        # Go 1.26
+node --test web/plainlog_test.js web/words_test.mjs
 docker build --build-arg VERSION=dev -t bouncer:dev .
 ```
 
@@ -750,4 +830,5 @@ Based on [cowguard](https://github.com/tomfriart/cowguard).
 
 MIT. Country and network-owner data: [IP Geolocation by
 DB-IP](https://db-ip.com), CC BY 4.0, downloaded on first start and
-refreshed monthly.
+refreshed monthly. World map: made with [Natural Earth](https://www.naturalearthdata.com)
+(public domain).

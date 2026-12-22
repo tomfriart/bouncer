@@ -1,4 +1,4 @@
-import { el, api, ago, prefs, setPref, route, toast, leave, confirmDo } from "./lib.js";
+import { el, api, ago, icon, prefs, setPref, route, toast, leave, confirmDo } from "./lib.js";
 import overview from "./overview.js";
 import bans from "./bans.js";
 import address from "./address.js";
@@ -33,17 +33,8 @@ function drawNav(cur) {
   const inTabs = tabs.some(([id]) => id === cur) ? cur : cur === "address" ? "bans" : "more";
   document.getElementById("navMob").replaceChildren(...tabs.map(([id, label, d]) => el("a", { class: "tab", href: "#/" + id, "aria-current": id === inTabs ? "page" : null },
     el("span", { style: "position: relative; display: inline-flex" },
-      svg(d), id === "review" && reviews ? el("span", { class: "chip c-warn", style: "position: absolute; top: -6px; right: -14px; padding: 0 6px; font-size: 11px" }, reviews) : null),
+      icon(d), id === "review" && reviews ? el("span", { class: "chip c-warn", style: "position: absolute; top: -6px; right: -14px; padding: 0 6px; font-size: 11px" }, reviews) : null),
     el("span", {}, label))));
-}
-
-function svg(d) {
-  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  for (const [k, v] of Object.entries({ width: 22, height: 22, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) s.setAttribute(k, v);
-  const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  p.setAttribute("d", d);
-  s.append(p);
-  return s;
 }
 
 // the mode chip: Off, Watch or Enforce for everything
@@ -113,8 +104,7 @@ document.getElementById("themeMob").addEventListener("click", () => {
 function more(main) {
   main.append(el("header", {}, el("h1", {}, "More")),
     el("section", { class: "card", "aria-label": "Other screens" }, nav.flatMap((g) => g.items).filter(([id]) => !tabs.some(([t]) => t === id)).map(([id, label]) =>
-      el("a", { class: "li", href: "#/" + id, style: "color: var(--tx)" }, el("span", { class: "sp" }, label)))),
-    el("a", { href: "/old/", class: "btn" }, "The old page (until 0.28)"));
+      el("a", { class: "li", href: "#/" + id, style: "color: var(--tx)" }, el("span", { class: "sp" }, label)))));
 }
 
 let cleanup = null, shown = 0;

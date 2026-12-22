@@ -121,7 +121,10 @@ type Engine struct {
 	Log         *slog.Logger
 	Now         func() int64
 
-	mu           sync.Mutex // serialises Evaluate/Reconcile with actions from the web page
+	mu           sync.Mutex            // serialises Evaluate/Reconcile with actions from the web page
+	lessons      sync.Mutex            // one lesson at a time; never taken with mu held
+	normalMu     sync.Mutex            // guards normals
+	normals      map[detect.Asked]bool // the "Normal here" list; nil: to be read
 	pending      []store.Decision
 	protected    []store.Decision // protected hits of the latest run
 	newestEvent  int64            // the newest event id the rules have seen
@@ -184,7 +187,7 @@ func (e *Engine) clear(ctx context.Context, key, text string) {
 func maxWindow(st store.Settings) int64 {
 	m := 60
 	for _, t := range []detect.Threshold{st.ScanPorts, st.ScanEvents, st.SSH, st.Probe, st.Web, st.Login,
-		st.Trap, st.NoHost, st.NoHostOwn, st.Exploit, st.Agent, st.SSHUser, st.Multi, st.TrapName} {
+		st.Trap, st.NoHost, st.NoHostOwn, st.Exploit, st.Agent, st.SSHUser, st.TrapName} {
 		m = max(m, t.Minutes)
 	}
 	return int64(m) * 60
@@ -213,6 +216,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	if err != nil {
 		return nil, err
 	}
+	st, most := e.effective(st)
 	now := e.now()
 	evs, err := e.St.Events(store.EventQuery{Since: now - maxWindow(st), NoRaw: true})
 	if err != nil {
@@ -226,7 +230,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	infos := make([]detect.BanInfo, len(all))
 	for i, b := range all {
 		infos[i] = detect.BanInfo{Network: b.Network, Source: b.Source, Created: b.Created, Active: b.Active, Unbanned: b.Unbanned,
-			Pardoned: !b.Active && b.Unbanned != nil && b.Strikes == 0}
+			Pardoned: !b.Active && b.Unbanned != nil && b.Strikes == 0 && b.Step == 0, Unsure: b.Step > 0, Brief: brief(&b)}
 	}
 	svc, err := e.buildServices(now, false)
 	if err != nil {
@@ -243,7 +247,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	}
 	e.routingDown.Store(detect.RoutingDown(evs, seen, now))
 	hostingNet := func(p netip.Prefix) bool { return e.hosting(p.Addr().String()) }
-	in := detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count, Hosting: hostingNet, UsedPath: e.Paths.UsedByOthers}
+	in := detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count, Hosting: hostingNet, UsedPath: e.Paths.UsedByOthers, ServedPage: e.Paths.Answered, Normal: e.normal(), Most: most}
 	// traffic of services with bouncer off, or from before it was turned on
 	// again, never bans: the engine judges without it, and what it would ban
 	// with it is listed
@@ -291,9 +295,21 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	for _, dd := range live {
 		d := store.Decision{Decision: dd}
 		listOnly := listOnly || st.Watching(d.Setting)        // a rule in Watch lists what it would ban
-		if d.Review != "" && d.Protected == "" && !listOnly { // Triage can't tell: the owner decides
-			if e.St.Reviewing(d.Network) {
+		if d.Review != "" && d.Protected == "" && !listOnly { // the owner decides
+			asked := e.St.Reviewing(d.Network)
+			if asked && !d.Wait {
 				continue
+			}
+			if d.Wait { // meanwhile each new try gets ten minutes
+				b, err := e.waitBan(d.Decision, now)
+				if err != nil {
+					return out, err
+				}
+				if err := e.St.PutUnsure(b, false); err != nil {
+					return out, err
+				}
+				d.Applied, d.Step, d.Secs = true, b.Step, banSecs(b)
+				e.Log.Info("ban until the review is decided", "network", d.Network, "rule", d.Rule, "reason", d.Reason)
 			}
 			added, err := e.St.AddReview(store.Review{Network: d.Network, Created: now, Rule: d.Rule, Reason: d.Reason, Why: d.Review, Signs: d.Signs, Evidence: d.EvidenceIDs})
 			if err != nil {
@@ -310,6 +326,13 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 			}
 			out = append(out, d)
 			continue
+		}
+		var b *store.Ban
+		if d.Protected == "" {
+			if b, err = e.ruleBan(st, d.Decision, now); err != nil {
+				return out, err
+			}
+			d.Step, d.Secs = b.Step, banSecs(b)
 		}
 		if d.Protected != "" {
 			if d.Verdict != string(triage.Person) { // Triage's people are in the Review tab's log
@@ -332,24 +355,14 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 			}
 		} else {
 			d.Applied = true
-			b := &store.Ban{Network: d.Network, Source: "rule", Rule: d.Rule, Reason: d.Reason, Created: now, Started: now,
-				Active: true, EvidenceIDs: d.EvidenceIDs, Strikes: 1}
-			if old, _ := e.St.BanByNetwork(d.Network); old != nil {
-				b.Note = old.Note
-				if old.Source == "rule" {
-					b.Strikes = old.Strikes + 1 // it came back after its last ban ended
-				}
-			}
-			b.Expires = banEnd(st, b, e.hosting(d.Network) && !d.Short)
-			if err := e.St.PutBan(b); err != nil {
+			if err := e.putRuleBan(b); err != nil {
 				return out, err
 			}
-			e.St.SetShort(d.Network, d.Short)
-			if e.St.Reviewing(d.Network) {
+			if !brief(b) && e.St.Reviewing(d.Network) {
 				e.St.DecideReview(d.Network, "banned: "+d.Reason, now)
 			}
 			e.Log.Info("ban", "network", d.Network, "rule", d.Rule, "reason", d.Reason)
-			if maybeMistake[d.Rule] {
+			if maybeMistake[d.Rule] && !brief(b) {
 				notify = append(notify, b)
 			}
 		}
@@ -734,7 +747,7 @@ func (e *Engine) summary(since int64, save bool) alerts.Summary {
 	var ids []int64
 	first := func(ev []int64) []int64 { return ev[:min(len(ev), 20)] }
 	for _, b := range bans {
-		if b.Source == "rule" && b.Created >= since {
+		if b.Source == "rule" && b.Created >= since && !brief(&b) {
 			ids = append(ids, first(b.EvidenceIDs)...)
 		}
 	}
@@ -771,20 +784,23 @@ func (e *Engine) summary(since int64, save bool) alerts.Summary {
 	}
 
 	for _, b := range bans {
-		if b.Source == "rule" && b.Created >= since {
+		if b.Source == "rule" && b.Created >= since && !brief(&b) {
 			s.Bans = append(s.Bans, alerts.SummaryBan{Network: b.Network, Rule: b.Rule, Reason: b.Reason,
 				What: what(b.Rule, b.EvidenceIDs), Country: country(b.Network), Owner: owner(b.Network)})
 		}
 		if b.Active {
 			s.Active++
 		}
-		if b.Unbanned != nil && *b.Unbanned >= since || b.Unbanned == nil && b.Expires != nil && *b.Expires >= since && *b.Expires <= now {
+		if !brief(&b) && (b.Unbanned != nil && *b.Unbanned >= since || b.Unbanned == nil && b.Expires != nil && *b.Expires >= since && *b.Expires <= now) {
 			s.Ended++
 		}
 	}
 	sort.Slice(s.Bans, func(i, j int) bool { return s.Bans[i].Network < s.Bans[j].Network })
 	s.Blocking = e.BlockingSince(since)
 	s.Triage = e.triageLine(since)
+	s.Short, s.ShortBack = shortBans(ds)
+	s.Learned = e.learnedSince(since)
+	s.Week = e.week(now)
 
 	protected := map[string]int{} // network → index in s.Protected
 	for _, d := range ds {
@@ -874,6 +890,7 @@ func (e *Engine) Run(ctx context.Context) {
 	for i := 1; ; {
 		select {
 		case <-ctx.Done():
+			e.save()
 			return
 		case <-tick.C:
 			e.step(ctx, i)
@@ -931,8 +948,8 @@ func (e *Engine) Rewrite() {
 	e.mu.Unlock()
 }
 
-// banEnd returns when a rule ban on step b.Strikes ends, counted from when the step started:
-// nil for good (the third step, escalation off, or a ban that is not a rule ban).
+// banEnd returns when a rule ban on hard proof ends, by its strikes (b.Strikes), counted
+// from when it started: nil for good (the third strike, escalation off, or no rule ban).
 func banEnd(st store.Settings, b *store.Ban, hosting bool) *int64 {
 	if !st.Escalate || b.Source != "rule" {
 		return nil
@@ -962,15 +979,15 @@ func banEnd(st store.Settings, b *store.Ban, hosting bool) *int64 {
 }
 
 // ApplyBanLengths sets the end dates of current rule bans from the ban length
-// settings, after the owner changed them.
+// settings, after the owner changed them. Bans under a day keep theirs.
 func (e *Engine) ApplyBanLengths() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.applyBanLengths(true)
 }
 
-// applyBanLengths gives rule bans without a step their first one (a range its
-// second), with its end date. With all, it also recomputes every rule ban's end date.
+// applyBanLengths gives rule bans without a strike or step (from before 0.5) their first
+// strike, with its end date. With all, it also recomputes the end dates of the others.
 func (e *Engine) applyBanLengths(all bool) error {
 	st, err := e.St.Settings()
 	if err != nil {
@@ -981,14 +998,27 @@ func (e *Engine) applyBanLengths(all bool) error {
 		return err
 	}
 	for _, b := range act {
-		if b.Source != "rule" || b.HandSet || (b.Strikes > 0 && !all) {
+		if b.Source != "rule" || b.HandSet || (b.Strikes > 0 || b.Step > 0) && !all {
+			continue
+		}
+		if b.Step > 0 {
+			if brief(&b) {
+				continue
+			}
+			end := b.Created + stepSecs(st, b.Step)
+			b.Expires = &end
+			if err := e.St.PutUnsure(&b, false); err != nil {
+				return err
+			}
 			continue
 		}
 		if b.Strikes == 0 {
 			b.Started = e.now()
 			b.Strikes = 1
+		} else if !detect.CertainRules[b.Rule] { // from before 0.28, on uncertain evidence: it keeps its end
+			continue
 		}
-		b.Expires = banEnd(st, &b, e.hosting(b.Network) && !e.St.Short(b.Network))
+		b.Expires = banEnd(st, &b, e.hosting(b.Network))
 		if err := e.St.PutBan(&b); err != nil {
 			return err
 		}
@@ -1025,8 +1055,8 @@ func (e *Engine) SetOff(ctx context.Context, off bool) error {
 }
 
 // maybeMistake: rules that can catch legitimate people or servers. Their bans
-// are reported at once, so the owner can lift one; the others wait for the
-// daily summary.
+// are reported at once, so the owner can lift one, unless they last less than a
+// day; the others wait for the daily summary.
 var maybeMistake = map[string]bool{"login": true, "web": true, "owndomain": true, "range": true}
 
 // banAlert reports a ban that could be a mistake.
@@ -1087,7 +1117,7 @@ func (e *Engine) step(ctx context.Context, i int) {
 			e.addBans(ds)
 		}
 	}
-	if full || retry {
+	if full || retry || e.St.Due(e.now()) { // a ban of a minute ends after a minute
 		if err := e.Reconcile(ctx); err != nil {
 			e.Log.Warn("reconcile", "err", err)
 		}
@@ -1099,16 +1129,7 @@ func (e *Engine) step(ctx context.Context, i int) {
 		if e.Alerts != nil {
 			e.Alerts.MaybeDaily(ctx, e.Summary)
 		}
-		if e.Sites != nil {
-			if err := e.Sites.Flush(e.St); err != nil {
-				e.Log.Warn("save site names", "err", err)
-			}
-		}
-		if e.Served != nil {
-			if err := e.Served.FlushDays(e.St); err != nil {
-				e.Log.Warn("save regular visitors", "err", err)
-			}
-		}
+		e.save()
 		e.ReadBanHits()
 		if err := e.FlushBanHits(); err != nil {
 			e.Log.Warn("save what the bans blocked", "err", err)
@@ -1119,10 +1140,46 @@ func (e *Engine) step(ctx context.Context, i int) {
 			} else if n > 0 {
 				e.Log.Info("pruned old events", "events", n)
 			}
+			if err := e.St.PruneSteps(now - quietDays*86400); err != nil {
+				e.Log.Warn("prune steps", "err", err)
+			}
+			if err := e.St.FoldBlocked(now - blockedHours); err != nil {
+				e.Log.Warn("fold what country blocking stopped", "err", err)
+			}
+			if err := e.St.PruneLearned(now/86400 - learnDays); err != nil {
+				e.Log.Warn("prune what was learned", "err", err)
+			}
 			e.lastPrune = now
 		}
 	}
 	e.loopAt.Store(e.now())
+}
+
+// save writes what is kept in memory: site names, the days of regular visitors
+// and what each address did in the last 24 hours. Every half minute and at the
+// end, so a restart forgets nothing.
+func (e *Engine) save() {
+	if e.Sites != nil {
+		if err := e.Sites.Flush(e.St); err != nil {
+			e.Log.Warn("save site names", "err", err)
+		}
+	}
+	if e.Served != nil {
+		if err := e.Served.FlushDays(e.St); err != nil {
+			e.Log.Warn("save regular visitors", "err", err)
+		}
+	}
+	if e.Triage != nil {
+		old := e.now() - triage.Window
+		if err := e.Triage.Flush(func(ps []triage.Saved) error {
+			if err := e.St.SaveProfiles(ps, old); err != nil {
+				return err
+			}
+			return e.notePeople(ps, e.now())
+		}); err != nil {
+			e.Log.Warn("save what addresses did", "err", err)
+		}
+	}
 }
 
 // RoutingDown is when a known site last found no route within
@@ -1132,12 +1189,15 @@ func (e *Engine) RoutingDown() int64 { return e.routingDown.Load() }
 // addBans puts the bans just decided into the live table. When that fails the
 // next step writes the whole table instead.
 func (e *Engine) addBans(ds []store.Decision) {
+	e.mu.Lock()
+	live := slices.Clone(e.liveBans)
+	e.mu.Unlock()
 	var ps []netip.Prefix
 	for _, d := range ds {
 		if !d.Applied {
 			continue
 		}
-		if p, err := detect.ParsePrefix(d.Network); err == nil {
+		if p, err := detect.ParsePrefix(d.Network); err == nil && !slices.Contains(live, p) { // in it already: a longer ban took a short one's place
 			ps = append(ps, p)
 		}
 	}

@@ -15,7 +15,7 @@ type Case struct {
 	Strikes  int    `json:"strikes"`
 	BanStart int64  `json:"banStart,omitempty"`
 	BanEnd   *int64 `json:"banEnd,omitempty"` // nil: no end
-	Length   string `json:"length,omitempty"` // rule, short, hand, manual
+	Length   string `json:"length,omitempty"` // rule, short (uncertain evidence), hand, manual
 	Updated  int64  `json:"updated"`
 }
 
@@ -42,8 +42,11 @@ CREATE INDEX case_history_net ON case_history(network, id);
 CREATE INDEX case_history_at ON case_history(at);
 `
 
-// byOld marks the changes the 0.19 engine makes through the old tables.
-const byOld = "0.19 engine"
+// who made a change, in the history
+const (
+	byBouncer = "bouncer"
+	byYou     = "you"
+)
 
 var nowUnix = func() int64 { return time.Now().Unix() }
 
@@ -67,6 +70,12 @@ func (s *Store) inTx(f func(tx *sql.Tx) error) error {
 // syncCase brings a network's case in line with its ban and open review, and
 // notes a change of state in its history.
 func syncCase(q querier, network string, at int64, reason, by string) error {
+	return noteCase(q, network, at, reason, by, false)
+}
+
+// noteCase is syncCase; with always the history gets a line although the state
+// is the same: another ban took over.
+func noteCase(q querier, network string, at int64, reason, by string, always bool) error {
 	var (
 		have     bool
 		active   bool
@@ -87,11 +96,11 @@ func syncCase(q querier, network string, at int64, reason, by string) error {
 	default:
 		return err
 	}
-	var reviews, shorts int
+	var reviews, step int
 	if err := q.QueryRow(`SELECT count(*) FROM reviews WHERE decided=0 AND network=?`, network).Scan(&reviews); err != nil {
 		return err
 	}
-	q.QueryRow(`SELECT count(*) FROM short_bans WHERE network=?`, network).Scan(&shorts)
+	q.QueryRow(`SELECT step FROM bans WHERE network=?`, network).Scan(&step) // no such column yet while upgrade 2 runs
 	old := ""
 	if err := q.QueryRow(`SELECT state FROM cases WHERE network=?`, network).Scan(&old); err != nil && err != sql.ErrNoRows {
 		return err
@@ -103,7 +112,9 @@ func syncCase(q querier, network string, at int64, reason, by string) error {
 		state = "banned"
 	case reviews > 0:
 		state = "review"
-	case have && strikes == 0 && unbanned.Valid:
+	case have && source == "manual" && expires.Valid && unbanned.Valid && unbanned.Int64 >= expires.Int64:
+		state = "ended"
+	case have && strikes == 0 && step == 0 && unbanned.Valid:
 		state = "pardoned"
 	case have:
 		state = "ended"
@@ -128,7 +139,7 @@ func syncCase(q querier, network string, at int64, reason, by string) error {
 			c.Length = "manual"
 		case handset:
 			c.Length = "hand"
-		case shorts > 0:
+		case step > 0:
 			c.Length = "short"
 		default:
 			c.Length = "rule"
@@ -140,7 +151,7 @@ func syncCase(q querier, network string, at int64, reason, by string) error {
 		c.Network, c.State, c.Strikes, c.BanStart, c.BanEnd, c.Length, c.Updated); err != nil {
 		return err
 	}
-	if old == state {
+	if old == state && !always {
 		return nil
 	}
 	_, err = q.Exec(`INSERT INTO case_history(network,at,from_,to_,reason,by_) VALUES(?,?,?,?,?,?)`, network, at, old, state, reason, by)
@@ -212,9 +223,6 @@ func (s *Store) CaseHistory(network string) ([]CaseEvent, error) {
 	return out, rows.Err()
 }
 
-// byNew: the new engine, in a case's history.
-const byNew = "new engine"
-
 // recordDays: a watching record with no score for this long is forgotten.
 const recordDays = 30
 
@@ -238,18 +246,18 @@ func (s *Store) NoteScores(scores map[string]int, at int64) error {
 				return err
 			}
 			if _, err := tx.Exec(`INSERT INTO case_history(network,at,from_,to_,reason,by_) VALUES(?,?,'','watching',?,?)`,
-				n, at, fmt.Sprintf("score %d", sc), byNew); err != nil {
+				n, at, fmt.Sprintf("score %d", sc), byBouncer); err != nil {
 				return err
 			}
 		}
 		old := at - recordDays*86400
-		// only records the new engine made: a record with other history stays
+		// only records that never were more than watched
 		gone := `SELECT network FROM cases WHERE state='watching' AND score=0 AND updated<?
-		  AND network NOT IN (SELECT network FROM case_history WHERE by_<>?)`
-		if _, err := tx.Exec(`DELETE FROM case_history WHERE network IN (`+gone+`)`, old, byNew); err != nil {
+		  AND network NOT IN (SELECT network FROM case_history WHERE to_<>'watching')`
+		if _, err := tx.Exec(`DELETE FROM case_history WHERE network IN (`+gone+`)`, old); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`DELETE FROM cases WHERE network IN (`+gone+`)`, old, byNew)
+		_, err := tx.Exec(`DELETE FROM cases WHERE network IN (`+gone+`)`, old)
 		return err
 	})
 }

@@ -197,8 +197,8 @@ func TestIconServed(t *testing.T) {
 			t.Errorf("%s got %d %q", path, w.Code, w.Header().Get("Content-Type"))
 		}
 	}
-	page := v.do("GET", "/", "", lan, nil).Body.String() + v.do("GET", "/old/", "", lan, nil).Body.String()
-	for _, want := range []string{`rel="icon" href="/icon.svg"`, `src="/logo.svg"`, `rel="apple-touch-icon"`, `<title>bouncer</title>`} {
+	page := v.do("GET", "/", "", lan, nil).Body.String()
+	for _, want := range []string{`rel="icon" href="/icon.svg"`, `src="/icon.svg"`, `rel="apple-touch-icon"`, `<title>bouncer</title>`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %s", want)
 		}
@@ -528,7 +528,7 @@ func TestBanLengthSettings(t *testing.T) {
 	v := setup(t)
 	v.eng.Hosting = func(string) bool { return true }
 	created := now()
-	v.st.PutBan(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "ssh", Created: created, Started: created, Active: true, Strikes: 1})
+	v.st.PutBan(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "probe", Created: created, Started: created, Active: true, Strikes: 1})
 	if w := v.do("PUT", "/api/v1/settings", `{"escalate":true,"firstDays":30,"secondDays":180}`, lan, nil); w.Code != 200 {
 		t.Fatalf("got %d %s", w.Code, w.Body)
 	}
@@ -547,7 +547,7 @@ func TestBanLengthSettings(t *testing.T) {
 func TestBanLengthsKeepHandSetEndDates(t *testing.T) {
 	v := setup(t)
 	exp := now() + 10*86400
-	v.st.PutBan(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "ssh", Created: now(), Started: now(), Expires: &exp, Active: true, Strikes: 1})
+	v.st.PutBan(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "probe", Created: now(), Started: now(), Expires: &exp, Active: true, Strikes: 1})
 	if w := v.do("PUT", "/api/v1/bans", `{"network":"203.0.113.42/32","expires":null}`, lan, nil); w.Code != 200 {
 		t.Fatalf("edit got %d %s", w.Code, w.Body)
 	}
@@ -813,7 +813,7 @@ func TestDismissProtectedHit(t *testing.T) {
 func TestHomeBanLengthSettings(t *testing.T) {
 	v := setup(t)
 	created := now()
-	v.st.PutBan(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "ssh", Created: created, Started: created, Active: true, Strikes: 1})
+	v.st.PutBan(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "probe", Created: created, Started: created, Active: true, Strikes: 1})
 	if w := v.do("PUT", "/api/v1/settings", `{"homeFirstDays":10,"homeSecondDays":5}`, lan, nil); w.Code != 400 {
 		t.Fatalf("second shorter than first: %d %s", w.Code, w.Body)
 	}

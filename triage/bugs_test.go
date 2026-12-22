@@ -7,17 +7,6 @@ import (
 	"bouncer/readers"
 )
 
-// A person on a network whose owner name holds "palo alto" (Prisma Access /
-// GlobalProtect egress) who logged in and is a regular is judged a bot.
-func TestBugResearchBeatsPersonSigns(t *testing.T) {
-	f := Facts{Owner: "Palo Alto Networks, Inc.", Regular: "regular visitor: 40 answered requests on 9 days", Count: 10, Need: 10}
-	f.Logins = []string{"Jellyfin"}
-	f.Answered, f.Requests, f.Sites, f.H2 = 50, 60, 60, 60
-	if r := Judge(f); r.Verdict == Bot {
-		t.Fatalf("person judged bot: %+v", r)
-	}
-}
-
 // PerplexityBot's User-Agent holds "plex": a crawler with nothing answered is
 // a "known client: Plex app", so a person.
 func TestBugClientByUAAlone(t *testing.T) {
@@ -26,9 +15,8 @@ func TestBugClientByUAAlone(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		p.Saw(readers.Request{IP: "203.0.113.20", Host: "example.com", Path: fmt.Sprintf("/x%d", i), Status: 403, Proto: "HTTP/1.1", Scheme: "https", UA: ua, Site: true, Time: 1000 + int64(i)})
 	}
-	f := Facts{Profile: p.Get(key("203.0.113.20"), 1010), Hosting: true, Owner: "Example Cloud", Count: 40, Need: 40}
-	if r := Judge(f); r.Verdict == Person {
-		t.Fatalf("crawler judged a person by its User-Agent: %+v", r)
+	if g := p.Get(key("203.0.113.20"), 1010); len(g.Clients) != 0 || g.Answered != 0 || g.BotUA != 5 {
+		t.Fatalf("crawler taken for an app by its User-Agent: %+v", g)
 	}
 }
 
@@ -44,9 +32,8 @@ func TestBugRedirectsMakeAPerson(t *testing.T) {
 		readers.ParseTraefik(line, rules)
 	}
 	var now int64 = 1797760000 // after the lines
-	f := Facts{Profile: p.Get(key("198.51.100.30"), now), Hosting: true, Owner: "Example Cloud", Count: 10, Need: 10}
-	if r := Judge(f); r.Verdict == Person {
-		t.Fatalf("redirected scanner judged a person: %+v", r)
+	if g := p.Get(key("198.51.100.30"), now); g.Requests != 10 || g.Answered != 0 || len(g.Clients) != 0 || len(g.Logins) != 0 {
+		t.Fatalf("redirects counted as answers: %+v", g)
 	}
 }
 

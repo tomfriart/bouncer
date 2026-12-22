@@ -81,7 +81,7 @@ func TestTriageLogAndWrongBans(t *testing.T) {
 	st.AddWrongBan("198.51.100.4/32", "owndomain", 100)
 	st.AddWrongBan("198.51.100.5/32", "owndomain", 200)
 	st.AddWrongBan("198.51.100.6/32", "web", 50)
-	if w, _ := st.WrongBans(60); w["owndomain"] != 2 || w["web"] != 0 {
+	if w, _ := st.WrongBans(60, 1000); w["owndomain"] != 2 || w["web"] != 0 {
 		t.Fatalf("wrong %v", w)
 	}
 }
@@ -98,5 +98,33 @@ func TestPersonSigns(t *testing.T) {
 	}
 	if all, _ := st.Signs(0); len(all) != 1 {
 		t.Fatalf("not pruned: %+v", all)
+	}
+}
+
+// "A person" marks the address, answers its review and forgets its steps. A ban
+// of another kind stays unless it is lifted too.
+func TestSayPerson(t *testing.T) {
+	st := openT(t)
+	const n = "198.51.100.4/32"
+	end := int64(160)
+	st.PutUnsure(&Ban{Network: n, Source: "rule", Rule: "nohost", Created: 100, Expires: &end, Active: true, Step: 1}, true)
+	st.PutBan(&Ban{Network: n, Source: "manual", Created: 120, Active: true})
+	st.AddReview(Review{Network: n, Created: 110, Rule: "nohost"})
+	for _, lift := range []bool{false, true} {
+		if err := st.SayPerson(n, "you marked it", 1000, 130, lift); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := st.BanByNetwork(n); b.Active == lift {
+			t.Errorf("lift %v: %+v", lift, b)
+		}
+		if why, ok := st.Marked(n, 500); !ok || why != "you marked it" || st.Reviewing(n) {
+			t.Errorf("lift %v: marked %v %q, reviewing %v", lift, ok, why, st.Reviewing(n))
+		}
+		if step, _, _ := st.Step(n); step != 0 {
+			t.Errorf("step %d", step)
+		}
+	}
+	if ds, _ := st.DecidedReviews(0); len(ds) != 1 || ds[0].Verdict != "person" {
+		t.Errorf("decided %+v", ds)
 	}
 }

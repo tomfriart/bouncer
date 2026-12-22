@@ -49,19 +49,21 @@ func TestClient(t *testing.T) {
 	}
 }
 
+const safari = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1"
+
 func TestProfiles(t *testing.T) {
 	p := New()
 	ip := "198.51.100.4"
-	p.Saw(readers.Request{IP: ip, Site: true, Answered: true, Path: "/", Proto: "HTTP/2.0", Scheme: "https", UA: "Mozilla/5.0 (iPhone)", Time: 100})
-	p.Saw(readers.Request{IP: ip, Site: true, Answered: true, Path: "/app.css", Proto: "HTTP/2.0", Scheme: "https", UA: "Mozilla/5.0 (iPhone)", Time: 101})
+	p.Saw(readers.Request{IP: ip, Site: true, Answered: true, Path: "/", Proto: "HTTP/2.0", Scheme: "https", UA: safari, Time: 100})
+	p.Saw(readers.Request{IP: ip, Site: true, Answered: true, Path: "/app.css", Proto: "HTTP/2.0", Scheme: "https", UA: safari, Time: 101})
 	p.Saw(readers.Request{IP: ip, Site: true, Answered: true, Path: "/identity/connect/token", Login: "Vaultwarden", Proto: "HTTP/2.0", Scheme: "https", UA: "Mozilla/5.0", Time: 102})
 	p.Saw(readers.Request{IP: "203.0.113.9", Host: "192.0.2.1", Path: "/admin/index.html", Proto: "HTTP/1.1", Scheme: "http", UA: "zgrab/0.x", Time: 103})
 	a := p.Get(key(ip), 200)
-	if a.Requests != 3 || a.Answered != 3 || a.Assets != 1 || a.H2 != 3 || a.Plain != 0 || a.BrowserUA != 3 || len(a.Logins) != 1 || a.Logins[0] != "Vaultwarden" {
+	if a.Requests != 3 || a.Answered != 3 || a.Assets != 1 || a.Own != 3 || a.OwnH2 != 3 || a.OwnPlain != 0 || a.BrowserUA != 2 || a.FakeUA != 1 || len(a.Logins) != 1 || a.Logins[0] != "Vaultwarden" {
 		t.Fatalf("a %+v", a)
 	}
 	b := p.Get(key("203.0.113.9"), 200)
-	if b.Requests != 1 || b.H2 != 0 || b.Plain != 1 || b.BotUA != 1 || len(b.Strays) != 1 || b.Strays[0].Path != "/admin/index.html" {
+	if b.Requests != 1 || b.Own != 0 || b.BotUA != 1 || len(b.Strays) != 1 || b.Strays[0].Path != "/admin/index.html" {
 		t.Fatalf("b %+v", b)
 	}
 	if s := p.Strays(0); len(s) != 1 { // IsStray decides later, with the own domains
@@ -69,38 +71,6 @@ func TestProfiles(t *testing.T) {
 	}
 	if got := p.Get(key(ip), 102+Window+1); got.Requests != 0 { // a day after its last request
 		t.Fatalf("a day later %+v", got)
-	}
-}
-
-func TestJudge(t *testing.T) {
-	browser := Profile{Requests: 5, Answered: 4, Assets: 2, H2: 5, BrowserUA: 5}
-	scanner := Profile{Requests: 4, H2: 0, Plain: 4, NoUA: 4}
-	for _, c := range []struct {
-		name  string
-		f     Facts
-		want  Verdict
-		short bool
-		why   string
-	}{
-		{"person by pages", Facts{Profile: browser, Count: 10, Need: 10}, Person, false, "got 4 answers from your sites"},
-		{"person by login", Facts{Profile: Profile{Requests: 1, Logins: []string{"Jellyfin"}}, Count: 10, Need: 10}, Person, false, "logged in at Jellyfin"},
-		{"person by client", Facts{Profile: Profile{Requests: 3, Clients: []string{"Matrix server"}}, Hosting: true, Count: 10, Need: 10}, Person, false, "Matrix server"},
-		{"person marked", Facts{Marked: "you marked it as a person", Count: 10, Need: 10}, Person, false, "you marked it"},
-		{"regular", Facts{Regular: "regular visitor (answered on 4 days)", Count: 10, Need: 10}, Person, false, "regular visitor"},
-		{"bot by signs", Facts{Profile: scanner, Hosting: true, Owner: "Example Cloud", Count: 10, Need: 10}, Bot, true, "hosting network (Example Cloud)"},
-		{"research", Facts{Profile: browser, Owner: "Censys, Inc.", Count: 2, Need: 10}, Bot, false, "research scanner"},
-		{"unsure: home browser, no answers", Facts{Profile: Profile{Requests: 12, H2: 12, BrowserUA: 12}, Count: 12, Need: 10}, Unsure, false, ""},
-		{"unsure keeps going", Facts{Profile: Profile{Requests: 30, H2: 30, BrowserUA: 30}, Count: 30, Need: 10, Reviewing: true}, Bot, true, "kept going"},
-		{"person but scans", Facts{Profile: browser, ScanOrSSH: true, Count: 10, Need: 10}, Unsure, false, ""},
-		{"person keeps going", Facts{Profile: browser, Count: 31, Need: 10, Reviewing: true}, Unsure, false, ""},
-		{"no review yet: not going", Facts{Profile: Profile{Requests: 30, H2: 30, BrowserUA: 30}, Count: 30, Need: 10}, Unsure, false, ""},
-		{"research, but logged in", Facts{Profile: browser, Regular: "regular visitor", Owner: "Censys, Inc.", Count: 2, Need: 10}, Unsure, false, "research scanner"},
-		{"many names", Facts{Profile: Profile{Requests: 5, H2: 5, BrowserUA: 5}, UnknownNames: 4, Hosting: true, Count: 10, Need: 10}, Bot, true, "4 unknown names"},
-	} {
-		r := Judge(c.f)
-		if r.Verdict != c.want || r.Short != c.short || !strings.Contains(r.Why, c.why) {
-			t.Errorf("%s: %+v", c.name, r)
-		}
 	}
 }
 
@@ -123,43 +93,12 @@ func TestAppsArePeople(t *testing.T) {
 		}
 		p.Saw(readers.Request{IP: "198.51.100.4", Site: true, Answered: true, Path: "/hubs/promoted", Proto: "HTTP/1.1", Scheme: "https", UA: ua, Time: int64(100 + i)})
 	}
-	f := Facts{Profile: p.Get(key("198.51.100.4"), 200), Count: 2, Need: 2}
-	if f.BotUA != 0 {
-		t.Fatalf("okhttp counted as a tool: %+v", f.Profile)
+	g := p.Get(key("198.51.100.4"), 200)
+	if g.BotUA != 0 || g.FakeUA != 0 {
+		t.Fatalf("an app counted as a tool or a fake browser: %+v", g)
 	}
-	if r := Judge(f); r.Verdict != Person || !strings.Contains(r.Why, "Plex app") || !strings.Contains(r.Why, "got 12 answers from your sites") {
-		t.Fatalf("%+v", r)
-	}
-}
-
-// Never reaching one of the owner's sites is a bot sign.
-func TestNeverReachedASite(t *testing.T) {
-	p := New()
-	p.Saw(readers.Request{IP: "198.51.100.9", Host: "old.example.com", Path: "/", Proto: "HTTP/2.0", Scheme: "https", UA: "Mozilla/5.0", Time: 100})
-	f := Facts{Profile: p.Get(key("198.51.100.9"), 200), Hosting: true, Owner: "Example Cloud", Count: 2, Need: 2}
-	if r := Judge(f); r.Verdict != Bot || !strings.Contains(r.Why, "never reached one of your sites") {
-		t.Fatalf("%+v", r)
-	}
-	f.Hosting = false // a home address that only asked an old name: the owner decides
-	if r := Judge(f); r.Verdict != Unsure {
-		t.Fatalf("home %+v", r)
-	}
-}
-
-// Review findings: a mark beats a research network; the protocol signs count
-// once, and only after 3 requests.
-func TestJudgeReviewFindings(t *testing.T) {
-	if r := Judge(Facts{Marked: "you marked it as a person", Owner: "Palo Alto Networks", Count: 2, Need: 2}); r.Verdict != Person {
-		t.Fatalf("mark lost to research: %+v", r)
-	}
-	two := Profile{Requests: 2, Plain: 2} // two plain-http requests to a name no site has
-	if r := Judge(Facts{Profile: two, Count: 2, Need: 2}); r.Verdict == Bot {
-		t.Fatalf("two requests made a bot: %+v", r)
-	}
-	three := Profile{Requests: 3, Plain: 3, Sites: 3, BrowserUA: 3}
-	_, bot := Signs(Facts{Profile: three})
-	if len(bot) != 1 || bot[0] != "never HTTP/2, plain http only" {
-		t.Fatalf("signs %q", bot)
+	if g.Answered != 12 || fmt.Sprint(g.Clients) != "[Plex app]" {
+		t.Fatalf("%+v", g)
 	}
 }
 
@@ -204,5 +143,48 @@ func TestSignsStoredAndRestored(t *testing.T) {
 	}
 	if g := q.Get(key("198.51.100.7"), 5100+Window+1); len(g.Logins) != 0 {
 		t.Fatalf("a day later %+v", g)
+	}
+}
+
+// A name that says Mozilla without an engine is no browser's; apps that name
+// themselves after it aren't one either.
+func TestFakeBrowser(t *testing.T) {
+	for _, c := range []struct {
+		ua            string
+		browser, fake bool
+	}{
+		{"Mozilla/5.0", false, true},
+		{"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36", false, true},
+		{"Mozilla/5.0 (compatible)", false, true},
+		{"Mozilla/5.0 (Windows NT 10.0; Win64; x64)", false, true},
+		{safari, true, false},
+		{"Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", true, false}, // inside an app
+		{"Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0", true, false},
+		{"Mozilla/5.0 (Windows NT 10.0; WOW64; Trident/7.0; rv:11.0) like Gecko", true, false},
+		{"Mozilla/4.0 (compatible; MSIE 8.0; Windows NT 6.1; Trident/4.0)", true, false},
+		{"Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", false, false}, // a crawler that says so
+		{"Mozilla/5.0 (compatible; Odin; https://docs.example.com/)", false, false},                // neither
+		{"Mozilla/5.0 (Linux) mirall/3.16.0 (Nextcloud, ubuntu-6.8.0)", false, false},
+		{"Mozilla/5.0 (Android) Nextcloud-android/3.30.0", false, false},
+		{"Mozilla/5.0 (Android) ownCloud-android/4.2", false, false},
+		{"Mozilla/5.0 (Linux; Android 14; Chromecast; wv)PlexTV/2026.24.1", false, false},
+		{"okhttp/4.12.0", false, false},
+		{"", false, false},
+	} {
+		p := New()
+		p.Saw(readers.Request{IP: "198.51.100.4", UA: c.ua, Time: 100})
+		if g := p.Get(key("198.51.100.4"), 200); (g.BrowserUA == 1) != c.browser || (g.FakeUA == 1) != c.fake {
+			t.Errorf("%q: browser %d, fake %d", c.ua, g.BrowserUA, g.FakeUA)
+		}
+	}
+}
+
+// Requests that Traefik's own router answered reached none of the owner's sites.
+func TestInternalRouterIsNoSite(t *testing.T) {
+	p := New()
+	p.Saw(readers.Request{IP: "198.51.100.4", Host: "192.0.2.1", Path: "/", Status: 308, Scheme: "http", Proto: "HTTP/1.1", Site: true, Internal: true, Time: 100})
+	p.Saw(readers.Request{IP: "198.51.100.4", Host: "app.example.com", Path: "/", Status: 200, Scheme: "http", Proto: "HTTP/2.0", Site: true, Answered: true, Time: 101})
+	if g := p.Get(key("198.51.100.4"), 200); g.Requests != 2 || g.Own != 1 || g.OwnH2 != 1 || g.OwnPlain != 1 {
+		t.Fatalf("%+v", g)
 	}
 }

@@ -80,6 +80,26 @@ func (f *fakeRunner) last() string {
 	return f.applied[len(f.applied)-1]
 }
 
+// drops says whether the table holds a network now: the last whole table, and
+// the changes after it.
+func (f *fakeRunner) drops(network string) bool {
+	in := false
+	for _, s := range f.applied {
+		for _, l := range strings.Split(s, "\n") {
+			has := strings.Contains(l, " "+network+",") || strings.Contains(l, " "+network+" ")
+			switch {
+			case strings.Contains(l, "set ban4 "):
+				in = has
+			case strings.HasPrefix(l, "add element inet bouncer ban4 "):
+				in = in || has
+			case strings.HasPrefix(l, "delete element inet bouncer ban4 "):
+				in = in && !has
+			}
+		}
+	}
+	return in
+}
+
 type sentMsg struct{ title, text string }
 
 type env struct {
@@ -174,7 +194,7 @@ func TestEvaluateBansOutsideDryRun(t *testing.T) {
 	v.ssh("203.0.113.5", 5)
 	v.round(t)
 	b, _ := v.st.BanByNetwork("203.0.113.5/32")
-	if b == nil || !b.Active || b.Rule != "ssh" || len(b.EvidenceIDs) != 5 || b.Strikes != 1 || b.Expires == nil || *b.Expires != v.now+30*days { // first ban: 30 days since 0.5
+	if b == nil || !b.Active || b.Rule != "ssh" || len(b.EvidenceIDs) != 5 || b.Strikes != 0 || b.Step != 1 || b.Expires == nil || *b.Expires != v.now+60 { // a count: a minute since 0.28
 		t.Fatalf("ban %+v", b)
 	}
 	if !strings.Contains(banSet(v.fw.last()), "203.0.113.5") {
@@ -366,11 +386,12 @@ func TestHomeLookupFailingAlert(t *testing.T) {
 	}
 }
 
+// Hard proof: 30 days, a year, then for good.
 func TestRuleBansEscalate(t *testing.T) {
 	v := setup(t, false)
 	v.e.Hosting = func(string) bool { return true } // a hosting network: the long steps
 	const ip, net = "203.0.113.42", "203.0.113.42/32"
-	v.ssh(ip, 5)
+	v.probe(ip)
 	v.round(t)
 	b, _ := v.st.BanByNetwork(net)
 	if b == nil || b.Strikes != 1 || *b.Expires != v.now+30*days {
@@ -379,7 +400,7 @@ func TestRuleBansEscalate(t *testing.T) {
 	v.now = *b.Expires
 	v.round(t)
 	v.now += 100
-	v.ssh(ip, 5)
+	v.probe(ip)
 	v.round(t)
 	b2, _ := v.st.BanByNetwork(net)
 	if !b2.Active || b2.Strikes != 2 || b2.Expires == nil || *b2.Expires != b2.Created+365*days {
@@ -388,7 +409,7 @@ func TestRuleBansEscalate(t *testing.T) {
 	v.now = *b2.Expires
 	v.round(t)
 	v.now += 100
-	v.ssh(ip, 5)
+	v.probe(ip)
 	v.round(t)
 	if b3, _ := v.st.BanByNetwork(net); !b3.Active || b3.Strikes != 3 || b3.Expires != nil {
 		t.Fatalf("third ban %+v", b3)
@@ -420,7 +441,7 @@ func TestHomeNetworkBansShort(t *testing.T) {
 	v := setup(t, false)
 	const ip, net = "203.0.113.42", "203.0.113.42/32"
 	for i, want := range []int64{3, 30, 30} {
-		v.ssh(ip, 5)
+		v.probe(ip)
 		v.round(t)
 		b, _ := v.st.BanByNetwork(net)
 		if b == nil || !b.Active || b.Strikes != i+1 || b.Expires == nil || *b.Expires != b.Created+want*days {
@@ -437,7 +458,7 @@ func TestEscalationOffKeepsBansForGood(t *testing.T) {
 	s, _ := v.st.Settings()
 	s.Escalate = false
 	v.st.SaveSettings(s)
-	v.ssh("203.0.113.42", 5)
+	v.probe("203.0.113.42")
 	v.round(t)
 	if b, _ := v.st.BanByNetwork("203.0.113.42/32"); b == nil || b.Expires != nil {
 		t.Fatalf("ban %+v", b)
@@ -452,6 +473,7 @@ func TestDailySummary(t *testing.T) {
 	v.st.Put("dropped:ban", "100")
 	v.e.Summary(v.now - days) // the first summary only notes the packet count
 	v.now += 86400
+	v.onStep(t, "203.0.113.5/32", 3) // the next one lasts a day
 	v.ssh("203.0.113.5", 5)
 	v.round(t)
 	v.st.Put("dropped:ban", "350")
@@ -512,8 +534,8 @@ func TestDailySummaryProtectedTimes(t *testing.T) {
 func TestProbeOnUsedPathNoBan(t *testing.T) {
 	v := setup(t, false)
 	v.e.Paths = &Paths{}
-	v.e.Paths.Saw("/admin/", "198.51.100.1", v.now-60)
-	v.e.Paths.Saw("/admin/", "198.51.100.2", v.now-60)
+	v.e.Paths.Saw("app.example.com", "/admin/", "198.51.100.1", v.now-60)
+	v.e.Paths.Saw("app.example.com", "/admin/", "198.51.100.2", v.now-60)
 	v.st.AddEvents("traefik", "1", []event.Event{{Time: v.now - 10, Kind: event.Probe, IP: "203.0.113.5", Detail: "/admin/", Source: "traefik"},
 		{Time: v.now - 10, Kind: event.Probe, IP: "203.0.113.6", Detail: "/.env", Source: "traefik"}})
 	if _, err := v.e.Evaluate(v.ctx); err != nil {

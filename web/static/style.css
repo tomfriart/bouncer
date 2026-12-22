@@ -57,3 +57,15 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 /* a chart's info box, and the bar it is about */
 .tip{position:absolute;top:6px;z-index:2;min-width:170px;max-width:260px;background:var(--sf);border:1px solid var(--ln2);border-radius:8px;padding:8px 10px;box-shadow:0 4px 14px rgba(16,24,40,.16);pointer-events:none}
 .cbar.on{background:var(--sf2);border-radius:4px}
+
+/* the world map: b1-b4 more bans, k0-k4 more blocked tries, darker (in the dark: lighter) is more */
+.app{--land:#E3E7EC;--b1:#F5C6C1;--b2:#E58A82;--b3:#C8463E;--b4:#7C160F;--k0:#E4EBFB;--k1:#BCCEF6;--k2:#7FA1EB;--k3:#3C69D0;--k4:#14388F;--letin:#3FA266}
+.app.dark{--land:#26303B;--b1:#57292A;--b2:#94423E;--b3:#D8695F;--b4:#FFB9B2;--k0:#1D2A45;--k1:#2C4475;--k2:#4468B4;--k3:#7A9FF0;--k4:#C9D9FF;--letin:#4FBF7C}
+@media (prefers-color-scheme:dark){.app.auto{--land:#26303B;--b1:#57292A;--b2:#94423E;--b3:#D8695F;--b4:#FFB9B2;--k0:#1D2A45;--k1:#2C4475;--k2:#4468B4;--k3:#7A9FF0;--k4:#C9D9FF;--letin:#4FBF7C}}
+.map{position:relative}.map svg{display:block;width:100%;height:auto;aspect-ratio:874/432;touch-action:manipulation}
+.map path,.map circle{stroke:var(--sf);stroke-width:.6;cursor:pointer}.map circle{stroke-width:1}
+.map .over{pointer-events:none}.map .over>*{stroke:var(--tx);stroke-width:1.6}
+.map .tip{top:auto;min-width:200px;box-sizing:border-box}
+.bymap{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,2fr);gap:24px;align-items:start}
+.mrow{padding:5px 8px;margin:0 -8px;border-radius:8px}.mrow.on{background:var(--sf2)}
+@media (max-width:760px){.bymap{grid-template-columns:minmax(0,1fr);gap:16px}.map .tip{position:static;max-width:none;box-shadow:none;margin-top:8px}}

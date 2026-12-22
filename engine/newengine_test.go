@@ -38,7 +38,7 @@ func TestNewEngineBans(t *testing.T) {
 	}
 }
 
-// Bot signs ban before the count, with the short ban lengths.
+// Bot signs ban before the count.
 func TestNewEngineHostingEarlier(t *testing.T) {
 	v := setup(t, false)
 	useEngine(t, v, "new")
@@ -46,8 +46,8 @@ func TestNewEngineHostingEarlier(t *testing.T) {
 	v.ssh("203.0.113.9", 4) // 80 × 1.5
 	v.round(t)
 	b, _ := v.st.BanByNetwork("203.0.113.9/32")
-	if b == nil || !b.Active || !v.st.Short("203.0.113.9/32") || b.Reason != "4 failed SSH logins within 10 minutes; ×1.5 for hosting network: score 120" {
-		t.Fatalf("ban %+v short %v", b, v.st.Short("203.0.113.9/32"))
+	if b == nil || !b.Active || b.Step != 1 || b.Reason != "4 failed SSH logins within 10 minutes; ×1.5 for hosting network: score 120" {
+		t.Fatalf("ban %+v", b)
 	}
 }
 
@@ -108,28 +108,30 @@ func TestNewEngineRuleWatch(t *testing.T) {
 	}
 }
 
-// SSH tries from an address your sites answered 10 times: a review, where
-// the rules banned.
+// SSH tries from an address your sites answered 10 times: a review before a ban
+// of a day, where the rules banned.
 func TestNewEngineWeakSignReviews(t *testing.T) {
 	v := setup(t, false)
 	useEngine(t, v, "new")
+	v.onStep(t, "203.0.113.5/32", 3)
 	v.e.Triage = triage.New()
 	for i := 0; i < 10; i++ {
 		v.e.Triage.Saw(readers.Request{IP: "203.0.113.5", Site: true, Answered: true, Path: "/", Time: v.now - 50 + int64(i)})
 	}
 	v.ssh("203.0.113.5", 5)
 	v.round(t)
-	if b, _ := v.st.BanByNetwork("203.0.113.5/32"); b != nil {
+	if b, _ := v.st.BanByNetwork("203.0.113.5/32"); *b.Expires > v.now+600 {
 		t.Fatalf("banned: %+v", b)
 	}
 	if !v.st.Reviewing("203.0.113.5/32") {
 		t.Fatal("no review")
 	}
 	// no "kept going" ban: three times the count still waits for you
-	v.now += 30
+	v.now += 630
+	v.round(t)
 	v.ssh("203.0.113.5", 15)
 	v.round(t)
-	if b, _ := v.st.BanByNetwork("203.0.113.5/32"); b != nil {
+	if b, _ := v.st.BanByNetwork("203.0.113.5/32"); *b.Expires > v.now+600 || !v.st.Reviewing("203.0.113.5/32") {
 		t.Fatalf("banned while waiting for a review: %+v", b)
 	}
 	// certain evidence doesn't wait
@@ -298,11 +300,11 @@ func TestNewEngineJudgementKept(t *testing.T) {
 	useEngine(t, v, "new")
 	v.ssh("203.0.113.9", 3) // 60: watching
 	v.round(t)
-	in, out, ok := v.e.Judgement("203.0.113.9/32")
-	if !ok || out.Score != 60 || out.Result != "watching" || len(in.Evidence) != 1 || in.Evidence[0].Reason != "3 failed SSH logins within 10 minutes" {
-		t.Fatalf("judgement %v %+v %+v", ok, out, in)
+	w := v.e.Judgement("203.0.113.9/32", nil)
+	if w == nil || w.Score != 60 || w.Result != "watching" || len(w.Evidence) != 1 || w.Evidence[0].Reason != "3 failed SSH logins within 10 minutes" {
+		t.Fatalf("judgement %+v", w)
 	}
-	if _, _, ok := v.e.Judgement("198.51.100.1/32"); ok {
+	if v.e.Judgement("198.51.100.1/32", nil) != nil {
 		t.Error("judged an address with no evidence")
 	}
 }

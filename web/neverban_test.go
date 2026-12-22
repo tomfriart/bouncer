@@ -92,7 +92,7 @@ func TestModesAPI(t *testing.T) {
 	if w := v.do("PUT", "/api/v1/settings", `{"rulesWatch":["nope"]}`, lan, nil); w.Code != 400 {
 		t.Errorf("bad rulesWatch: %d %s", w.Code, w.Body)
 	}
-	// The old page turns a rule in Watch off: off wins.
+	// A rule in Watch that is turned off: off wins.
 	if w := v.do("PUT", "/api/v1/settings", `{"rulesOff":["ssh"],"rulesWatch":["ssh"]}`, lan, nil); w.Code != 200 || v.st.Mode("rule:ssh") != modes.Off {
 		t.Errorf("a rule both off and in watch: %d %q", w.Code, v.st.Mode("rule:ssh"))
 	}

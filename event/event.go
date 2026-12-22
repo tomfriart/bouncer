@@ -33,6 +33,12 @@ type Event struct {
 	Detail string `json:"detail"` // port "tcp/3389", user "root", path "/.env", "401 /admin"…
 	Source string `json:"source"` // reader name: nflog, sshd, traefik, pangolin
 	Raw    string `json:"raw"`    // the line, cleaned
+
+	// What the line asked for, for the rules (they never read the raw line)
+	Host  string `json:"-"` // a web request's site name, as readers.SiteName gives it
+	Page  string `json:"-"` // and its path, lower case, without the query
+	Conn  string `json:"-"` // the SSH connection a line is about: the port at the other end
+	Tried bool   `json:"-"` // an SSH line that is a refused password
 }
 
 // MaxRaw caps a stored log line.

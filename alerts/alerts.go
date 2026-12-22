@@ -119,7 +119,21 @@ type Summary struct {
 	Dropped   uint64   // packets dropped in the 24 hours; 0 when unknown
 	Blocking  int      // active bans that blocked something in the 24 hours
 	Triage    string   // Triage's line: what it did in the 24 hours; "": nothing
+	Short     int      // bans of less than a day in the 24 hours, not in Bans or Ended
+	ShortBack int      // those of an address that came back after one
+	Learned   []string // what changed by itself in the 24 hours, each in a few words
+	Week      *Week    // Mondays: how well bouncer judges
 	PageURL   string
+}
+
+// Week is the score of the last seven days, and of the seven before.
+type Week struct{ Now, Before Score }
+
+// Score is how well bouncer judged in a week.
+type Score struct {
+	Wrong            int // bans the owner said hit a person
+	Banned, Certain  int // addresses the rules banned, and those on certain evidence
+	Short, ShortBack int // bans of less than a day, and those of an address that came back
 }
 
 // MaybeDaily sends the summary of the last 24 hours once a day, at or after Hour.
@@ -311,7 +325,7 @@ func FormatSummary(s Summary) (title, text string) {
 		look = append(look, plural(s.Suggested, "suggested probe pattern waits", "suggested probe patterns wait")+" in Settings.")
 	}
 	all := append(append([]SummaryBan{}, s.Bans...), s.WouldBan...)
-	if len(all) == 0 && len(look) == 0 {
+	if len(all) == 0 && len(look) == 0 && s.Short == 0 && len(s.Learned) == 0 && s.Week == nil {
 		return "", ""
 	}
 
@@ -444,6 +458,23 @@ func FormatSummary(s Summary) (title, text string) {
 		}
 	}
 
+	if s.Short > 0 || len(s.Learned) > 0 {
+		if len(all) > 0 {
+			b.WriteString("\n")
+		}
+		if s.Short > 0 {
+			back := "none"
+			if s.ShortBack > 0 {
+				back = fmt.Sprint(s.ShortBack)
+			}
+			fmt.Fprintf(&b, "Short bans: %d, %s came back\n", s.Short, back)
+		}
+		if len(s.Learned) > 0 {
+			b.WriteString("Learned last night: " + strings.Join(s.Learned, "; ") + "\n")
+		}
+		b.WriteString("\n")
+	}
+
 	now := fmt.Sprintf("Now: %s (%d new, %d ended)", plural(s.Active, "active ban", "active bans"), len(s.Bans), s.Ended)
 	if s.Blocking > 0 {
 		now += fmt.Sprintf(" · %d blocked traffic", s.Blocking)
@@ -455,10 +486,36 @@ func FormatSummary(s Summary) (title, text string) {
 	if s.Triage != "" {
 		b.WriteString(s.Triage + "\n")
 	}
+	if s.Week != nil {
+		b.WriteString("\n" + s.Week.text() + "\n")
+	}
 	if s.PageURL != "" {
 		b.WriteString("Open bouncer: " + s.PageURL + "\n")
 	}
 	return title, strings.TrimRight(b.String(), "\n")
+}
+
+// text is the score, each number next to the week before. A share of nothing
+// says so.
+func (w Week) text() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Last week, and the week before\nWrong bans: %d (was %d)\n", w.Now.Wrong, w.Before.Wrong)
+	share := func(what, none string, n, of, was, wasOf int) {
+		if of == 0 && wasOf == 0 {
+			return
+		}
+		now, before := none, none+" the week before"
+		if of > 0 {
+			now = fmt.Sprintf("%d%%", 100*n/of) // rounded down: 100% is all of them
+		}
+		if wasOf > 0 {
+			before = fmt.Sprintf("was %d%%", 100*was/wasOf)
+		}
+		fmt.Fprintf(&b, "%s: %s (%s)\n", what, now, before)
+	}
+	share("Bans on certain evidence", "no bans", w.Now.Certain, w.Now.Banned, w.Before.Certain, w.Before.Banned)
+	share("Short bans that came back", "no short bans", w.Now.ShortBack, w.Now.Short, w.Before.ShortBack, w.Before.Short)
+	return b.String()
 }
 
 // Notify sends title/text to every channel, every time (an event, not a

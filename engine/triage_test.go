@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -27,29 +28,33 @@ func triageSetup(t *testing.T, mode string) *env {
 	return v
 }
 
-// unknownSite adds n requests for a site this server doesn't have (the nohost
-// rule needs 2) and what Triage saw of them.
+// unknownSite adds requests for n different sites this server doesn't have (the
+// nohost rule needs 2), the first old.example.org, and what Triage saw of them.
 func unknownSite(v *env, ip string, n int, proto, scheme, ua string) {
 	var evs []event.Event
 	for i := 0; i < n; i++ {
-		at := v.now - 30 + int64(i)
-		evs = append(evs, event.Event{Time: at, Kind: event.NoHost, IP: ip, Detail: "old.example.org", Source: "traefik",
-			Raw: `{"RequestHost":"old.example.org","RequestPath":"/","DownstreamStatus":404}`})
-		v.e.Triage.Saw(readers.Request{IP: ip, Host: "old.example.org", Path: "/", Status: 404, Proto: proto, Scheme: scheme, UA: ua, Time: at})
+		at, host := v.now-30+int64(i), "old.example.org"
+		if i > 0 {
+			host = fmt.Sprintf("old%d.example.org", i)
+		}
+		evs = append(evs, event.Event{Time: at, Kind: event.NoHost, IP: ip, Detail: host, Host: host, Page: "/", Source: "traefik",
+			Raw: `{"RequestHost":"` + host + `","RequestPath":"/","DownstreamStatus":404}`})
+		v.e.Triage.Saw(readers.Request{IP: ip, Host: host, Path: "/", Status: 404, Proto: proto, Scheme: scheme, UA: ua, Time: at})
 	}
 	v.st.AddEvents("traefik", "1", evs)
 }
 
-// A home browser that asks an old name twice: the old rules sent it to
-// review; the engine bans it. Waits on a decision (review or ban).
+// A home browser that asks for two old names, with no clear sign either way,
+// before a ban of a day: the owner decides.
 func TestTriageOnUnsureGoesToReview(t *testing.T) {
 	v := triageSetup(t, triage.On)
-	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", "Mozilla/5.0 (iPhone)")
+	v.onStep(t, "203.0.113.5/32", 3)
+	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", iPhone)
 	if _, err := v.e.Evaluate(v.ctx); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := v.st.BanByNetwork("203.0.113.5/32"); b != nil && b.Active {
-		t.Fatal("an unsure address was banned")
+	if b, _ := v.st.BanByNetwork("203.0.113.5/32"); !b.Active || *b.Expires != v.now+600 {
+		t.Fatalf("not ten minutes: %+v", b)
 	}
 	open, _ := v.st.OpenReviews()
 	if len(open) != 1 || open[0].Rule != "nohost" || len(open[0].Evidence) != 2 {
@@ -68,19 +73,20 @@ func TestTriageOnUnsureGoesToReview(t *testing.T) {
 	if open, _ := v.st.OpenReviews(); len(open) != 1 || len(*v.sent) != 1 {
 		t.Fatalf("again: %d reviews, %d messages", len(open), len(*v.sent))
 	}
-	// it keeps going: 3x the rule's count
-	unknownSite(v, "203.0.113.5", 5, "HTTP/2.0", "https", "Mozilla/5.0 (iPhone)")
+	// it goes on after those: 3x the rule's count is no answer
+	v.st.Unban("203.0.113.5/32", v.now)
+	v.now += 60
+	unknownSite(v, "203.0.113.5", 6, "HTTP/2.0", "https", iPhone)
 	v.e.Evaluate(v.ctx)
-	b, _ := v.st.BanByNetwork("203.0.113.5/32")
-	if b == nil || !b.Active || !strings.Contains(b.Reason, "kept going") {
-		t.Fatalf("ban %+v", b)
+	if b, _ := v.st.BanByNetwork("203.0.113.5/32"); !b.Active || *b.Expires != v.now+600 {
+		t.Fatalf("not ten minutes: %+v", b)
 	}
-	if open, _ := v.st.OpenReviews(); len(open) != 0 {
-		t.Fatalf("review still open %+v", open)
+	if open, _ := v.st.OpenReviews(); len(open) != 1 || len(*v.sent) != 1 {
+		t.Fatalf("%d reviews, %d messages", len(open), len(*v.sent))
 	}
 }
 
-// One request (50) that bot signs on a hosting network take past 100: the short lengths.
+// One request (50) that bot signs on a hosting network take past 100: a minute.
 func TestTriageOnBotShortBan(t *testing.T) {
 	v := triageSetup(t, triage.On)
 	unknownSite(v, "198.51.100.7", 1, "HTTP/1.1", "http", "")
@@ -89,15 +95,14 @@ func TestTriageOnBotShortBan(t *testing.T) {
 	if b == nil || !b.Active || !strings.Contains(b.Reason, "hosting network") {
 		t.Fatalf("ban %+v", b)
 	}
-	s, _ := v.st.Settings()
-	if b.Expires == nil || *b.Expires != v.now+int64(s.HomeFirstDays)*86400 {
-		t.Fatalf("not the short length: %v", b.Expires)
+	if b.Step != 1 || b.Expires == nil || *b.Expires != v.now+60 {
+		t.Fatalf("not the first length: %+v", b)
 	}
 }
 
 func TestTriageOnPersonSpared(t *testing.T) {
 	v := triageSetup(t, triage.On)
-	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", "Mozilla/5.0")
+	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", iPhone)
 	v.e.Triage.Saw(readers.Request{IP: "203.0.113.5", Site: true, Answered: true, Path: "/users/authenticatebyname", Login: "Jellyfin", Time: v.now - 5})
 	ds, _ := v.e.Evaluate(v.ctx)
 	if b, _ := v.st.BanByNetwork("203.0.113.5/32"); b != nil {
@@ -132,7 +137,7 @@ func TestTriageStray(t *testing.T) {
 func TestPersonMarkProtectsWhenOff(t *testing.T) {
 	v := triageSetup(t, triage.Off)
 	v.st.MarkPerson("203.0.113.5/32", "you marked it as a person", v.now+86400)
-	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", "Mozilla/5.0")
+	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", iPhone)
 	v.st.AddEvents("traefik", "1", []event.Event{{Time: v.now - 5, Kind: event.Probe, IP: "203.0.113.6", Detail: "/.env", Source: "traefik"}})
 	ds, _ := v.e.Evaluate(v.ctx)
 	got := map[string]string{}
@@ -198,17 +203,19 @@ func TestStraySparesMarkedAndUnbanned(t *testing.T) {
 
 func TestPersonVerdictClosesReview(t *testing.T) {
 	v := triageSetup(t, triage.On)
+	v.onStep(t, "203.0.113.5/32", 3)
 	for i := 0; i < 12; i++ { // answered pages: a weak person sign sends uncertain evidence to review
 		v.e.Triage.Saw(readers.Request{IP: "203.0.113.5", Site: true, Answered: true, Host: "www.example.com", Path: "/", Status: 200, Time: v.now - 100 + int64(i)})
 	}
-	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", "Mozilla/5.0")
+	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", iPhone)
 	v.e.Evaluate(v.ctx)
 	if !v.st.Reviewing("203.0.113.5/32") {
 		t.Fatal("no review")
 	}
+	v.st.Unban("203.0.113.5/32", v.now)
 	v.now += 60
 	v.e.Triage.Saw(readers.Request{IP: "203.0.113.5", Site: true, Answered: true, Path: "/users/authenticatebyname", Login: "Jellyfin", Time: v.now - 5})
-	unknownSite(v, "203.0.113.5", 1, "HTTP/2.0", "https", "Mozilla/5.0")
+	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", iPhone)
 	v.e.Evaluate(v.ctx)
 	if v.st.Reviewing("203.0.113.5/32") {
 		t.Fatal("review left open for a person")
@@ -219,7 +226,7 @@ func TestPersonVerdictClosesReview(t *testing.T) {
 // under the ban list's spared hits.
 func TestTriagePersonNotInProtectedHits(t *testing.T) {
 	v := triageSetup(t, triage.On)
-	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", "Mozilla/5.0")
+	unknownSite(v, "203.0.113.5", 2, "HTTP/2.0", "https", iPhone)
 	v.e.Triage.Saw(readers.Request{IP: "203.0.113.5", Site: true, Answered: true, Path: "/users/authenticatebyname", Login: "Jellyfin", Time: v.now - 5})
 	v.e.Evaluate(v.ctx)
 	if p := v.e.ProtectedHits(); len(p) != 0 {

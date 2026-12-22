@@ -276,3 +276,42 @@ func TestFormatSummaryTriage(t *testing.T) {
 		t.Fatalf("text\n%s", text)
 	}
 }
+
+// Short bans and what was learned have a line each; Mondays end with the score.
+func TestFormatSummaryShort(t *testing.T) {
+	s := Summary{Active: 312, Ended: 21, Bans: []SummaryBan{{Network: "203.0.113.5/32", Rule: "probe", What: "/.env"}}, PageURL: "http://192.0.2.1:47233/",
+		Short: 14, ShortBack: 3, Learned: []string{"unknown names 6 → 5 (no person did more than 2)", "/x is normal here"},
+		Week: &Week{Now: Score{Banned: 50, Certain: 47, Short: 14, ShortBack: 3}, Before: Score{Wrong: 4, Banned: 340, Certain: 311, Short: 10, ShortBack: 3}}}
+	title, text := FormatSummary(s)
+	want := "What they were after\n1  /.env… (secrets files)\n\n" +
+		"Short bans: 14, 3 came back\nLearned last night: unknown names 6 → 5 (no person did more than 2); /x is normal here\n\n" +
+		"Now: 312 active bans (1 new, 21 ended)\n\n" +
+		"Last week, and the week before\nWrong bans: 0 (was 4)\nBans on certain evidence: 94% (was 91%)\nShort bans that came back: 21% (was 30%)\n\n" +
+		"Open bouncer: http://192.0.2.1:47233/"
+	if title != "bouncer: 1 new ban · nothing to look at" || text != want {
+		t.Fatalf("%q\n%s\nwant\n%s", title, text, want)
+	}
+	for _, s := range []Summary{{Short: 1}, {Learned: []string{"/x is normal here"}}, {Week: &Week{Now: Score{Wrong: 1}}}} { // each worth a message by itself
+		if title, _ := FormatSummary(s); title != "bouncer: no new bans · nothing to look at" {
+			t.Errorf("%+v: %q", s, title)
+		}
+	}
+	if _, text := FormatSummary(Summary{Short: 1}); !strings.HasPrefix(text, "Short bans: 1, none came back\n\nNow: ") {
+		t.Errorf("one short ban:\n%s", text)
+	}
+}
+
+// A week without bans says so, and says nothing about shares of nothing.
+func TestFormatSummaryQuietWeek(t *testing.T) {
+	week := func(now, before Score) string {
+		_, text := FormatSummary(Summary{Week: &Week{Now: now, Before: before}})
+		_, text, _ = strings.Cut(text, "Last week, and the week before\n")
+		return text
+	}
+	if got, want := week(Score{}, Score{Banned: 3, Certain: 3, Short: 2, ShortBack: 1}), "Wrong bans: 0 (was 0)\nBans on certain evidence: no bans (was 100%)\nShort bans that came back: no short bans (was 50%)"; got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	if got, want := week(Score{Banned: 1000, Certain: 999}, Score{Wrong: 2}), "Wrong bans: 0 (was 2)\nBans on certain evidence: 99% (no bans the week before)"; got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}

@@ -178,14 +178,11 @@ func (s *Store) deleteAllow0(network string) error {
 }
 
 func (s *Store) MarkPerson(network, why string, until int64) error {
-	if err := s.markPerson0(network, why, until); err != nil {
-		return err
-	}
-	return nil
+	return markPerson(s.db, network, why, until)
 }
 
-func (s *Store) markPerson0(network, why string, until int64) error {
-	_, err := s.db.Exec(`INSERT INTO never_ban(entry,kind,note,until,added) VALUES(?,?,?,?,?)
+func markPerson(q querier, network, why string, until int64) error {
+	_, err := q.Exec(`INSERT INTO never_ban(entry,kind,note,until,added) VALUES(?,?,?,?,?)
 	  ON CONFLICT(entry,kind) DO UPDATE SET note=excluded.note, until=excluded.until`, network, KindPerson, why, until, nowUnix())
 	return err
 }

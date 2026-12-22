@@ -39,7 +39,7 @@ func TestUpgradeTo026(t *testing.T) {
 	}
 	db.Close()
 	st := openAt(t, path)
-	if v := st.SchemaVersion(); v != len(upgrades) || v != 5 {
+	if v := st.SchemaVersion(); v != len(upgrades) {
 		t.Fatalf("version %d", v)
 	}
 	if _, err := os.Stat(path + ".pre-0.26"); err != nil {

@@ -3,6 +3,7 @@ package firewall
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -644,5 +645,113 @@ func TestBanHitsRealNft(t *testing.T) {
 	}
 	if len(hits) < 2 || !added {
 		t.Fatalf("hits %+v", hits)
+	}
+}
+
+// With counters, a try country blocking stops is counted per address, in a rule
+// before the drop: a full set must never let anyone in.
+func TestBlockedTriesAreCounted(t *testing.T) {
+	sp := full
+	sp.BanCounters = true
+	s := Script(sp)
+	for _, want := range []string{
+		`ct state new ip saddr @country4 meta l4proto tcp tcp dport != @cx_tcp counter goto blocked comment "country"`,
+		`ct state new ip6 saddr @country6 meta l4proto != { tcp, udp } counter goto blocked comment "country"`,
+		"set tried4 { type ipv4_addr; size 65535; flags dynamic,timeout; timeout 1d; counter; }",
+		"set tried6 { type ipv6_addr; size 65535; flags dynamic,timeout; timeout 1d; counter; }",
+		"\tchain blocked {\n\t\tupdate @tried4 { ip saddr }\n\t\tupdate @tried6 { ip6 saddr and ffff:ffff:ffff:: }\n\t\tdrop\n\t}\n",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in\n%s", want, s)
+		}
+	}
+	if strings.Index(s, "chain blocked") > strings.Index(s, "chain pre") {
+		t.Error("the chain comes after the rules that go to it")
+	}
+	if !strings.Contains(s, `counter drop comment "l3"`) {
+		t.Error("blocklists don't drop by themselves any more")
+	}
+	sp.Country = List{}
+	if s := Script(sp); strings.Contains(s, "tried4") || strings.Contains(s, "chain blocked") {
+		t.Errorf("counts tries without country blocking:\n%s", s)
+	}
+}
+
+const triedJSON = `{"nftables": [{"set": {"name": "tried4", "elem": [
+ {"elem": {"val": "192.0.2.7", "timeout": 86400, "expires": 86000, "counter": {"packets": 3, "bytes": 180}}},
+ {"elem": {"val": "198.51.100.9", "counter": {"packets": 2, "bytes": 120}}}]}},
+ {"set": {"name": "tried6", "elem": [{"elem": {"val": "2001:db8:5::", "counter": {"packets": 4}}}]}},
+ {"set": {"name": "ban4", "elem": [{"elem": {"val": "203.0.113.5", "counter": {"packets": 9}}}]}}]}`
+
+// The tries are read live, and handed over before the table is rewritten.
+func TestTries(t *testing.T) {
+	f := &fakeRunner{json: triedJSON}
+	var got []BanHit
+	tb := &Table{R: f, OnResetTries: func(h []BanHit) { got = h }}
+	live, err := tb.Tries()
+	if err != nil || len(live) != 3 || live[0].From.String() != "192.0.2.7" || live[0].Packets != 3 || live[2].From.String() != "2001:db8:5::" || live[2].Packets != 4 {
+		t.Fatalf("live %+v %v", live, err)
+	}
+	if err := tb.Apply(Spec{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("handed over %+v", got)
+	}
+	f.applyErr, got = errors.New("no"), nil
+	if tb.Apply(Spec{}); got != nil {
+		t.Fatalf("handed over although the old table stays: %+v", got)
+	}
+}
+
+// With real nft: tries from a blocked country are dropped and counted, also when
+// the set is full.
+func TestBlockedTriesRealNft(t *testing.T) {
+	if os.Getenv("REAL_NFT") == "" {
+		t.Skip("set REAL_NFT=1, in a container of its own")
+	}
+	try := func(from string) error {
+		d := net.Dialer{Timeout: 300 * time.Millisecond, LocalAddr: &net.UDPAddr{IP: net.ParseIP(from)}}
+		c, err := d.Dial("udp", "127.0.0.1:9")
+		if err == nil {
+			_, err = c.Write([]byte("x"))
+			c.Close()
+		}
+		return err
+	}
+	sp := Spec{Country: List{V4: pfx("127.0.0.0/8")}}
+	sp.BanCounters = true
+	// the server's own addresses are accepted first: leave that rule out here
+	script := strings.Replace(Script(sp), "\t\tfib saddr type local accept comment \"self\"\n", "", 1)
+	script = strings.Replace(script, "set tried4 { type ipv4_addr; size 65535;", "set tried4 { type ipv4_addr; size 2;", 1)
+	if err := (NFT{}).Apply(script); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.ListenPacket("udp", "127.0.0.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	for _, from := range []string{"127.0.0.2", "127.0.0.2", "127.0.0.3", "127.0.0.4", "127.0.0.5"} {
+		if err := try(from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if _, from, err := l.ReadFrom(make([]byte, 9)); err == nil {
+		t.Fatalf("%v got in", from)
+	}
+	tb := &Table{R: NFT{}}
+	tries, err := tb.Tries()
+	if err != nil || len(tries) != 2 {
+		t.Fatalf("tries %+v %v", tries, err)
+	}
+	c, err := tb.Counters()
+	if err != nil || c["country"] < 4 {
+		t.Fatalf("counters %+v %v", c, err)
+	}
+	out, err := (NFT{}).run("", "list", "chain", "inet", "bouncer", "blocked")
+	if err != nil || !strings.Contains(string(out), "drop") {
+		t.Fatalf("%s %v", out, err)
 	}
 }

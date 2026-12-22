@@ -27,7 +27,7 @@ export async function api(method, path, body) {
   const r = await fetch(path, opt);
   let data = null;
   try { data = await r.json(); } catch { /* not json */ }
-  if (!r.ok) throw new Error((data && data.error) || r.status + " " + r.statusText);
+  if (!r.ok) throw Object.assign(new Error((data && data.error) || r.status + " " + r.statusText), { status: r.status });
   if (data && data.warning) toast(data.warning, true);
   return data;
 }
@@ -72,6 +72,8 @@ export function ago(t, now) {
   return Math.floor(s / 86400) + " d";
 }
 
+export const agoText = (t, now) => { const a = ago(t, now); return a === "now" || a === "never" ? a : a + " ago"; };
+
 export function ends(exp) {
   if (exp === null || exp === undefined) return "for good";
   const s = exp - Date.now() / 1000;
@@ -83,6 +85,10 @@ export function ends(exp) {
 }
 
 // joined parts of a place or owner, without the unknown ones ("??": no country known)
+let regions;
+try { regions = new Intl.DisplayNames(["en"], { type: "region" }); } catch { /* codes then */ }
+export const countryName = (c) => !c || c === "??" ? "Unknown" : (() => { try { return regions?.of(c) || c; } catch { return c; } })();
+
 export const place = (...p) => p.filter((x) => x && x !== "??").join(" · ");
 
 // a timestamp with seconds: today "09:46:12", else "18 Dec 09:46"
@@ -96,6 +102,16 @@ export function searchIcon() {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   for (const [k, v] of Object.entries({ width: 16, height: 16, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 2, "aria-hidden": "true" })) s.setAttribute(k, v);
   s.innerHTML = "<circle cx=\"11\" cy=\"11\" r=\"7\"></circle><path d=\"m20 20-3.5-3.5\"></path>";
+  return s;
+}
+
+// an icon of one path, drawn on 24 by 24
+export function icon(d, size = 22) {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  for (const [k, v] of Object.entries({ width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) s.setAttribute(k, v);
+  const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  p.setAttribute("d", d);
+  s.append(p);
   return s;
 }
 
@@ -188,7 +204,10 @@ export function card(title, extra, ...body) {
 export const loading = () => el("p", { class: "muted", role: "status" }, "Loading…");
 export const failed = (e) => el("p", { class: "card pad", role: "alert", style: "color: var(--bad)" }, "Couldn't load this: " + e.message);
 
-// the evidence a ban was made by, in words ("manual": by hand)
+// the evidence that is proof on its own, as the engine has it (detect.CertainRules)
+export const certainRules = new Set(["probe", "exploit", "agent", "trap", "trapname", "sshuser", "range", "stray"]);
+
+// the evidence a ban was made by, in words ("manual": by hand; "multi": only bans from before 0.28)
 export const ruleWords = { probe: "Probe paths", exploit: "Exploit strings", trap: "Trap ports", trapname: "Trap names", sshuser: "Unused SSH users", range: "Bad ranges", stray: "Stray pages",
   scan: "Port scans", ssh: "SSH", web: "Error answers", login: "Failed logins", nohost: "Unknown names", owndomain: "Unknown names under your domains", agent: "Scanner tools",
   multi: "Several kinds", burst: "Refused bursts", manual: "By hand" };

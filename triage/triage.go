@@ -1,10 +1,8 @@
-// Package triage tells people from bots. When a rule that a person can set
-// off by mistake trips, Judge says bot (ban), person (spare) or unsure
-// (the owner decides), from what the address did in the last 24 hours.
+// Package triage keeps what each address did in the last 24 hours: what the
+// engine tells people from bots by.
 package triage
 
 import (
-	"fmt"
 	"net"
 	"net/netip"
 	"slices"
@@ -44,10 +42,6 @@ const (
 	On    = "on"
 )
 
-// KeepGoing: an address that trips a rule this many times its count isn't
-// waiting for a review any more.
-const KeepGoing = 3
-
 // Stray is a request for a page of a site this server doesn't have.
 type Stray struct {
 	Host, Path string
@@ -56,15 +50,16 @@ type Stray struct {
 
 // Profile is what an address group did in the last Window.
 type Profile struct {
-	Requests, Sites, Answered, Assets int // Sites: requests that reached one of the owner's sites
-	H2, Plain                         int // over HTTP/2; over plain http
-	BrowserUA, BotUA, NoUA            int
-	Logins                            []string // apps that accepted its password
-	Clients                           []string // known apps and servers it is
-	Strays                            []Stray  // pages asked of sites this server doesn't have (at most 10)
-	First, Last                       int64
-	seen                              map[string]int64 // "login:"/"client:" name → last time, so a reset keeps recent ones
-	stored                            map[string]int64 // when each was last handed to OnSign
+	Requests, Answered, Assets     int
+	Own, OwnH2, OwnPlain           int      // answered by a site's own router; over HTTP/2; over plain http
+	BrowserUA, FakeUA, BotUA, NoUA int      // a browser's name; one that only says Mozilla; a crawler's or tool's
+	Logins                         []string // apps that accepted its password
+	Clients                        []string // known apps and servers it is
+	Strays                         []Stray  // pages asked of sites this server doesn't have (at most 10)
+	First, Last                    int64
+	seen                           map[string]int64 // "login:"/"client:" name → last time, so a reset keeps recent ones
+	stored                         map[string]int64 // when each was last handed to OnSign
+	dirty                          bool             // changed since it was last saved
 }
 
 // Profiles keeps a profile per address group.
@@ -118,10 +113,17 @@ func (p *Profiles) Saw(r readers.Request) {
 		pr = fresh
 		p.m[k] = pr
 	}
+	pr.dirty = true
 	pr.Last = max(pr.Last, r.Time)
 	pr.Requests++
-	if r.Site {
-		pr.Sites++
+	if r.Site && !r.Internal { // the bare address and Traefik's own redirect speak only plain http over HTTP/1.1
+		pr.Own++
+		if r.Proto == "HTTP/2.0" || r.Proto == "HTTP/3.0" {
+			pr.OwnH2++
+		}
+		if r.Scheme == "http" {
+			pr.OwnPlain++
+		}
 	}
 	if ok(r) {
 		pr.Answered++
@@ -129,19 +131,15 @@ func (p *Profiles) Saw(r readers.Request) {
 			pr.Assets++
 		}
 	}
-	if r.Proto == "HTTP/2.0" || r.Proto == "HTTP/3.0" {
-		pr.H2++
-	}
-	if r.Scheme == "http" {
-		pr.Plain++
-	}
 	switch {
 	case r.UA == "":
 		pr.NoUA++
 	case botUA(r.UA):
 		pr.BotUA++
-	case strings.HasPrefix(r.UA, "Mozilla/5.0"):
+	case browserUA(r.UA):
 		pr.BrowserUA++
+	case fakeUA(r.UA):
+		pr.FakeUA++
 	}
 	var store []string
 	if r.Login != "" && pr.remember("login:"+r.Login, r.Time) {
@@ -157,7 +155,7 @@ func (p *Profiles) Saw(r readers.Request) {
 		}
 		p.mu.Lock()
 	}
-	if !r.Site && !Harmless(r.Path) && len(pr.Strays) < 10 {
+	if !r.Site && !detect.Harmless(r.Path) && len(pr.Strays) < 10 {
 		pr.Strays = append(pr.Strays, Stray{Host: cut(r.Host), Path: cut(r.Path), Time: r.Time})
 	}
 }
@@ -190,7 +188,8 @@ func (pr *Profile) remember(n string, at int64) bool {
 	return true
 }
 
-// Restore puts back a stored login or known app, as seen at a time.
+// Restore puts back a stored login or known app, as seen at a time: oldest
+// first, after the saved profiles (Load).
 func (p *Profiles) Restore(k netip.Prefix, sign string, at int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -199,7 +198,7 @@ func (p *Profiles) Restore(k netip.Prefix, sign string, at int64) {
 		pr = &Profile{First: at}
 		p.m[k] = pr
 	}
-	pr.First, pr.Last = min(pr.First, at), max(pr.Last, at)
+	pr.Last, pr.dirty = max(pr.Last, at), true
 	pr.remember(sign, at)
 }
 
@@ -255,20 +254,11 @@ func (p *Profiles) Strays(since int64) map[netip.Prefix][]Stray {
 	return out
 }
 
-// Harmless: what browsers, phones and polite crawlers ask any name for.
-func Harmless(path string) bool {
-	switch path {
-	case "", "/", "/favicon.ico", "/robots.txt", "/sitemap.xml", "/security.txt", "/ads.txt":
-		return true
-	}
-	return strings.HasPrefix(path, "/.well-known/") || strings.HasPrefix(path, "/apple-touch-icon")
-}
-
 // IsStray: a request that reached no site, on the bare IP or a name that isn't
 // the owner's, for a page: only scanners do that. Names under the owner's
 // domains are left out: a phone with an old bookmark asks those.
 func IsStray(host, path string, own []string) bool {
-	if Harmless(path) {
+	if detect.Harmless(path) {
 		return false
 	}
 	if len(own) == 0 { // any name could be the owner's: only the bare IP tells
@@ -306,6 +296,25 @@ func botUA(ua string) bool {
 	return false
 }
 
+// engines: what every browser's name has after "Mozilla/"; browsers inside
+// phone apps have it too.
+var engines = []string{"like Gecko", "Gecko/", "Trident/", "MSIE "}
+
+func hasAny(s string, words []string) bool {
+	return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(s, w) })
+}
+
+// browserUA: a browser's name.
+func browserUA(ua string) bool { return strings.HasPrefix(ua, "Mozilla/") && hasAny(ua, engines) }
+
+// fakeUA: a name that starts like a browser's and then has no engine, such as
+// a bare "Mozilla/5.0". "compatible; Name" says who it is, and some apps name
+// themselves after Mozilla: those pretend nothing.
+func fakeUA(ua string) bool {
+	return strings.HasPrefix(ua, "Mozilla/") && !hasAny(ua, engines) && !strings.Contains(ua, "compatible;") &&
+		!hasAny(strings.ToLower(ua), []string{"nextcloud", "owncloud", "mirall"}) && clientOf(ua) == ""
+}
+
 // clientUA: User-Agents of apps and servers that talk to the owner's sites.
 var clientUA = []struct{ word, name string }{
 	{"synapse", "Matrix server"}, {"dendrite", "Matrix server"}, {"conduit", "Matrix server"},
@@ -329,19 +338,25 @@ func Client(r readers.Request) string {
 	if !ok(r) { // a User-Agent alone is easy to fake: a site must have answered it
 		return ""
 	}
-	l := strings.ToLower(r.UA)
 	if !botUA(r.UA) {
-		for _, c := range clientUA {
-			if word(l, c.word) {
-				return c.name
-			}
+		if c := clientOf(r.UA); c != "" {
+			return c
 		}
 	}
-	{
-		for _, c := range clientPath {
-			if strings.HasPrefix(r.Path, c.prefix) {
-				return c.name
-			}
+	for _, c := range clientPath {
+		if strings.HasPrefix(r.Path, c.prefix) {
+			return c.name
+		}
+	}
+	return ""
+}
+
+// clientOf names the app a User-Agent says it is, if it is a known one.
+func clientOf(ua string) string {
+	l := strings.ToLower(ua)
+	for _, c := range clientUA {
+		if word(l, c.word) {
+			return c.name
 		}
 	}
 	return ""
@@ -375,119 +390,16 @@ func Research(owner string) bool {
 	return false
 }
 
-// Facts are what Judge weighs for one address group.
-type Facts struct {
-	Profile
-	Hosting      bool   // a hosting provider's network
-	Owner        string // who runs the network
-	Regular      string // why it is a regular visitor; "": it isn't
-	Marked       string // why it is marked as a person; "": it isn't
-	ScanOrSSH    bool   // port scans or SSH tries in the last 24 hours
-	UnknownNames int    // different unknown names under the owner's domains it asked for lately
-	Count, Need  int    // the rule's events and the count it needs
-	Reviewing    bool   // a review is open for it: only then can it "keep going"
-}
-
-// Result is Judge's answer, with the signs it saw both ways.
+// Result is a verdict, with the signs both ways.
 type Result struct {
 	Verdict     Verdict  `json:"verdict"`
 	Why         string   `json:"why"`
 	PersonSigns []string `json:"personSigns"`
+	Strong      int      `json:"strong"` // how many of the person signs are strong; they come first
 	BotSigns    []string `json:"botSigns"`
-	Short       bool     `json:"short"` // a judgement call: the short ban lengths
-}
-
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return "1 " + one
-	}
-	return fmt.Sprintf("%d %s", n, many)
-}
-
-// Signs lists what speaks for a person and for a bot.
-func Signs(f Facts) (person, bot []string) {
-	if f.Marked != "" {
-		person = append(person, f.Marked)
-	}
-	if f.Regular != "" {
-		person = append(person, f.Regular)
-	}
-	for _, a := range f.Logins {
-		person = append(person, "logged in at "+a)
-	}
-	for _, c := range f.Clients {
-		person = append(person, "a known client: "+c)
-	}
-	switch {
-	case f.Answered >= 10:
-		person = append(person, fmt.Sprintf("got %d answers from your sites", f.Answered))
-	case f.Answered >= 3 && f.Assets > 0:
-		person = append(person, fmt.Sprintf("got %d answers from your sites, page assets too", f.Answered))
-	}
-	if f.Hosting {
-		bot = append(bot, "hosting network ("+f.Owner+")")
-	}
-	if f.Requests > 0 && f.Sites == 0 {
-		bot = append(bot, "never reached one of your sites")
-	}
-	var proto []string // one sign, and only from a few requests: two typos prove nothing
-	if f.Requests >= 3 && f.H2 == 0 {
-		proto = append(proto, "never HTTP/2")
-	}
-	if f.Requests >= 3 && f.Plain == f.Requests {
-		proto = append(proto, "plain http only")
-	}
-	if len(proto) > 0 {
-		bot = append(bot, strings.Join(proto, ", "))
-	}
-	if f.BotUA > 0 {
-		bot = append(bot, "a crawler or tool User-Agent")
-	}
-	if f.Requests > 0 && f.NoUA == f.Requests {
-		bot = append(bot, "no User-Agent")
-	}
-	if f.ScanOrSSH {
-		bot = append(bot, "port scans or SSH tries in the last 24 hours")
-	}
-	if f.UnknownNames >= 3 {
-		bot = append(bot, fmt.Sprintf("asked for %d unknown names under your domains", f.UnknownNames))
-	}
-	return person, bot
-}
-
-// Judge decides about an address group that tripped a rule a person can set
-// off by mistake.
-func Judge(f Facts) Result {
-	person, bot := Signs(f)
-	r := Result{PersonSigns: person, BotSigns: bot, Verdict: Unsure}
-	going := f.Reviewing && f.Need > 0 && f.Count >= KeepGoing*f.Need
-	switch {
-	case f.Marked != "": // the owner said so
-		r.Verdict, r.Why = Person, "a person: "+f.Marked
-	case Research(f.Owner) && f.Regular == "" && len(f.Logins) == 0: // answers and clients: scanners get those too
-		r.Verdict, r.Why = Bot, "a research scanner network ("+f.Owner+")"
-	case Research(f.Owner): // a regular or a login on a scanner network: you decide
-		r.Why = "a person by its signs (" + strings.Join(person, ", ") + "), but on a research scanner network (" + f.Owner + ")"
-	case len(person) > 0 && !f.ScanOrSSH && !going:
-		r.Verdict, r.Why = Person, "a person: "+strings.Join(person, ", ")
-	case len(person) > 0:
-		r.Why = "a person by its signs (" + strings.Join(person, ", ") + "), but "
-		if f.ScanOrSSH {
-			r.Why += "it also scanned ports or tried SSH"
-		} else {
-			r.Why += "it kept going"
-		}
-	case len(bot) >= 2 && f.Answered == 0:
-		r.Verdict, r.Short, r.Why = Bot, true, "a bot: "+strings.Join(bot, ", ")
-	case going:
-		r.Verdict, r.Short, r.Why = Bot, true, fmt.Sprintf("kept going while waiting for a review (%s, %d× the rule's count)", plural(f.Count, "time", "times"), KeepGoing)
-	default:
-		r.Why = "no clear sign either way"
-		if len(bot) > 0 {
-			r.Why = "only one bot sign (" + bot[0] + ")"
-		}
-	}
-	return r
+	Score       int      `json:"score"`   // from 100 on it acts
+	Certain     bool     `json:"certain"` // on hard proof
+	Wait        bool     `json:"wait"`    // in Review, with a short ban for each new try
 }
 
 // Own says whether a name is one of the owner's domains or under one.

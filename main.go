@@ -111,8 +111,8 @@ func listening() ([]services.Port, error) {
 // learnSites reads the site names in the end of Traefik's log, so a new
 // install knows the owner's sites before a Pangolin restart can make their
 // visitors look like name guessers, and who is using a site before their odd
-// 404 can look like a scan.
-func learnSites(st *store.Store, path string, sites *engine.Sites, served *engine.Served, paths *engine.Paths, profiles *triage.Profiles) {
+// 404 can look like a scan. request: what else to hand each request to, if set.
+func learnSites(st *store.Store, path string, sites *engine.Sites, served *engine.Served, paths *engine.Paths, request func(readers.Request)) {
 	s, err := st.Settings()
 	if err != nil {
 		return
@@ -121,16 +121,25 @@ func learnSites(st *store.Store, path string, sites *engine.Sites, served *engin
 	if err != nil {
 		return
 	}
-	r := readers.WebRules{CatchAll: s.CatchAll, Ignore: s.WebIgnore, Routed: sites.Saw, Served: served.Saw, Answered: paths.Saw, Request: profiles.Saw}
+	r := readers.WebRules{CatchAll: s.CatchAll, Ignore: s.WebIgnore, Routed: sites.Saw, Served: served.Saw, Answered: paths.Saw, Request: request}
 	for _, l := range lines {
 		readers.ParseTraefik(l, r)
 	}
 }
 
-// personProfiles makes Triage's profiles with the stored logins and known
-// apps of the last day put back, and stores new ones as they are seen.
-func personProfiles(st *store.Store, now int64) *triage.Profiles {
-	p := triage.New()
+// startProfiles makes Triage's profiles with what was saved of the last 24
+// hours, and stores new logins and known apps as they are seen. fromLog takes
+// the requests in the end of the log; nil when there was something saved: the
+// reader goes on where it was, and those would count twice.
+func startProfiles(st *store.Store, now int64) (p *triage.Profiles, fromLog func(readers.Request)) {
+	p = triage.New()
+	saved, _ := st.Profiles(now - triage.Window)
+	fromLog = p.Saw
+	for _, s := range saved {
+		if p.Load(s) == nil {
+			fromLog = nil
+		}
+	}
 	signs, _ := st.Signs(now - triage.Window)
 	for _, g := range signs {
 		if k, err := netip.ParsePrefix(g.Network); err == nil {
@@ -138,7 +147,7 @@ func personProfiles(st *store.Store, now int64) *triage.Profiles {
 		}
 	}
 	p.OnSign = func(k netip.Prefix, sign string, at int64) { st.SaveSign(k.String(), sign, at) }
-	return p
+	return p, fromLog
 }
 
 // globSource follows the newest file matching a pattern.
@@ -267,7 +276,7 @@ func run(log *slog.Logger) error {
 	sites := &engine.Sites{Now: now}
 	served := &engine.Served{Now: now}
 	paths := &engine.Paths{}
-	profiles := personProfiles(st, time.Now().Unix()) // what each address did lately: Triage tells people from bots by it
+	profiles, fromLog := startProfiles(st, time.Now().Unix()) // what each address did lately: Triage tells people from bots by it
 	if err := sites.Load(st); err != nil {
 		log.Warn("read site names", "err", err)
 	}
@@ -275,7 +284,7 @@ func run(log *slog.Logger) error {
 		log.Warn("read regular visitors", "err", err)
 	}
 	if p := env("TRAEFIK_LOG", "/host/traefik/access.log"); p != "" {
-		learnSites(st, p, sites, served, paths, profiles)
+		learnSites(st, p, sites, served, paths, fromLog)
 		rules := &webRules{st: st}
 		logs = append(logs, web.LogFile{Name: "traefik", Path: p, Kind: kindOf(func(l string) (event.Event, bool) {
 			return readers.ParseTraefik(l, rules.get()) // without Routed: the page's view teaches no site names
@@ -315,7 +324,7 @@ func run(log *slog.Logger) error {
 		eng.OffLog = &readers.NFLog{Group: uint16(offGroup), Log: log}
 	}
 	nft := firewall.NFT{Bin: env("NFT_BIN", "nft")}
-	eng.Table = &firewall.Table{R: nft, Log: log, OnReset: eng.SaveDropped, OnResetHits: eng.SaveBanHits}
+	eng.Table = &firewall.Table{R: nft, Log: log, OnReset: eng.SaveDropped, OnResetHits: eng.SaveBanHits, OnResetTries: eng.SaveTries}
 	if eng.Checks, err = buildChecks(os.Getenv, listening, nft); err != nil {
 		return err
 	}
@@ -337,9 +346,14 @@ func run(log *slog.Logger) error {
 	}
 	go every(ctx, 5*time.Minute, 5*time.Minute, func() { res.Refresh(ctx) })
 	al.Start(ctx) // alerts go out in the background from here on
-	go eng.Run(ctx)
+	stopped := make(chan struct{})
+	go func() {
+		eng.Run(ctx)
+		close(stopped)
+	}()
 	go every(ctx, 5*time.Second, time.Minute, func() { eng.RunChecks(ctx) })
 	go every(ctx, time.Second, time.Minute, func() { eng.DroppedToday(time.Now()) }) // the day's start, for "dropped today"
+	go every(ctx, time.Minute, time.Minute, func() { eng.MaybeNight(time.Now()) })   // learns once a day
 
 	upd := &update.Checker{Current: version, UA: ua, KV: st, Alert: func(title, text string) {
 		al.Notify(context.Background(), "bouncer: "+strings.TrimPrefix(title, "bouncer "), text)
@@ -399,7 +413,12 @@ func run(log *slog.Logger) error {
 	}
 	shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return srv.Shutdown(shut)
+	err = srv.Shutdown(shut)
+	select {
+	case <-stopped: // it saves what it keeps in memory
+	case <-shut.Done():
+	}
+	return err
 }
 
 // defaultAllowNet: private networks, without 172.16.0.0/12 where Docker puts its
@@ -439,20 +458,22 @@ func buildChecks(getenv func(string) string, listening func() ([]services.Port, 
 	}, nil
 }
 
-// webRules: Traefik's rules from the settings, read again every 30 seconds;
-// used by the reader and by the Logs tab at once.
+// webRules: Traefik's rules from the settings, read again after a save and
+// every 30 seconds; used by the reader and by the Logs tab at once.
 type webRules struct {
 	st     *store.Store
 	mu     sync.Mutex
 	r      readers.WebRules
 	loaded time.Time
+	saves  int64
 }
 
 func (w *webRules) get() readers.WebRules {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if time.Since(w.loaded) > 30*time.Second {
+	if n := w.st.SettingsSaves(); n != w.saves || time.Since(w.loaded) > 30*time.Second {
 		if s, err := w.st.Settings(); err == nil {
+			w.saves = n
 			w.r, w.loaded = readers.WebRules{ProbePaths: s.ProbePaths, Ignore: s.WebIgnore, Exploits: s.Exploits,
 				Agents: s.Agents, CatchAll: s.CatchAll, Codes: s.WebCodes, TrapNames: s.TrapNames}, time.Now()
 			// with its rule off a trap name is no trap: the request counts as

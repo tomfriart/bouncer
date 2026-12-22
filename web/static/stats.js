@@ -1,11 +1,9 @@
-import { el, api, num, plural, addrHref, prefs, setPref, go, loading, failed, ruleWords } from "./lib.js";
+import { el, api, num, plural, addrHref, prefs, setPref, go, loading, failed, ruleWords, countryName } from "./lib.js";
+import byCountry from "./map.js";
 import { kindWord } from "./overview.js";
 
 const periods = [["24h", "24 h"], ["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"], ["3650", "All"]];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-let regions;
-try { regions = new Intl.DisplayNames(["en"], { type: "region" }); } catch { /* codes then */ }
-const countryName = (c) => !c || c === "??" ? "Unknown" : (() => { try { return regions?.of(c) || c; } catch { return c; } })();
 
 // "2026-12-17" → "17 Dec"; an hour "2026-12-17 13:00" → "13:00"
 const short = (d) => d.length > 10 ? d.slice(11) : Number(d.slice(8, 10)) + " " + MONTHS[Number(d.slice(5, 7)) - 1];
@@ -178,10 +176,10 @@ export default async function stats(main, r) {
 
   const sure = Math.max(0, total - hand - rv.bot);
   const people = [{ key: "Banned, sure", count: sure, c: "var(--bad)" }, { key: "Spared people", count: (s.triage || {}).person || 0, c: "var(--ok)" }, { key: "Reviewed by you", count: rv.bot + rv.person, c: "var(--warn)" }];
-  const why = el("div", { class: "g3" },
-    bars("By evidence", s.banRules || [], (x) => el("a", { href: "#/bans?rule=" + encodeURIComponent(x.key) + (hourly ? "&hours=24" : period === "3650" ? "" : "&hours=" + period * 24) }, ruleWords[x.key] || x.key),
+  const inBans = hourly ? "&hours=24" : period === "3650" ? "" : "&hours=" + period * 24;
+  const why = el("div", { class: "g2" },
+    bars("By evidence", s.banRules || [], (x) => el("a", { href: "#/bans?rule=" + encodeURIComponent(x.key) + inBans }, ruleWords[x.key] || x.key),
       (x) => { const i = top.indexOf(x.key); return i < 0 ? "var(--ln2)" : colours[i]; }),
-    bars("By country", s.banCountries || [], (x) => countryName(x.key)),
     bars("People and bots", people, (x) => x.key, (x) => x.c,
       el("p", { class: "small muted" }, "Spared people had bot evidence of 100 or more and a strong person sign.")));
 
@@ -210,5 +208,6 @@ export default async function stats(main, r) {
     bars("Countries", s.topCountries || [], (x) => countryName(x.key)),
     bars("What they tried", s.kinds || [], (x) => kindWord(x.key)));
 
-  box.replaceChildren(totals, perday, why, tried, tops);
+  const map = byCountry(s, { inPeriod, from: Date.now() / 1000 - days * 86400, hours: inBans });
+  box.replaceChildren(totals, perday, map, why, tried, tops);
 }

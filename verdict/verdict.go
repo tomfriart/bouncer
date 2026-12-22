@@ -28,32 +28,28 @@ type Evidence struct {
 
 // Input is everything known about one address group.
 type Input struct {
-	Evidence  []Evidence
-	Bot       []string // bot signs: ×1.5 each on uncertain evidence, ×3 at most (Weight normal)
-	Weight    string   // how much bot signs weigh: less, normal ("") or more
-	Strong    []string // strong person signs: a mark, a login, a regular visitor
-	Weak      []string // weak person signs: a known client, answered pages
-	Hosting   bool     // a hosting provider's network
-	Research  bool     // a research scanner's network
-	Never     string   // why it is on the never-ban list; "": it isn't
-	Reviewing bool     // it waits for your review now
+	Evidence []Evidence
+	Bot      []string // bot signs: ×1.5 each on uncertain evidence, ×3 at most (Weight normal)
+	Weight   string   // how much bot signs weigh: less, normal ("") or more
+	Strong   []string // strong person signs: a mark, a login, a regular visitor
+	Weak     []string // weak person signs: a known client, answered pages
+	Research bool     // a research scanner's network
+	Never    string   // why it is on the never-ban list; "": it isn't
+	Step     int      // which of the lengths for uncertain evidence its next ban gets, from 1
+	Long     bool     // that one lasts a day or longer: without a clear sign you decide
 }
 
-// KeptGoing: uncertain evidence with no sign either way bans once it reaches
-// this many times its rule's count while it waits for a review.
-const KeptGoing = 3
-
 // MistakeRules can be set off by a real person by mistake: refused requests,
-// failed logins at your apps, unknown names, several kinds. With no sign either
-// way their evidence goes to review; the others show a scanner.
-var MistakeRules = map[string]bool{"web": true, "burst": true, "login": true, "nohost": true, "owndomain": true, "multi": true}
+// failed logins at your apps, unknown names. With no sign either way you are
+// asked before a ban of a day; the others show a scanner.
+var MistakeRules = map[string]bool{"web": true, "burst": true, "login": true, "nohost": true, "owndomain": true}
 
 // Out is the decision.
 type Out struct {
 	Result  string `json:"result"`
 	Score   int    `json:"score"`
 	Certain bool   `json:"certain"`
-	Short   bool   `json:"short"` // the bot signs made it: the short ban lengths
+	Wait    bool   `json:"wait"` // a review, and a short ban for each try until you decide
 	Why     string `json:"why"`
 }
 
@@ -131,15 +127,28 @@ func Decide(in Input) Out {
 		}
 	case len(in.Strong) > 0:
 		o.Result, o.Why = Spared, why+"; spared: "+signs()
-	case len(in.Weak) > 0:
-		o.Result, o.Why = Review, why+"; but person signs ("+signs()+")"
-	case len(in.Bot) == 0 && MistakeRules[uRule] && in.Reviewing && base >= 100*KeptGoing:
-		o.Result, o.Why = Ban, why+"; kept going while waiting for a review"
-	case len(in.Bot) == 0 && MistakeRules[uRule]: // no sign either way: you decide
-		o.Result, o.Why = Review, why+"; no clear sign either way"
+	case in.Long && len(in.Weak) > 0:
+		o.Result, o.Wait, o.Why = Review, true, cameBack(in.Step, ", but it has", "It has")+" person signs: "+strings.Join(in.Weak, ", ")
+	case in.Long && len(in.Bot) == 0 && MistakeRules[uRule]: // no sign either way
+		o.Result, o.Wait, o.Why = Review, true, cameBack(in.Step, ", with no", "No")+" clear sign either way"
 	default:
 		o.Result, o.Why = Ban, why
-		o.Short = in.Hosting && base < 100
 	}
 	return o
+}
+
+// cameBack starts the sentence that says why you are asked: "Came back a 4th
+// time" and what follows it, or first when it is the first time.
+func cameBack(step int, then, first string) string {
+	switch {
+	case step <= 1:
+		return first
+	case step == 2:
+		return "Came back a 2nd time" + then
+	case step == 3:
+		return "Came back a 3rd time" + then
+	case step == 6: // the last of the lengths, for every time after too
+		return "Came back a 6th time or later" + then
+	}
+	return fmt.Sprintf("Came back a %dth time", step) + then
 }

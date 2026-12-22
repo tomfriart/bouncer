@@ -91,7 +91,7 @@ func SetLevel(s *Settings, cat, level string) bool {
 func Worth(s Settings, k event.Kind) float64 {
 	var th Threshold
 	switch k {
-	case event.Probe, event.Exploit, event.TrapName:
+	case event.Probe, event.Exploit, event.TrapName, event.Agent:
 		return 100
 	case event.SSH:
 		th = s.SSH
@@ -99,8 +99,6 @@ func Worth(s Settings, k event.Kind) float64 {
 		th = s.Web
 	case event.Login:
 		th = s.Login
-	case event.Agent:
-		th = s.Agent
 	case event.NoHost:
 		th = s.NoHost
 	case event.Scan:

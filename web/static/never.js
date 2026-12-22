@@ -1,4 +1,4 @@
-import { el, api, ago, num, plural, addr, chip, phone, pager, showMore, rowsFor, setPref, go, confirmDo, loading, failed, toast, reload as reloadIf } from "./lib.js";
+import { el, api, agoText, num, plural, addr, chip, phone, pager, showMore, rowsFor, setPref, go, confirmDo, loading, failed, toast, reload as reloadIf } from "./lib.js";
 
 // the kinds, in the order of the filter: [hash value, filter label, chip text, chip colour]
 const kinds = [["allowed", "Allowed", "allowed", "ok"], ["home", "Home", "home", "ok"], ["mail", "Mail providers", "mail provider", "ok"],
@@ -59,7 +59,7 @@ async function mailDialog() {
       } }),
       el("span", { class: "sp" }, p.name),
       p.error ? el("span", { class: "small", style: "color: var(--bad)" }, p.error)
-        : el("span", { class: "small muted" }, p.on ? (p.updated ? plural(p.networks, "range") + ", " + ago(p.updated) + " ago" : "not looked up yet") : "")))),
+        : el("span", { class: "small muted" }, p.on ? (p.updated ? plural(p.networks, "range") + ", " + agoText(p.updated) : "not looked up yet") : "")))),
     el("div", { class: "row", style: "justify-content: flex-end" },
       el("button", { type: "button", class: "btn", onclick: async () => {
         try { await api("POST", "/api/v1/mailproviders/refresh"); toast("Looking them up."); changed = true; } catch (e) { toast(e.message, true); }
@@ -100,7 +100,7 @@ export default async function never(main, r) {
       let note = e.note;
       if (a && !isNet(e.entry)) { // a host name, followed
         const look = a.error ? "lookup failing: " + a.error + (a.addrs?.length ? "; still allowed: " + a.addrs.map(addr).join(", ") : "")
-          : a.addrs?.length ? a.addrs.map(addr).join(", ") + ", checked " + ago(a.checked) + " ago" : "not looked up yet";
+          : a.addrs?.length ? a.addrs.map(addr).join(", ") + ", checked " + agoText(a.checked) : "not looked up yet";
         note = [note, look].filter(Boolean).join("; ");
       }
       rows.push({ k: "allowed", entry: addr(e.entry), note, bad: a?.error, until: e.until ? "until " + date(e.until) : "always",
@@ -108,7 +108,7 @@ export default async function never(main, r) {
           "/api/v1/allow?network=" + encodeURIComponent(e.entry), "Removed " + addr(e.entry)) : null });
     } else if (e.kind === "home") {
       const h = homes.get(e.entry) || {};
-      const look = h.error ? "lookup failing: " + h.error : h.lastOK ? "checked " + ago(h.lastOK) + " ago" : "not looked up yet";
+      const look = h.error ? "lookup failing: " + h.error : h.lastOK ? "checked " + agoText(h.lastOK) : "not looked up yet";
       rows.push({ k: "home", entry: (e.addrs || []).map(addr).join(", ") || e.entry, note: e.entry + ", your home name, followed; " + look, bad: h.error, until: "while it points here" });
     } else if (e.kind === "person") {
       rows.push({ k: "person", entry: addr(e.entry), note: e.note, until: e.until ? "until " + date(e.until) : "",
@@ -177,5 +177,5 @@ export default async function never(main, r) {
       onRows: async (v) => { await setPref("rowsNever", v); const n = new URLSearchParams(q); n.delete("page"); go("never", n); } }));
   }
   const reserved = nb.entries.filter((e) => e.kind === "reserved").length;
-  box.replaceChildren(filters, list, reserved ? el("p", { class: "small muted" }, "Private and reserved ranges (" + num(reserved) + ") are never banned either.") : null);
+  box.replaceChildren(filters, list, reserved ? el("p", { class: "small muted" }, "Private and reserved ranges (" + num(reserved) + ") are never banned either.") : "");
 }

@@ -2,19 +2,20 @@ package engine
 
 import (
 	"fmt"
-	"net/netip"
 	"strings"
 
 	"bouncer/detect"
-	"bouncer/event"
 	"bouncer/store"
 	"bouncer/triage"
 	"bouncer/verdict"
 )
 
-// verdictInput gathers the signs the new engine weighs about a network.
-func (e *Engine) verdictInput(st store.Settings, network string, ev []verdict.Evidence, evs []detect.Stored, now int64) verdict.Input {
-	in := verdict.Input{Evidence: ev, Weight: st.BotSigns, Reviewing: e.St.Reviewing(network)}
+// verdictInput gathers the signs the engine weighs about a network. What a rule
+// counts is no sign as well: it would count twice.
+func (e *Engine) verdictInput(st store.Settings, network string, ev []verdict.Evidence, now int64) verdict.Input {
+	in := verdict.Input{Evidence: ev, Weight: st.BotSigns}
+	step, secs := e.nextStep(network, st, now)
+	in.Step, in.Long = step, secs >= 86400
 	p, err := detect.ParsePrefix(network)
 	if err != nil {
 		return in
@@ -32,9 +33,8 @@ func (e *Engine) verdictInput(st store.Settings, network string, ev []verdict.Ev
 	if e.Owner != nil {
 		owner = e.Owner(addr)
 	}
-	in.Hosting = e.hosting(addr)
 	in.Research = triage.Research(owner)
-	if in.Hosting {
+	if e.hosting(addr) {
 		in.Bot = append(in.Bot, "hosting network")
 	}
 	if in.Research {
@@ -64,34 +64,26 @@ func (e *Engine) verdictInput(st store.Settings, network string, ev []verdict.Ev
 		case pr.Answered >= 3 && pr.Assets > 0:
 			in.Weak = append(in.Weak, fmt.Sprintf("got %d answers from your sites, page assets too", pr.Answered))
 		}
-		var proto []string // one fact, one sign (plain http is never HTTP/2), as Triage had it
-		if pr.Requests >= 3 && pr.H2 == 0 {
+		// on the owner's sites only, and one fact is one sign: plain http is never HTTP/2
+		var proto []string
+		if pr.Own >= 3 && pr.OwnH2 == 0 {
 			proto = append(proto, "never HTTP/2")
 		}
-		if pr.Requests >= 3 && pr.Plain == pr.Requests {
+		if pr.Own >= 3 && pr.OwnPlain == pr.Own {
 			proto = append(proto, "plain http only")
 		}
 		if len(proto) > 0 {
 			in.Bot = append(in.Bot, strings.Join(proto, ", "))
 		}
-		if pr.BotUA > 0 {
+		if pr.BotUA > 0 && pr.BrowserUA == 0 { // a phone fetches link previews under a crawler's name
 			in.Bot = append(in.Bot, "a crawler or tool User-Agent")
+		}
+		if pr.FakeUA > 0 && pr.FakeUA == pr.Requests-pr.NoUA { // every name it sent
+			in.Bot = append(in.Bot, "a fake browser name")
 		}
 		if pr.Requests > 0 && pr.NoUA == pr.Requests {
 			in.Bot = append(in.Bot, "no User-Agent")
 		}
-	}
-	names := map[string]bool{}
-	for _, x := range evs {
-		if x.Kind != event.NoHost || x.Time < now-3600 || !triage.Own(x.Detail, st.OwnDomains) {
-			continue
-		}
-		if a, err := netip.ParseAddr(x.IP); err == nil && p.Contains(a.Unmap()) {
-			names[x.Detail] = true
-		}
-	}
-	if len(names) >= 3 {
-		in.Bot = append(in.Bot, fmt.Sprintf("asked for %d unknown names under your domains", len(names)))
 	}
 	return in
 }

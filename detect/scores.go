@@ -18,57 +18,84 @@ type Score struct {
 }
 
 // CertainRules: one hit is proof (the new engine's certain evidence).
-var CertainRules = map[string]bool{"probe": true, "exploit": true, "trap": true, "trapname": true, "sshuser": true, "range": true, "stray": true}
+var CertainRules = map[string]bool{"probe": true, "exploit": true, "agent": true, "trap": true, "trapname": true, "sshuser": true, "range": true, "stray": true}
+
+// count is what one rule counts of an address's events.
+type count struct {
+	rule, setting string
+	evs           []Stored
+	win           int64                          // seconds
+	need          int                            // the count that is enough
+	key           func(Stored) string            // nil: every event counts; else the different keys do
+	accept        func(served, n int) bool       // must also hold, for the answers in the same stretch; nil: none
+	reason        func(w []Stored, n int) string // says it in the rule's own sentence
+}
 
 // score counts a rule's events in its busiest window among the events kept
 // (the latest of equals), as the rules did: a burst from before a restart
-// still counts. A stretch its accept turns down doesn't count.
-// reason says it in the rule's own sentence, from the window and its count.
-func (e *evaluator) score(k netip.Prefix, rule, setting string, evs []Stored, win int64, need int, key func(Stored) string, accept func([]Stored) bool, reason func([]Stored, int) string) {
-	if covers(e.active, k) {
+// still counts. A stretch its accept turns down doesn't count. With a key the
+// evidence is the first event of each. What adds up starts over when a ban
+// ended, at the time ended.
+func (e *evaluator) score(k netip.Prefix, ended int64, c count) {
+	if CertainRules[c.rule] {
+		ended = 0
+	} else if covers(e.active, k) {
 		return
 	}
 	var sorted []Stored
-	for _, ev := range evs {
-		if ev.Time <= e.in.Now {
+	for _, ev := range c.evs {
+		if ev.Time <= e.in.Now && ev.Time > ended {
 			sorted = append(sorted, ev)
 		}
 	}
 	slices.SortStableFunc(sorted, func(a, b Stored) int { return cmp.Compare(a.Time, b.Time) })
-	keys := map[string]int{}
+	var keys []string
+	if c.key != nil {
+		for _, ev := range sorted {
+			keys = append(keys, c.key(ev))
+		}
+	}
+	have := map[string]int{}
 	n, from, to := 0, 0, -1
 	for i, j := 0, 0; j < len(sorted); j++ {
-		if key != nil {
-			keys[key(sorted[j])]++
+		if keys != nil {
+			have[keys[j]]++
 		}
-		for sorted[i].Time < sorted[j].Time-win {
-			if key != nil {
-				if kk := key(sorted[i]); keys[kk] == 1 {
-					delete(keys, kk)
-				} else {
-					keys[kk]--
-				}
+		for ; sorted[i].Time < sorted[j].Time-c.win; i++ {
+			if keys == nil {
+				continue
 			}
-			i++
+			if have[keys[i]]--; have[keys[i]] == 0 {
+				delete(have, keys[i])
+			}
 		}
-		c := j - i + 1
-		if key != nil {
-			c = len(keys)
+		now := j - i + 1
+		if keys != nil {
+			now = len(have)
 		}
-		if c >= n {
-			n, from, to = c, i, j
+		if now >= n {
+			n, from, to = now, i, j
 		}
+	}
+	if n == 0 {
+		return
 	}
 	w := sorted[from : to+1]
-	if rule == "multi" && n < 2 { // one kind is no mix of kinds: its own rule counts it
-		return
+	if c.accept != nil && e.in.Served != nil && n >= c.need {
+		if last := w[len(w)-1].Time; !c.accept(e.in.Served(k, last-c.win+1, last), n) {
+			return
+		}
 	}
-	if n == 0 || accept != nil && n >= need && !accept(w) {
-		return
+	var ids []int64
+	noted := map[string]bool{}
+	for i, ev := range w {
+		if keys != nil {
+			if noted[keys[from+i]] {
+				continue
+			}
+			noted[keys[from+i]] = true
+		}
+		ids = append(ids, ev.ID)
 	}
-	ids := make([]int64, len(w))
-	for i, x := range w {
-		ids[i] = x.ID
-	}
-	*e.scores = append(*e.scores, Score{Network: k.String(), Rule: rule, Setting: setting, Count: n, Need: need, Reason: reason(w, n), EvidenceIDs: ids})
+	*e.scores = append(*e.scores, Score{Network: k.String(), Rule: c.rule, Setting: c.setting, Count: n, Need: c.need, Reason: c.reason(w, n), EvidenceIDs: ids})
 }

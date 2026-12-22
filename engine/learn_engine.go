@@ -83,7 +83,15 @@ func (e *Engine) Learn() error {
 			evidence[ev.ID] = ev.Detail
 		}
 	}
-	s := Suggest(LearnInput{Events: evs, Bans: bans, Probe: st.ProbePaths, Ignore: st.WebIgnore, Never: never,
+	ns, err := e.St.Normals()
+	if err != nil {
+		return err
+	}
+	var normal []string
+	for _, n := range ns {
+		normal = append(normal, n.Page)
+	}
+	s := Suggest(LearnInput{Events: evs, Bans: bans, Probe: st.ProbePaths, Ignore: st.WebIgnore, Never: never, Normal: normal,
 		Answered: e.Paths.Snapshot().Covers, Learned: learnedAll, Evidence: evidence})
 	if st.LearnAuto {
 		var picks []Suggestion
@@ -111,6 +119,8 @@ func (e *Engine) addPatterns(picks []Suggestion, now int64, auto bool) ([]string
 	if len(picks) == 0 {
 		return nil, nil
 	}
+	e.lessons.Lock() // both change the probe list
+	defer e.lessons.Unlock()
 	st, err := e.St.Settings()
 	if err != nil {
 		return nil, err

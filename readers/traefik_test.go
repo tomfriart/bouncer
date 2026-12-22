@@ -403,11 +403,11 @@ func TestTraefikOddMethod(t *testing.T) {
 // learned probe patterns must never cover them.
 func TestTraefikAnswered(t *testing.T) {
 	var got []string
-	r := WebRules{Answered: func(p, ip string, at int64) { got = append(got, p) }}
+	r := WebRules{Answered: func(host, p, ip string, at int64) { got = append(got, host+p) }}
 	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":200,"RequestPath":"/API/Health?x=1"}`, r)
 	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":404,"RequestPath":"/missing"}`, r)
 	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"b.example.com","RouterName":"","DownstreamStatus":200,"RequestPath":"/nosite"}`, r)
-	if strings.Join(got, ",") != "/api/health" {
+	if strings.Join(got, ",") != "a.example.com/api/health" {
 		t.Fatalf("%q", got)
 	}
 }
@@ -416,10 +416,10 @@ func TestTraefikAnswered(t *testing.T) {
 // recorded as answered: there are too many and they would push out the rest.
 func TestTraefikAnsweredSkipsIgnored(t *testing.T) {
 	var got []string
-	r := WebRules{Ignore: []string{"/remote.php"}, Answered: func(p, ip string, at int64) { got = append(got, p) }}
+	r := WebRules{Ignore: []string{"/remote.php"}, Answered: func(host, p, ip string, at int64) { got = append(got, host+p) }}
 	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":207,"RequestPath":"/remote.php/dav/files/x"}`, r)
 	ParseTraefik(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":200,"RequestPath":"/index.php"}`, r)
-	if strings.Join(got, ",") != "/index.php" {
+	if strings.Join(got, ",") != "a.example.com/index.php" {
 		t.Fatalf("%q", got)
 	}
 }
@@ -486,5 +486,34 @@ func TestTraefikRequestHook(t *testing.T) {
 	}
 	if b.Site || b.Answered || b.Login != "" || b.Proto != "HTTP/1.1" || b.Scheme != "http" || b.UA != "" || b.Path != "/admin/index.html" {
 		t.Fatalf("b %+v", b)
+	}
+}
+
+// Only an accepted password is a login: an app that sends every visitor on to
+// a login page answers 302 to anything, and anyone could look logged in.
+func TestRedirectIsNoLogin(t *testing.T) {
+	var got []Request
+	r := WebRules{Request: func(q Request) { got = append(got, q) }}
+	for _, status := range []string{"302", "307", "304", "401", "200", "201"} {
+		ParseTraefik(`{"ClientAddr":"203.0.113.5:4242","RequestHost":"app.example.com","RequestPath":"/Users/AuthenticateByName","RequestMethod":"POST","RouterName":"app@docker","DownstreamStatus":`+status+`,"StartUTC":"2026-12-20T10:00:00Z"}`, r)
+	}
+	var logins []string
+	for _, q := range got {
+		logins = append(logins, q.Login)
+	}
+	if strings.Join(logins, ",") != ",,,,Jellyfin,Jellyfin" {
+		t.Fatalf("logins %q", logins)
+	}
+}
+
+// Traefik's own router answers for any name: the request says so.
+func TestInternalRouter(t *testing.T) {
+	var got Request
+	r := WebRules{Request: func(q Request) { got = q }}
+	for router, internal := range map[string]bool{"web-to-websecure@internal": true, "acme-http@internal": true, "app@docker": false} {
+		ParseTraefik(`{"ClientAddr":"203.0.113.5:4242","RequestHost":"192.0.2.1","RequestPath":"/","RequestMethod":"GET","RouterName":"`+router+`","DownstreamStatus":308,"StartUTC":"2026-12-20T10:00:00Z"}`, r)
+		if got.Internal != internal {
+			t.Errorf("%s: internal %v", router, got.Internal)
+		}
 	}
 }

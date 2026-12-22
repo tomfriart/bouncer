@@ -3,7 +3,7 @@
 # separate file: not a service in Pangolin's docker-compose.yml.
 services:
   bouncer:
-    image: ghcr.io/tomfriart/bouncer:0.8
+    image: ghcr.io/tomfriart/bouncer:0.28
     container_name: bouncer
     restart: unless-stopped
     # host network: bouncer sees real client addresses and manages the host's firewall
@@ -23,7 +23,7 @@ services:
       PROTECT: home.example.net
       # for scripts using the API (docs/api.md); the page doesn't need it
       # API_TOKEN: change-me-to-a-long-random-string
-      # bouncer finds the ports in use by itself (Settings, Services). OPEN_PORTS
+      # bouncer finds the ports in use by itself (the Services page). OPEN_PORTS
       # from 0.1, when set, becomes one service on the first start.
       # OPEN_PORTS: 22/tcp,80/tcp,443/tcp
       # the ports sshd and Traefik answer on, to check that they run (22 and 443)

@@ -13,7 +13,8 @@ const addrRe = `([0-9A-Fa-f:.]+)`
 
 // tailRe ends a rule at the address sshd appends itself: the user name before it
 // is the client's and may hold anything, "from 192.0.2.1 port 1" included.
-const tailRe = ` port \d+(?: ssh2)?(?: \[preauth\])?\s*$`
+// The port comes right after the address in every rule.
+const tailRe = ` port (\d+)(?: ssh2)?(?: \[preauth\])?\s*$`
 
 var (
 	reSSHProg = regexp.MustCompile(`\ssshd(?:-session)?\[\d+\]: `)
@@ -29,10 +30,12 @@ var (
 		{regexp.MustCompile(`^Connection closed by (authenticating|invalid) user (.*) ` + addrRe + tailRe), 1, 2, 3, ""},
 		{regexp.MustCompile(`^Disconnected from (authenticating|invalid) user (.*) ` + addrRe + tailRe), 1, 2, 3, ""},
 		{regexp.MustCompile(`^error: maximum authentication attempts exceeded for (invalid user )?(.*) from ` + addrRe + tailRe), 1, 2, 3, ""},
-		{regexp.MustCompile(`^Unable to negotiate with ` + addrRe + ` port`), 0, 0, 1, "negotiate"},
-		{regexp.MustCompile(`^banner exchange: Connection from ` + addrRe + ` port \d+: invalid format`), 0, 0, 1, "banner"},
+		{regexp.MustCompile(`^Unable to negotiate with ` + addrRe + ` port (\d+)`), 0, 0, 1, "negotiate"},
+		{regexp.MustCompile(`^banner exchange: Connection from ` + addrRe + ` port (\d+): invalid format`), 0, 0, 1, "banner"},
 		{regexp.MustCompile(`^Bad protocol version identification .* from ` + addrRe + tailRe), 0, 0, 1, "bad protocol"},
 	}
+	// a refused key is no try: an SSH agent offers all it has
+	rePassword = regexp.MustCompile(`^Failed (?:password|keyboard-interactive/pam) for `)
 	// a public key login ends with the key type and fingerprint, written by sshd
 	reAccepted = regexp.MustCompile(`^Accepted (?:password|publickey|keyboard-interactive/pam) for (.+) from ` + addrRe + ` port \d+(?: ssh2)?(?:: [A-Z0-9-]+(?:-CERT)? SHA256:[A-Za-z0-9+/=]+(?: ID .*)?)?\s*$`)
 )
@@ -72,7 +75,7 @@ func ParseSSH(line string, now time.Time) (event.Event, bool) {
 			}
 		}
 		return event.Event{Time: logTime(line[:loc[0]], now), Kind: event.SSH, IP: a.Unmap().String(),
-			Detail: detail, Source: "sshd", Raw: event.Clean(line)}, true
+			Detail: detail, Source: "sshd", Raw: event.Clean(line), Conn: m[r.addr+1], Tried: rePassword.MatchString(msg)}, true
 	}
 	return event.Event{}, false
 }

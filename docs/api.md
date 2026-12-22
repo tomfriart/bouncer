@@ -131,19 +131,22 @@ logs a new event. 404 when it isn't in the list.
 
 `{"mode", "open": [...], "log": [...], "counts": {"bot", "person", "unsure"}, "since", "people": [...], "wrongBans": {rule: n}}`.
 `open`: reviews waiting for a decision, with `network`, `created`, `rule`, `reason`, `why`, `evidence`,
-`signs` (`verdict`, `why`, `personSigns`, `botSigns`), `country`, `owner`, `hosting` and `requests`
-(`time`, `host`, `path`, `method`, `status`, `proto`, `ua`). `log`: Triage's verdicts of the last 7 days
+`signs` (`verdict`, `why`, `personSigns`, of which the first `strong` are strong, `botSigns`, `score`, `certain`, and `wait`: false when
+nothing is banned until you decide; reviews from before 0.28 lack `strong`, `score`, `certain` and `wait`), `country`, `owner`, `hosting`, `requests`
+(`time`, `host`, `path`, `method`, `status`, `proto`, `ua`), `soFar` (the bans it had on uncertain evidence, in minutes: `[1, 5, 10]`)
+and `nextMinutes` (the ban your `ban` gives; 0: for good). `log`: Triage's verdicts of the last 7 days
 newest first. `people`: addresses marked as people (`network`,
 `why`, `until`). `wrongBans`: wrong bans per rule in the last 90 days.
 
 ### `POST /api/v1/review`
 
-`{"network": "203.0.113.5/32", "decision": "ban" | "person"}`. 404 when the address has no open review.
+`{"network": "203.0.113.5/32", "decision": "ban" | "person"}`. `ban` bans it for `nextMinutes`; `person` lifts the short ban it
+waits in, marks the address as a person for 90 days, and what it asked for stops counting. 404 when the address has no open review.
 
 ### `POST /api/v1/bans/wrong`
 
-`{"network": "203.0.113.5/32"}`: unbans, marks the address as a person for 90 days and counts a wrong
-ban for its rule. 404 when it isn't banned.
+`{"network": "203.0.113.5/32"}`: "yes, a person". Unbans, marks the address as a person for 90 days, counts a wrong ban for
+its rule, and what it asked for stops counting. Also for a ban that ended less than 30 days ago. 404 when there is none.
 
 ### `DELETE /api/v1/people?network=203.0.113.5/32`
 
@@ -169,11 +172,20 @@ One ban with its `evidence`, `events` and `decisions`.
 
 ### `GET /api/v1/address?network=203.0.113.5&offset=0&limit=25`
 
-Everything about one address or range: `network`, `country`, `owner`, `hosting`, `case` (its record: `state`, `score`,
-`strikes`…), `history` (newest first), `ban`, `decisions`, `blocked`, `protected`, `note` (yours; a banned address's ban note until you write one), `judgement` (the new engine's last
-weighing, or null: `evidence`, `bot`, `strong`, `weak`, `result`, `score`, `why`), `never` (`listed`, `kind`, `why`),
-`range` (its /24 or /64: `network`, `banned`, `need`), `coveredBy` (the banned range a single address lies in, or
-"") and `events`: one page of its log lines (`q`, `hours`).
+Everything about one address or range:
+
+- `network`, `country`, `owner`, `hosting`, `blocked`, `protected`, `decisions`
+- `case`: its record (`state`, `score`, `strikes`…)
+- `history`, newest first: `at`, `from`, `to`, `reason` like `2nd time: 5 minutes`, `by`: `bouncer` or `you`
+- `ban`, and `length` when it rests on uncertain evidence (else null): `step` (1: the first time), `minutes`, `next` (the
+  minutes of the one after it) and `waiting` (each new try gets ten minutes until you decide in Review). 0 minutes: for good
+- `judgement`: how the engine weighed it. While it is banned, what led to that; else the last round's. Null when nothing
+  was weighed. `evidence`, `bot`, `strong`, `weak`, `result`, `score`, `certain`, `why`, and `wait`: it goes to Review and gets
+  ten minutes meanwhile
+- `note`: yours; a banned address's ban note until you write one
+- `never`: `listed`, `kind`, `why`
+- `range`: its /24 or /64 (`network`, `banned`, `need`); `coveredBy`: the banned range a single address lies in, or ""
+- `events`: one page of its log lines (`q`, `hours`)
 
 ### `PUT /api/v1/address/note`
 
@@ -195,12 +207,12 @@ Same body: changes the end date or the note of an active ban.
 
 ### `DELETE /api/v1/bans?network=203.0.113.5/32`
 
-Lifts a ban. `404` when it isn't banned.
+Lifts a ban. bouncer learns nothing from it: for a person, use `POST /bans/wrong`. `404` when it isn't banned.
 
 ### `POST /api/v1/bans/unban`
 
 `{"networks": ["203.0.113.5", "198.51.100.0/24"]}` lifts several bans at once (at most 20000), in one
-table update; their ban lengths start over. Answers `{"unbanned": 1, "missing": 1}`: `missing` counts
+table update; their strikes start over. Answers `{"unbanned": 1, "missing": 1}`: `missing` counts
 those that weren't banned.
 
 ### `GET /api/v1/bans/export`
@@ -226,6 +238,31 @@ keeps the later end. Applying is one transaction: all of it or nothing.
 (worked out every 10 minutes), and the last ones added by themselves (`learnAuto`). POST
 `{"pattern": "/env.js", "action": "add"}` puts a suggestion on the probe list; `"action": "never"` keeps it from being
 suggested again. 404 when it isn't suggested.
+
+## What it learned
+
+### `GET /api/v1/learned`
+
+What bouncer learned from people, once a night at 04:00 and from your "yes, a person":
+
+```json
+{"limits": [{"rule": "nohost", "yours": 20, "seconds": 3600, "now": 5, "most": 2, "days": 41, "held": false}],
+ "normal": [{"host": "chat.example.com", "page": "/api/ios/config", "who": "home", "added": 1797600000, "used": 1797700000}],
+ "patterns": [{"pattern": "/config.js", "page": "/config.json", "host": "chat.example.com", "who": "login", "at": 1797600000, "back": false}],
+ "changes": [{"at": 1797600000, "rule": "nohost", "was": 6, "now": 5, "most": 2, "undone": false}]}
+```
+
+`limits`: per rule that learns (`nohost`, `nohostOwn`, `web`, `burst`; those that are off are left out) your count (`yours`), the one in
+force (`now`), the most a person did in that time and the days that shows; `held`: you undid it. `normal`: requests your people make that your
+sites refuse, the last used first; they count against nobody. `patterns`: probe patterns bouncer dropped, as a person asked for `page`.
+`who` says what showed that it was a person: `home`, `allowed`, `login` or `you`. `changes`: 30 days, newest first; `undone`: by you.
+
+### `POST /api/v1/learned`
+
+`{"action": "undo", "rule": "nohost"}` brings your count back and holds it; `"learn"` lets it learn again.
+`{"action": "forget", "host": "chat.example.com", "page": "/api/ios/config"}` takes a request off the list, and
+`{"action": "back", "pattern": "/config.js"}` puts a pattern back on the probe list, both for good. Answers what `GET` does. 404 when
+there is no such thing.
 
 ## Allowlist
 
@@ -318,9 +355,10 @@ exempt them from country blocking?". `exempt: false` keeps country blocking on t
 
 All rule settings. Each rule is `{"count": n, "minutes": m}`; count 0 turns it off:
 `scanPorts`, `scanEvents`, `ssh`, `probe`, `web`, `login`, `trap`, `nohost`, `exploit`,
-`agent`, `sshUser`, `multi`, `nohostOwn` (unknown names under `ownDomains`), `trapName` (requests for `trapNames`). `burst` is `{"count": 10, "seconds": 2}` (2–1000 within 1–60 seconds, 0 off). `learnAuto` (false): add suggested probe patterns by themselves. Lists: `ownDomains`, `trapNames` (names or `*.name`), `probePaths`, `webIgnore`, `trapPorts`, `catchAll`,
+`agent`, `sshUser`, `nohostOwn` (unknown names under `ownDomains`), `trapName` (requests for `trapNames`). `burst` is `{"count": 10, "seconds": 2}` (2–1000 within 1–60 seconds, 0 off). `learnAuto` (false): add suggested probe patterns by themselves. Lists: `ownDomains`, `trapNames` (names or `*.name`), `probePaths`, `webIgnore`, `trapPorts`, `catchAll`,
 `exploits`, `agents`, `sshUsers`, `webCodes`, `protect`, `countries`. `countryMode`: `block` (drop the countries) or `allow` (drop every other country). Others: `dryRun`,
-`rangeIPs`, `rangeDays`, `escalate`, `firstDays`, `secondDays`, `scanRate`, `scanBurst`. `rulesOff`: the rules switched off,
+`rangeIPs`, `rangeDays`, `escalate`, `firstDays`, `secondDays`, `homeFirstDays`, `homeSecondDays`, `scanRate`, `scanBurst`. `unsureMinutes` (`[1, 5, 10, 1440, 4320, 43200]`): how long the six bans on uncertain evidence last.
+`learnLimits` (true): adjust the counts of unknown names, error answers and bursts every night; false leaves them as they are. `rulesOff`: the rules switched off,
 by setting name (`scanPorts` … `trapName`, `burst` and `range`); they keep their numbers. `botSigns`: how much each
 bot sign weighs in the new engine, `less` (×1.25 each, ×2 at most), `normal` (×1.5, ×3; the default) or `more` (×1.75, ×3.5).
 
@@ -337,8 +375,7 @@ what a newer version changed (an update never changes saved settings).
 
 ### `PUT /api/v1/settings`
 
-Send the fields to change; the others keep their value. Checked: `ssh`, `web`, `login` and
-`multi` need a count of at least 2; `trapPorts` like `23/tcp` or `8000-8010/tcp`; `webCodes`
+Send the fields to change; the others keep their value. Checked: `ssh`, `web` and `login` need a count of at least 2; `unsureMinutes` six numbers, none lower than the one before; `trapPorts` like `23/tcp` or `8000-8010/tcp`; `webCodes`
 100–599; `scanRate` 1–1000 and `scanBurst` from the rate to 5000; `protect` addresses,
 networks or host names; `countries` ISO codes (`NL`); `countryMode` `block` or `allow`; `rulesOff` known rule names only. Answers
 `{"settings": {...}, "banned": n, "warning": "..."}`.

@@ -49,9 +49,10 @@ func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, g *geo.
 	mux := http.NewServeMux()
 	sub, _ := fs.Sub(static, "static")
 	mux.Handle("GET /", http.FileServerFS(sub))
-	newPage := func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/", http.StatusMovedPermanently) } // the page was at /new/ in 0.25 and 0.26
-	mux.HandleFunc("GET /new", newPage)
-	mux.HandleFunc("GET /new/{rest...}", newPage)
+	for _, p := range []string{"/new", "/old"} { // the page was at /new/ in 0.25 and 0.26, the one before it at /old/ in 0.27
+		mux.Handle("GET "+p, http.RedirectHandler("/", http.StatusMovedPermanently))
+		mux.Handle("GET "+p+"/", http.RedirectHandler("/", http.StatusMovedPermanently))
+	}
 	mux.HandleFunc("GET /api/v1/summary", s.summary)
 	mux.HandleFunc("GET /api/v1/health", s.health)
 	mux.HandleFunc("GET /api/v1/off", s.offReport)
@@ -76,6 +77,8 @@ func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, g *geo.
 	mux.HandleFunc("POST /api/v1/bans/import", s.importBans)
 	mux.HandleFunc("GET /api/v1/suggestions", s.suggestions)
 	mux.HandleFunc("POST /api/v1/suggestions", s.actOnSuggestion)
+	mux.HandleFunc("GET /api/v1/learned", s.learned)
+	mux.HandleFunc("POST /api/v1/learned", s.undoLearned)
 	mux.HandleFunc("GET /api/v1/allow", s.listAllow)
 	mux.HandleFunc("GET /api/v1/neverban", s.neverBan)
 	mux.HandleFunc("GET /api/v1/modes", s.listModes)

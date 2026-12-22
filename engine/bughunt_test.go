@@ -17,10 +17,10 @@ import (
 func TestHTTPOneSign(t *testing.T) {
 	v := triageSetup(t, "")
 	for i := 0; i < 3; i++ {
-		v.e.Triage.Saw(readers.Request{IP: "198.51.100.30", Host: "app.example.org", Path: "/", Status: 404, Scheme: "http", Proto: "HTTP/1.1", UA: "Mozilla/5.0", Time: v.now - int64(10-i)})
+		v.e.Triage.Saw(readers.Request{IP: "198.51.100.30", Host: "app.example.org", Path: "/", Status: 404, Scheme: "http", Proto: "HTTP/1.1", UA: iPhone, Site: true, Time: v.now - int64(10-i)})
 	}
 	st, _ := v.st.Settings()
-	in := v.e.verdictInput(st, "198.51.100.30/32", []verdict.Evidence{{Rule: "web", Count: 1, Need: 1}}, nil, v.now)
+	in := v.e.verdictInput(st, "198.51.100.30/32", []verdict.Evidence{{Rule: "web", Count: 1, Need: 1}}, v.now)
 	n := 0
 	for _, b := range in.Bot {
 		if strings.Contains(b, "HTTP/2") || strings.Contains(b, "plain http") {

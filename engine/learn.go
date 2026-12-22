@@ -25,8 +25,8 @@ const (
 )
 
 // strongRules are the rules whose bans mark an address as a scanner. Rules on
-// errors, unknown names, bursts, ranges and several kinds are left out: a
-// learned pattern must rest on clear attacks, never on what it bans itself.
+// errors, unknown names, bursts and ranges are left out: a learned pattern must
+// rest on clear attacks, never on what it bans itself.
 var strongRules = map[string]bool{"probe": true, "exploit": true, "agent": true, "trap": true, "trapname": true,
 	"ssh": true, "sshuser": true, "scan": true}
 
@@ -46,6 +46,7 @@ type LearnInput struct {
 	Probe  []string        // the probe list: what it matches needs no suggestion
 	Ignore []string        // the web ignore list
 	Never  []string        // patterns the owner said never to suggest
+	Normal []string        // pages on the "Normal here" list
 	// Answered says whether a site answered a path that starts with p, or
 	// one in a folder p lies in (PathIndex.Covers)
 	Answered func(p string) bool
@@ -190,7 +191,7 @@ func Suggest(in LearnInput) []Suggestion {
 			s.good = true
 		}
 	}
-	var goodPaths []string // sorted, to find those starting with a pattern
+	goodPaths := slices.Clone(in.Normal) // sorted, to find those starting with a pattern
 	for p, s := range paths {
 		if s.good {
 			goodPaths = append(goodPaths, p)

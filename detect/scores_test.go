@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"fmt"
 	"testing"
 
 	"bouncer/event"
@@ -44,24 +45,42 @@ func TestScores(t *testing.T) {
 	}
 }
 
-// Multi counts different kinds of attack: one kind is none of it.
-func TestScoresMultiNeedsTwoKinds(t *testing.T) {
-	var b evb
-	b.add(now-10, event.NoHost, "203.0.113.5", "192.0.2.1")          // one kind
-	b.add(now-20, event.NoHost, "198.51.100.7", "192.0.2.1")         // two kinds
-	b.add(now-10, event.Exploit, "198.51.100.7", "/?q=${jndi:ldap}") // the second
-	got := Scores(Input{Now: now, Events: b.evs, Settings: DefaultSettings})
-	for _, s := range got {
-		if s.Rule != "multi" {
-			continue
-		}
-		switch s.Network {
-		case "203.0.113.5/32":
-			t.Errorf("one kind scored as multi: %+v", s)
-		case "198.51.100.7/32":
-			if s.Count != 2 || s.Reason != "2 different kinds of attack within 60 minutes: unknown site names, exploit strings" {
-				t.Errorf("multi %+v", s)
+// The reason says what people here do, once that is known.
+func TestReasonNamesTheMost(t *testing.T) {
+	st := DefaultSettings
+	st.OwnDomains, st.NoHostOwn = []string{"example.com"}, Threshold{5, 10}
+	var evs []Stored
+	for i := 0; i < 6; i++ {
+		host := fmt.Sprintf("old%d.example.com", i)
+		evs = append(evs, Stored{ID: int64(i + 1), Event: event.Event{Time: 1000 + int64(i), Kind: event.NoHost, IP: "203.0.113.5", Detail: host, Host: host, Page: "/"}})
+	}
+	for _, c := range []struct {
+		most map[string]int
+		want string
+	}{
+		{nil, "6 different unknown names under your domains within 10 minutes"},
+		{map[string]int{"nohost": 1}, "6 different unknown names under your domains within 10 minutes"},
+		{map[string]int{"nohostOwn": 2}, "6 different unknown names under your domains within 10 minutes; no person here ever did more than 2"},
+		{map[string]int{"nohostOwn": 0}, "6 different unknown names under your domains within 10 minutes; no person here ever did that"},
+		{map[string]int{"nohostOwn": 6}, "6 different unknown names under your domains within 10 minutes"},
+	} {
+		got := ""
+		for _, s := range Scores(Input{Now: 1100, Events: evs, Settings: st, Most: c.most}) {
+			if s.Rule == "owndomain" {
+				got = s.Reason
 			}
+		}
+		if got != c.want {
+			t.Errorf("%v:\n%s\n%s", c.most, got, c.want)
+		}
+	}
+	evs = evs[:0]
+	for i := 0; i < 12; i++ {
+		evs = append(evs, Stored{ID: int64(i + 1), Event: event.Event{Time: 1000, Kind: event.Web, IP: "203.0.113.5", Detail: "404 /x", Host: "www.example.com", Page: fmt.Sprintf("/p/%c", 'a'+i)}})
+	}
+	for _, s := range Scores(Input{Now: 1100, Events: evs, Settings: st, Most: map[string]int{"burst": 5, "web": 12}}) {
+		if s.Rule == "burst" && s.Reason != "12 different refused requests within 2 seconds; no person here ever did more than 5" || s.Rule == "web" && s.Reason != "12 different refused pages within 10 minutes" {
+			t.Errorf("%s: %s", s.Rule, s.Reason)
 		}
 	}
 }

@@ -28,6 +28,10 @@ func (b *evb) burst(n int, step int64, k event.Kind, ip string, detail func(i in
 
 func same(s string) func(int) string { return func(int) string { return s } }
 
+// a different refused page, and a different unknown name, each time
+func pages(i int) string { return fmt.Sprintf("404 /page%d", i) }
+func names(i int) string { return fmt.Sprintf("n%d.example.net", i) }
+
 func eval(t *testing.T, evs []Stored, bans []BanInfo, mod func(*Settings)) []Decision {
 	t.Helper()
 	st := DefaultSettings
@@ -107,12 +111,12 @@ func TestProbe(t *testing.T) {
 
 func TestWeb(t *testing.T) {
 	var b evb
-	b.burst(40, 10, event.Web, "203.0.113.8", same("404 /x"))
-	if d := one(t, eval(t, b.evs, nil, nil), "203.0.113.8/32", "web"); d.Reason != "40 refused web requests within 10 minutes" {
+	b.burst(40, 10, event.Web, "203.0.113.8", pages)
+	if d := one(t, eval(t, b.evs, nil, nil), "203.0.113.8/32", "web"); d.Reason != "40 different refused pages within 10 minutes" {
 		t.Fatalf("reason %q", d.Reason)
 	}
 	var below evb
-	below.burst(39, 10, event.Web, "203.0.113.8", same("404 /x"))
+	below.burst(39, 10, event.Web, "203.0.113.8", pages)
 	if ds := eval(t, below.evs, nil, nil); len(ds) != 0 {
 		t.Fatalf("got %+v", ds)
 	}
@@ -273,7 +277,7 @@ func evalServed(evs []Stored, served func(netip.Prefix, int64, int64) int) []Dec
 // nothing but refusals.
 func TestWebNeedsMostlyRefused(t *testing.T) {
 	var b evb
-	b.burst(40, 10, event.Web, "203.0.113.8", same("404 /media/providers"))
+	b.burst(40, 10, event.Web, "203.0.113.8", pages)
 	var times []int64
 	for i := int64(0); i < 100; i++ {
 		times = append(times, now-i*3)
@@ -286,7 +290,7 @@ func TestWebNeedsMostlyRefused(t *testing.T) {
 		t.Fatalf("half refused was banned: %+v", ds)
 	}
 	d := one(t, evalServed(b.evs, servedAt(map[string][]int64{"203.0.113.8/32": times[:39]})), "203.0.113.8/32", "web")
-	if d.Reason != "40 refused web requests within 10 minutes" {
+	if d.Reason != "40 different refused pages within 10 minutes" {
 		t.Fatalf("reason %q", d.Reason)
 	}
 }
@@ -295,7 +299,7 @@ func TestWebNeedsMostlyRefused(t *testing.T) {
 // mostly refused still bans.
 func TestWebServedWindow(t *testing.T) {
 	var b evb
-	b.burst(40, 10, event.Web, "203.0.113.8", same("404 /x"))
+	b.burst(40, 10, event.Web, "203.0.113.8", pages)
 	old := make([]int64, 500)
 	for i := range old {
 		old[i] = now - 3600 - int64(i)
@@ -305,10 +309,10 @@ func TestWebServedWindow(t *testing.T) {
 	// answered while the first 40 refusals came, then 45 more refusals alone
 	var c evb
 	for i := 0; i < 40; i++ {
-		c.add(now-3000+int64(i)*10, event.Web, "203.0.113.8", "404 /x")
+		c.add(now-3000+int64(i)*10, event.Web, "203.0.113.8", pages(i))
 	}
 	for i := 0; i < 45; i++ {
-		c.add(now-440+int64(i)*10, event.Web, "203.0.113.8", "404 /x")
+		c.add(now-440+int64(i)*10, event.Web, "203.0.113.8", pages(i))
 	}
 	busy := make([]int64, 200)
 	for i := range busy {
@@ -320,7 +324,7 @@ func TestWebServedWindow(t *testing.T) {
 // IPv6 answers count for the whole /64, as the refusals do.
 func TestWebServedIPv6Group(t *testing.T) {
 	var b evb
-	b.burst(40, 10, event.Web, "2001:db8:1:2::5", same("404 /x"))
+	b.burst(40, 10, event.Web, "2001:db8:1:2::5", pages)
 	times := make([]int64, 100)
 	for i := range times {
 		times[i] = now - int64(i)
@@ -359,7 +363,7 @@ func TestRulesOff(t *testing.T) {
 			t.Fatal("empty key")
 		}
 	}
-	if len(RuleKeys) != 17 { // 16 rules and Triage's stray rule
+	if len(RuleKeys) != 16 { // 15 rules and Triage's stray rule
 		t.Fatalf("keys %q", RuleKeys)
 	}
 }
@@ -390,29 +394,29 @@ func TestTrapName(t *testing.T) {
 func TestBurst(t *testing.T) {
 	high := func(s *Settings) { s.NoHost = Threshold{50, 60} }
 	var b evb
-	b.burst(5, 0, event.NoHost, "203.0.113.20", same("192.0.2.1"))
-	b.burst(5, 0, event.Web, "203.0.113.20", same("404 /x"))
+	b.burst(5, 0, event.NoHost, "203.0.113.20", names)
+	b.burst(5, 0, event.Web, "203.0.113.20", pages)
 	d := one(t, eval(t, b.evs, nil, high), "203.0.113.20/32", "burst")
-	if d.Reason != "10 refused web requests within 2 seconds" {
+	if d.Reason != "10 different refused requests within 2 seconds" {
 		t.Fatalf("reason %q", d.Reason)
 	}
 	// 9 is not enough, and 10 spread over 30 seconds isn't a burst
 	b = evb{}
-	b.burst(9, 0, event.NoHost, "203.0.113.21", same("192.0.2.1"))
-	b.burst(10, 3, event.NoHost, "203.0.113.22", same("192.0.2.1"))
+	b.burst(9, 0, event.NoHost, "203.0.113.21", names)
+	b.burst(10, 3, event.NoHost, "203.0.113.22", names)
 	if ds := eval(t, b.evs, nil, high); len(ds) != 0 {
 		t.Fatalf("%+v", ds)
 	}
-	// a page loading many missing images: 12 refused, 6 answered (more
+	// a page asking for much it may not have: 12 refused, 6 answered (more
 	// refused, but not twice as many)
 	b = evb{}
-	b.burst(12, 0, event.Web, "203.0.113.23", same("404 /img.png"))
+	b.burst(12, 0, event.Web, "203.0.113.23", pages)
 	if ds := evalServed(b.evs, servedAt(map[string][]int64{"203.0.113.23/32": {now, now, now, now, now, now}})); len(ds) != 0 {
 		t.Fatalf("user banned: %+v", ds)
 	}
 	// switched off
 	b = evb{}
-	b.burst(10, 0, event.NoHost, "203.0.113.24", same("192.0.2.1"))
+	b.burst(10, 0, event.NoHost, "203.0.113.24", names)
 	if ds := eval(t, b.evs, nil, func(s *Settings) { s.RulesOff = []string{"burst"}; high(s) }); len(ds) != 0 {
 		t.Fatalf("off: %+v", ds)
 	}

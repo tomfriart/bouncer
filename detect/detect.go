@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -38,7 +37,7 @@ type Settings struct {
 	Login      Threshold `json:"login"`
 	RangeIPs   int       `json:"rangeIPs"`
 	RangeDays  int       `json:"rangeDays"`
-	// Escalate: rule bans last FirstDays, then SecondDays when the address comes back, then for good
+	// Escalate: bans on hard proof last FirstDays, then SecondDays when the address comes back, then for good
 	Escalate bool `json:"escalate"`
 	// Triage: ignored since 0.26 (the engine always weighs people and bots);
 	// kept so older settings still load.
@@ -53,17 +52,21 @@ type Settings struct {
 	SecondDays    int  `json:"secondDays"`
 	// HomeFirstDays, HomeSecondDays: the same for home and mobile networks (and
 	// ranges), whose addresses change hands: never for good
-	HomeFirstDays  int      `json:"homeFirstDays"`
-	HomeSecondDays int      `json:"homeSecondDays"`
-	ProbePaths     []string `json:"probePaths"`
-	WebIgnore      []string `json:"webIgnore"`
+	HomeFirstDays  int `json:"homeFirstDays"`
+	HomeSecondDays int `json:"homeSecondDays"`
+	// UnsureMinutes: how long a ban on uncertain evidence lasts, the first time,
+	// the second and so on; the last for every time after
+	UnsureMinutes []int `json:"unsureMinutes"`
+	// LearnLimits: adjust the counts of the rules that add up every night
+	LearnLimits bool     `json:"learnLimits"`
+	ProbePaths  []string `json:"probePaths"`
+	WebIgnore   []string `json:"webIgnore"`
 
 	// 0.2 rules
 	Trap      Threshold `json:"trap"`      // connections to trap ports (scan events)
 	TrapPorts []string  `json:"trapPorts"` // "23/tcp", "8000-8010/tcp"
-	NoHost    Threshold `json:"nohost"`    // requests for sites this server doesn't have
+	NoHost    Threshold `json:"nohost"`    // different requests for names this server doesn't have
 	// OwnDomains: unknown names under these count at NoHostOwn, a higher bar
-	// (mail servers ask for mta-sts.<domain>, phones for autodiscover.<domain>)
 	OwnDomains []string  `json:"ownDomains"`
 	NoHostOwn  Threshold `json:"nohostOwn"`
 	CatchAll   []string  `json:"catchAll"`  // Traefik router names that mean "no site matched"
@@ -77,7 +80,6 @@ type Settings struct {
 	Agents     []string  `json:"agents"`
 	SSHUser    Threshold `json:"sshUser"` // logins as user names that don't exist and are in SSHUsers
 	SSHUsers   []string  `json:"sshUsers"`
-	Multi      Threshold `json:"multi"`     // Count different kinds of attack
 	WebCodes   []int     `json:"webCodes"`  // statuses counted as refused web requests
 	ScanRate   int       `json:"scanRate"`  // scan log limit per source, per minute
 	ScanBurst  int       `json:"scanBurst"` // and its burst
@@ -94,7 +96,7 @@ type Settings struct {
 
 // RuleKeys: the rules that can be switched off, by setting name
 var RuleKeys = []string{"scanPorts", "scanEvents", "trap", "ssh", "sshUser", "probe", "exploit", "agent", "nohost", "nohostOwn",
-	"web", "login", "multi", "range", "trapName", "burst", "stray"}
+	"web", "login", "range", "trapName", "burst", "stray"}
 
 // Watching reports whether the rule with this setting name is in Watch.
 func (s Settings) Watching(key string) bool { return slices.Contains(s.RulesWatch, key) }
@@ -114,14 +116,18 @@ var DefaultTrapPorts = []string{"23/tcp", "2323/tcp", "135/tcp", "139/tcp", "445
 
 var DefaultSSHUsers = []string{"admin", "test", "ubnt", "oracle", "guest", "pi", "support", "user", "ftpuser", "postgres"}
 
+// DefaultUnsureMinutes: 1, 5 and 10 minutes, 1, 3 and 30 days.
+var DefaultUnsureMinutes = []int{1, 5, 10, 1440, 3 * 1440, 30 * 1440}
+
 var DefaultSettings = Settings{DryRun: true,
 	ScanPorts: Threshold{5, 10}, ScanEvents: Threshold{30, 60}, SSH: Threshold{5, 10}, Probe: Threshold{1, 60},
 	Web: Threshold{40, 10}, Login: Threshold{10, 15}, RangeIPs: 5, RangeDays: 30,
 	Escalate: true, FirstDays: 30, SecondDays: 365, HomeFirstDays: 3, HomeSecondDays: 30,
+	UnsureMinutes: DefaultUnsureMinutes, LearnLimits: true,
 	ProbePaths: readers.DefaultProbePaths, WebIgnore: readers.DefaultIgnore,
 	Trap: Threshold{1, 60}, TrapPorts: DefaultTrapPorts, NoHost: Threshold{2, 60}, CatchAll: []string{}, OwnDomains: []string{}, NoHostOwn: Threshold{10, 10},
 	Exploit: Threshold{1, 60}, Exploits: readers.DefaultExploits, Agent: Threshold{1, 60}, Agents: readers.DefaultAgents,
-	SSHUser: Threshold{1, 60}, SSHUsers: DefaultSSHUsers, Multi: Threshold{2, 60}, TrapName: Threshold{1, 60}, TrapNames: []string{}, Burst: Burst{10, 2},
+	SSHUser: Threshold{1, 60}, SSHUsers: DefaultSSHUsers, TrapName: Threshold{1, 60}, TrapNames: []string{}, Burst: Burst{10, 2},
 	WebCodes: readers.DefaultCodes, ScanRate: 10, ScanBurst: 20, Protect: []string{}, Countries: []string{}, CountryMode: "block", RulesOff: []string{}, Engine: EngineNew}
 
 // Stored is an event with its database id.
@@ -138,6 +144,10 @@ type BanInfo struct {
 	Active   bool
 	Unbanned *int64 // when it was lifted (pardon or expiry)
 	Pardoned bool   // the owner lifted it (or said it was wrong): not a served ban
+	// Unsure: it rests on counts. Hard proof doesn't wait for it to end, and
+	// isn't forgotten when it does. Not for a pardoned one.
+	Unsure bool
+	Brief  bool // shorter than a day: it doesn't count towards a range
 }
 
 type Input struct {
@@ -161,6 +171,43 @@ type Input struct {
 	// UsedPath says whether sites answered a path for other visitors (the site
 	// has it); a probe for one doesn't count, unless it is a hidden file; nil: none
 	UsedPath func(path, ip string) bool
+	// ServedPage says whether a site answered a page before (host and page as an
+	// event keeps them): being refused it now counts for nothing, unless it is a
+	// hidden file; nil: none
+	ServedPage func(host, page string) bool
+	// Normal says whether a request is on the "Normal here" list: people here
+	// make it, and it counts for nothing; nil: none
+	Normal func(Asked) bool
+	// Most is the most a known person here did, per setting name, as far as
+	// known: the reasons say so
+	Most map[string]int
+}
+
+// usual: a request the sites answered before, or people here make: nothing odd.
+func (in Input) usual(s Stored) bool {
+	if HiddenFile(s.Page) {
+		return false
+	}
+	return in.ServedPage != nil && in.ServedPage(s.Host, s.Page) || in.Normal != nil && in.Normal(AskedFor(s.Event))
+}
+
+// Refused: a page a site refused, and that neither browsers nor people here ask
+// for by themselves.
+func (in Input) Refused(s Stored) bool {
+	p := AskedFor(s.Event).Page
+	return p != "/" && !PageFile(p) && !in.usual(s)
+}
+
+// Odd: a request the rules that add up count.
+func (in Input) Odd(s Stored) bool {
+	return s.Kind == event.Web && in.Refused(s) || s.Kind == event.NoHost && in.Unknown(s)
+}
+
+// Unknown: a request for a name no site here has, and that nobody asks for by
+// itself (a known site finds no route while Traefik is without its routes).
+func (in Input) Unknown(s Stored) bool {
+	mail := OwnDomain(s.Detail, in.Settings.OwnDomains) && MailName(AskedFor(s.Event).Host)
+	return Seen(in.Seen, s.Detail) == 0 && !mail && !in.usual(s)
 }
 
 // RoutingPause: how long the unknown-name rules wait after a known site last
@@ -212,20 +259,29 @@ type Decision struct {
 	// Verdict: Triage's, when it was asked; Signs its signs as JSON
 	Verdict string `json:"verdict,omitempty"`
 	Signs   string `json:"-"`
-	// Short: Triage judged it a bot by its signs: the short ban lengths
-	Short bool `json:"short,omitempty"`
+	Weighed string `json:"-"` // how the engine weighed it, for the ban (engine.Weighing as JSON)
+	// Wait: until the owner decides, each new try gets a short ban
+	Wait bool `json:"wait,omitempty"`
+	// Certain: it rests on hard proof, not on a count that adds up
+	Certain bool `json:"certain,omitempty"`
+	// Step: which of the lengths for uncertain evidence its ban got (0: hard
+	// proof); Secs: how long the ban was to last (0: for good, or not known)
+	Step int   `json:"step,omitempty"`
+	Secs int64 `json:"secs,omitempty"`
 	// Setting: the rule's setting name (RuleKeys), for its mode
 	Setting string `json:"-"`
 }
 
 type pardon struct {
-	pfx netip.Prefix
-	at  int64
+	pfx    netip.Prefix
+	at     int64
+	unsure bool // the end of a ban on counts: hard proof from before it stands
 }
 
 type evaluator struct {
 	in      Input
-	active  []netip.Prefix
+	active  []netip.Prefix // of any ban
+	proven  []netip.Prefix // of those that don't rest on counts
 	pardons []pardon
 	scores  *[]Score // what each rule sees in its window now
 }
@@ -242,15 +298,19 @@ func keyOf(a netip.Addr) netip.Prefix {
 	return netip.PrefixFrom(a, 64).Masked()
 }
 
-// pardonedAt returns the latest lift time of an inactive ban overlapping p.
-func (e *evaluator) pardonedAt(p netip.Prefix) int64 {
-	var at int64
+// pardonedAt returns the latest end of an inactive ban overlapping p; proof is
+// the same for hard proof, which the end of a ban on counts doesn't wipe.
+func (e *evaluator) pardonedAt(p netip.Prefix) (at, proof int64) {
 	for _, x := range e.pardons {
-		if x.pfx.Overlaps(p) && x.at > at {
-			at = x.at
+		if !x.pfx.Overlaps(p) {
+			continue
+		}
+		at = max(at, x.at)
+		if !x.unsure {
+			proof = max(proof, x.at)
 		}
 	}
-	return at
+	return at, proof
 }
 
 // pardonedWhole returns the latest lift time of an inactive ban covering all of p.
@@ -291,8 +351,11 @@ func evaluate(in Input, scores *[]Score) {
 		}
 		if b.Active {
 			e.active = append(e.active, p)
+			if !b.Unsure {
+				e.proven = append(e.proven, p)
+			}
 		} else if b.Unbanned != nil {
-			e.pardons = append(e.pardons, pardon{p, *b.Unbanned})
+			e.pardons = append(e.pardons, pardon{p, *b.Unbanned, b.Unsure})
 		}
 	}
 	st := in.Settings
@@ -305,48 +368,44 @@ func evaluate(in Input, scores *[]Score) {
 		}
 		return evs[i].ID < evs[j].ID
 	})
+	tries := sshTries(evs) // before a ban's end cuts a connection in two
 	byKind := map[event.Kind]map[netip.Prefix][]Stored{}
 	var keys []netip.Prefix
-	seen := map[netip.Prefix]bool{}
+	ended := map[netip.Prefix][2]int64{} // pardonedAt of each address
 	for _, ev := range evs {
 		a, err := netip.ParseAddr(ev.IP)
 		if err != nil {
 			continue
 		}
 		k := keyOf(a)
-		if ev.Time <= e.pardonedAt(k) {
+		end, seen := ended[k]
+		if !seen {
+			end[0], end[1] = e.pardonedAt(k)
+			ended[k] = end
+			keys = append(keys, k)
+		}
+		if ev.Time <= end[1] {
 			continue
 		}
 		if byKind[ev.Kind] == nil {
 			byKind[ev.Kind] = map[netip.Prefix][]Stored{}
 		}
 		byKind[ev.Kind][k] = append(byKind[ev.Kind][k], ev)
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
-		}
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i].Addr().Less(keys[j].Addr()) })
 
 	type rule struct {
-		name, format string
-		evs          func(k netip.Prefix) []Stored
-		th           Threshold
-		key          func(Stored) string // nil: count events; else count distinct keys
-		both         bool                // reason takes events and distinct keys
-		// accept, when set, must also hold for the stretch found
-		accept  func(k netip.Prefix, w []Stored, win int64) bool
+		name    string
 		setting string // its name in Settings, to switch it off
+		th      Threshold
+		evs     func(k netip.Prefix) []Stored
+		key     func(Stored) string            // nil: every event counts; else the different keys do
+		say     func(w []Stored, n int) string // the reason, up to "within"
+		more    func(w []Stored) string        // and what comes after it; nil: nothing
+		accept  func(served, n int) bool       // must also hold, for the answers in the same stretch; nil: none
 	}
 	of := func(kind event.Kind) func(netip.Prefix) []Stored {
 		return func(k netip.Prefix) []Stored { return byKind[kind][k] }
-	}
-	detail := func(s Stored) string { return s.Detail }
-	kindKey := func(s Stored) string { return string(s.Kind) }
-	traps := trapPorts(st.TrapPorts)
-	unused := map[string]bool{}
-	for _, u := range st.SSHUsers {
-		unused[strings.ToLower(strings.TrimSpace(u))] = true
 	}
 	filter := func(kind event.Kind, keep func(Stored) bool) func(netip.Prefix) []Stored {
 		return func(k netip.Prefix) []Stored {
@@ -358,6 +417,12 @@ func evaluate(in Input, scores *[]Score) {
 			}
 			return out
 		}
+	}
+	detail := func(s Stored) string { return s.Detail }
+	traps := trapPorts(st.TrapPorts)
+	unused := map[string]bool{}
+	for _, u := range st.SSHUsers {
+		unused[strings.ToLower(strings.TrimSpace(u))] = true
 	}
 	isTrap := func(ev Stored) bool {
 		proto, port, ok := scanPort(ev.Detail)
@@ -374,125 +439,120 @@ func evaluate(in Input, scores *[]Score) {
 	// a probe for a path the sites answer for others is the site's own, but a
 	// hidden file (/.env, /.git) never is
 	isProbe := func(ev Stored) bool {
-		return in.UsedPath == nil || hiddenFile(ev.Detail) || !in.UsedPath(ev.Detail, ev.IP)
+		return in.UsedPath == nil || HiddenFile(ev.Detail) || !in.UsedPath(ev.Detail, ev.IP)
 	}
+	tried := func(s Stored) bool { return tries[s.ID] != "" }
+	try := func(s Stored) string { return tries[s.ID] }
 	isUnused := func(ev Stored) bool {
 		u, ok := strings.CutPrefix(ev.Detail, "invalid user ")
-		return ok && unused[strings.ToLower(u)]
+		return ok && unused[strings.ToLower(u)] && tried(ev)
 	}
-	multiKinds := []event.Kind{event.Scan, event.SSH, event.Probe, event.Exploit, event.Agent, event.NoHost}
-	// a known site is never an unknown name; while routing is down no name is
+	// while routing is down no name is unknown
 	down := RoutingDown(in.Events, in.Seen, in.Now) != 0
-	unknown := func(s Stored) bool { return !down && Seen(in.Seen, s.Detail) == 0 }
-	isOwn := func(s Stored) bool { return unknown(s) && ownDomain(s.Detail, st.OwnDomains) }
-	notOwn := func(s Stored) bool { return unknown(s) && !ownDomain(s.Detail, st.OwnDomains) }
-	multi := func(k netip.Prefix) []Stored {
-		var out []Stored
-		for _, kind := range multiKinds {
-			for _, s := range byKind[kind][k] {
-				if kind != event.NoHost || notOwn(s) { // own names: not a kind of attack by themselves
-					out = append(out, s)
-				}
-			}
-		}
-		sort.SliceStable(out, func(i, j int) bool {
-			if out[i].Time != out[j].Time {
-				return out[i].Time < out[j].Time
-			}
-			return out[i].ID < out[j].ID
-		})
-		return out
-	}
-	// refused web requests of any kind, for the burst rule; unknown names
-	// only while routing works
+	isOwn := func(s Stored) bool { return OwnDomain(s.Detail, st.OwnDomains) }
+	unknown := func(s Stored) bool { return !down && in.Unknown(s) }
+	asked := func(s Stored) string { a := AskedFor(s.Event); return a.Host + " " + a.Page }
+	page := func(s Stored) string { return AskedFor(s.Event).Page } // whichever site: a monitor asks them all the same
+	// refused web requests of any kind, for the burst rule
 	refused := func(k netip.Prefix) []Stored {
 		var out []Stored
 		for _, kind := range []event.Kind{event.Web, event.Probe, event.Exploit, event.Agent, event.NoHost, event.TrapName} {
 			for _, s := range byKind[kind][k] {
-				if kind != event.NoHost || unknown(s) {
-					out = append(out, s)
+				if kind == event.Web && !in.Refused(s) || kind == event.NoHost && !unknown(s) || kind == event.Probe && !isProbe(s) {
+					continue
 				}
+				out = append(out, s)
 			}
 		}
-		sort.SliceStable(out, func(i, j int) bool {
-			if out[i].Time != out[j].Time {
-				return out[i].Time < out[j].Time
-			}
-			return out[i].ID < out[j].ID
-		})
 		return out
 	}
+	plain := func(one, many string) func([]Stored, int) string {
+		return func(_ []Stored, n int) string { return number(n, one, many) }
+	}
+	once := func(one, many string) func([]Stored, int) string {
+		return func(_ []Stored, n int) string { return different(n, one, many) }
+	}
 	rules := []rule{
-		{"scan", "%d connections to %d closed ports within %d minutes", of(event.Scan), st.ScanPorts, detail, true, nil, "scanPorts"},
-		{"scan", "%d connections to closed ports within %d minutes", of(event.Scan), st.ScanEvents, nil, false, nil, "scanEvents"},
-		{"ssh", "%d failed SSH logins within %d minutes", of(event.SSH), st.SSH, nil, false, nil, "ssh"},
-		{"probe", "%d probes for known weak spots within %d minutes", filter(event.Probe, isProbe), st.Probe, nil, false, nil, "probe"},
-		{"web", "%d refused web requests within %d minutes", of(event.Web), st.Web, nil, false, mostlyRefused(in.Served), "web"},
-		{"login", "%d failed logins within %d minutes", of(event.Login), st.Login, nil, false, nil, "login"},
-		{"trap", "%d connections to trap ports within %d minutes", filter(event.Scan, isTrap), st.Trap, nil, false, nil, "trap"},
-		{"nohost", "%d requests for sites this server doesn't have within %d minutes", filter(event.NoHost, notOwn), st.NoHost, nil, false, nil, "nohost"},
-		{"owndomain", "%d requests for unknown names under your domains within %d minutes", filter(event.NoHost, isOwn), st.NoHostOwn, nil, false, nil, "nohostOwn"},
-		{"exploit", "%d requests with exploit strings within %d minutes", of(event.Exploit), st.Exploit, nil, false, nil, "exploit"},
-		{"agent", "%d requests from scanner tools within %d minutes", of(event.Agent), st.Agent, nil, false, nil, "agent"},
-		{"sshuser", "%d logins as unused user names within %d minutes", filter(event.SSH, isUnused), st.SSHUser, nil, false, nil, "sshUser"},
-		{"multi", "%d different kinds of attack within %d minutes", multi, st.Multi, kindKey, false, nil, "multi"},
-		{"trapname", "%d requests for a trap name within %d minutes", of(event.TrapName), st.TrapName, nil, false, nil, "trapName"},
+		{name: "scan", setting: "scanPorts", th: st.ScanPorts, evs: of(event.Scan), key: detail, say: func(w []Stored, n int) string {
+			return number(len(w), "connection", "connections") + " to " + number(n, "closed port", "closed ports")
+		}},
+		{name: "scan", setting: "scanEvents", th: st.ScanEvents, evs: of(event.Scan), say: plain("connection to closed ports", "connections to closed ports")},
+		{name: "ssh", setting: "ssh", th: st.SSH, evs: filter(event.SSH, tried), key: try, say: plain("failed SSH login", "failed SSH logins")},
+		{name: "probe", setting: "probe", th: st.Probe, evs: filter(event.Probe, isProbe), say: plain("probe for known weak spots", "probes for known weak spots")},
+		{name: "web", setting: "web", th: st.Web, evs: filter(event.Web, in.Refused), key: page, say: once("refused page", "refused pages"), accept: moreRefused(1)},
+		{name: "login", setting: "login", th: st.Login, evs: of(event.Login), say: plain("failed login", "failed logins")},
+		{name: "trap", setting: "trap", th: st.Trap, evs: filter(event.Scan, isTrap), say: plain("connection to trap ports", "connections to trap ports")},
+		{name: "nohost", setting: "nohost", th: st.NoHost, evs: filter(event.NoHost, func(s Stored) bool { return !isOwn(s) && unknown(s) }), key: asked,
+			say: func(w []Stored, n int) string { return namesAsked(w, n, "") }},
+		{name: "owndomain", setting: "nohostOwn", th: st.NoHostOwn, evs: filter(event.NoHost, func(s Stored) bool { return isOwn(s) && unknown(s) }), key: asked,
+			say: func(w []Stored, n int) string { return namesAsked(w, n, " under your domains") }},
+		{name: "exploit", setting: "exploit", th: st.Exploit, evs: of(event.Exploit), say: plain("request with exploit strings", "requests with exploit strings")},
+		{name: "agent", setting: "agent", th: st.Agent, evs: of(event.Agent), say: plain("request from scanner tools", "requests from scanner tools")},
+		{name: "sshuser", setting: "sshUser", th: st.SSHUser, evs: filter(event.SSH, isUnused), key: try, say: plain("login as an unused user name", "logins as unused user names")},
+		{name: "trapname", setting: "trapName", th: st.TrapName, evs: of(event.TrapName), say: plain("request for a trap name", "requests for a trap name"), more: trapNames},
+	}
+	// and how unlike people here that is, once it is known what they do
+	unlike := func(setting string, n int) string {
+		most, known := in.Most[setting]
+		switch {
+		case !known || n <= most:
+			return ""
+		case most == 0:
+			return "; no person here ever did that"
+		}
+		return fmt.Sprintf("; no person here ever did more than %d", most)
 	}
 	for _, k := range keys {
+		if covers(e.proven, k) { // nothing more to find
+			continue
+		}
 		for _, r := range rules {
 			if r.th.Count <= 0 || r.th.Minutes <= 0 || st.Off(r.setting) {
 				continue
 			}
-			var accept func([]Stored) bool
-			win := int64(r.th.Minutes) * 60
-			if r.accept != nil {
-				accept = func(w []Stored) bool { return r.accept(k, w, win) }
-			}
-			e.score(k, r.name, r.setting, r.evs(k), win, r.th.Count, r.key, accept, func(w []Stored, n int) string { return ruleReason(r.name, r.format, r.both, r.th.Minutes, w, n) })
+			e.score(k, ended[k][0], count{rule: r.name, setting: r.setting, evs: r.evs(k), win: int64(r.th.Minutes) * 60, need: r.th.Count, key: r.key, accept: r.accept,
+				reason: func(w []Stored, n int) string {
+					s := fmt.Sprintf("%s within %d minutes", r.say(w, n), r.th.Minutes)
+					if r.more != nil {
+						s += r.more(w)
+					}
+					return s + unlike(r.setting, n)
+				}})
 		}
 		if b := st.Burst; b.Count > 0 && b.Seconds > 0 && !st.Off("burst") {
-			win := int64(b.Seconds)
-			accept := func(w []Stored) bool { return refusedOver(in.Served, 2)(k, w, win) } // a page with missing images loads others too
-			e.score(k, "burst", "burst", refused(k), win, b.Count, nil, accept, func(_ []Stored, n int) string {
-				return singular(fmt.Sprintf("%d refused web requests within %d seconds", n, b.Seconds))
-			})
+			key := func(s Stored) string {
+				if s.Kind == event.Web {
+					return page(s)
+				}
+				return asked(s)
+			}
+			// a page with missing images loads others too: twice the answers
+			e.score(k, ended[k][0], count{rule: "burst", setting: "burst", evs: refused(k), win: int64(b.Seconds), need: b.Count, key: key, accept: moreRefused(2),
+				reason: func(_ []Stored, n int) string {
+					return fmt.Sprintf("%s within %d seconds", different(n, "refused request", "refused requests"), b.Seconds) + unlike("burst", n)
+				}})
 		}
 	}
 }
 
-// ruleReason is a rule's sentence for a window and its count.
-func ruleReason(name, format string, both bool, minutes int, w []Stored, n int) string {
-	var s string
-	if both {
-		s = fmt.Sprintf(format, len(w), n, minutes)
-	} else {
-		s = fmt.Sprintf(format, n, minutes)
-	}
-	s = singular(s)
-	if name == "trapname" { // the names asked for, once each
-		var names []string
-		for _, ev := range w {
-			if !slices.Contains(names, ev.Detail) {
-				names = append(names, ev.Detail)
-			}
+// trapNames lists the trap names asked for, once each.
+func trapNames(w []Stored) string {
+	var names []string
+	for _, ev := range w {
+		if !slices.Contains(names, ev.Detail) {
+			names = append(names, ev.Detail)
 		}
-		s += ": " + strings.Join(names, ", ")
 	}
-	if name == "multi" { // the kinds, in the order they came
-		var kinds []string
-		for _, ev := range w {
-			if k := kindNames[ev.Kind]; k != "" && !slices.Contains(kinds, k) {
-				kinds = append(kinds, k)
-			}
-		}
-		s += ": " + strings.Join(kinds, ", ")
-	}
-	return s
+	return ": " + strings.Join(names, ", ")
 }
 
-// kindNames say the kinds multi counts in a reason.
-var kindNames = map[event.Kind]string{event.Scan: "port scans", event.SSH: "SSH password guessing", event.Probe: "probes",
-	event.Exploit: "exploit strings", event.Agent: "scanner tools", event.NoHost: "unknown site names"}
+// moreRefused: refused requests ban only when the different ones are more than
+// times the requests a site answered for the same address in the same stretch.
+// Someone using a site (a Plex TV asking for something it may not have) gets
+// the odd 404 among many answers; a scanner gets almost nothing but refusals.
+func moreRefused(times int) func(served, n int) bool {
+	return func(served, n int) bool { return n > times*served }
+}
 
 type portRange struct {
 	proto    string
@@ -547,7 +607,7 @@ func (e *evaluator) ranges() {
 	bans := append([]BanInfo(nil), e.in.Bans...)
 	sort.SliceStable(bans, func(i, j int) bool { return bans[i].Created < bans[j].Created })
 	for _, b := range bans {
-		if b.Source != "rule" || b.Created < since || b.Pardoned {
+		if b.Source != "rule" || b.Created < since || b.Pardoned || b.Brief {
 			continue
 		}
 		p, err := ParsePrefix(b.Network)
@@ -575,24 +635,9 @@ func (e *evaluator) ranges() {
 	}
 }
 
-var (
-	reOne     = regexp.MustCompile(`(^|\s)1 (connections|requests|probes|closed ports|failed SSH logins|refused web requests|failed logins|logins as unused user names)\b`)
-	singulars = map[string]string{"connections": "connection", "requests": "request", "probes": "probe", "closed ports": "closed port",
-		"failed SSH logins": "failed SSH login", "refused web requests": "refused web request",
-		"failed logins": "failed login", "logins as unused user names": "login as an unused user name"}
-)
-
-// singular fixes "1 connections" in a reason.
-func singular(s string) string {
-	return reOne.ReplaceAllStringFunc(s, func(m string) string {
-		sub := reOne.FindStringSubmatch(m)
-		return sub[1] + "1 " + singulars[sub[2]]
-	})
-}
-
-// ownDomain reports whether host (maybe with a port) is one of domains or a name
+// OwnDomain reports whether host (maybe with a port) is one of domains or a name
 // under one of them.
-func ownDomain(host string, domains []string) bool {
+func OwnDomain(host string, domains []string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
@@ -609,30 +654,10 @@ func ownDomain(host string, domains []string) bool {
 	return false
 }
 
-// mostlyRefused: refused requests ban only when they outnumber the requests a
-// site answered for the same address in the same stretch. Someone using a site
-// (a Plex TV asking for something it may not have) gets the odd 404 among many
-// answers; a scanner gets almost nothing but refusals.
-func mostlyRefused(served func(netip.Prefix, int64, int64) int) func(netip.Prefix, []Stored, int64) bool {
-	return refusedOver(served, 1)
-}
-
-// refusedOver: the refused requests are more than times the answered ones of
-// the address in the same stretch.
-func refusedOver(served func(netip.Prefix, int64, int64) int, times int) func(netip.Prefix, []Stored, int64) bool {
-	return func(k netip.Prefix, w []Stored, win int64) bool {
-		if served == nil {
-			return true
-		}
-		last := w[len(w)-1].Time
-		return len(w) > times*served(k, last-win+1, last)
-	}
-}
-
-// hiddenFile says whether a path names a hidden file or folder (/.env,
+// HiddenFile says whether a path names a hidden file or folder (/.env,
 // /x/.git/config), never something a site serves to visitors.
 // /.well-known/ is the exception: it is meant to be served.
-func hiddenFile(path string) bool {
+func HiddenFile(path string) bool {
 	for _, part := range strings.Split(path, "/") {
 		if strings.HasPrefix(part, ".") && part != "." && part != ".." && part != ".well-known" {
 			return true

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"net/netip"
 	"path/filepath"
 	"strings"
@@ -54,7 +55,7 @@ func TestRegularVisitorAlert(t *testing.T) {
 	}
 	var evs []event.Event
 	for i := int64(0); i < 3; i++ {
-		evs = append(evs, event.Event{Time: v.now - 30 + i, Kind: event.NoHost, IP: "203.0.113.5", Detail: "old.example.org", Source: "traefik"})
+		evs = append(evs, event.Event{Time: v.now - 30 + i, Kind: event.NoHost, IP: "203.0.113.5", Detail: fmt.Sprintf("old%d.example.org", i), Source: "traefik"})
 	}
 	v.st.AddEvents("traefik", "1", evs)
 	if _, err := v.e.Evaluate(v.ctx); err != nil {

@@ -31,7 +31,7 @@ func (s *Store) AddReview(r Review) (bool, error) {
 			r.Network, r.Created, r.Rule, r.Reason, r.Why, r.Signs, string(ev)); err != nil {
 			return err
 		}
-		return syncCase(tx, r.Network, r.Created, "review opened: "+r.Reason, byOld)
+		return syncCase(tx, r.Network, r.Created, "review opened: "+r.Reason, byBouncer)
 	})
 	return err == nil, err
 }
@@ -71,7 +71,35 @@ func (s *Store) DecideReview(network, outcome string, at int64) error {
 		if n, _ := res.RowsAffected(); n == 0 {
 			return errors.New(network + " has no open review")
 		}
-		return syncCase(tx, network, at, "review decided: "+outcome, byOld)
+		why, by := "review decided: "+outcome, byBouncer
+		switch outcome {
+		case "ban":
+			why, by = "a bot", byYou
+		case "person":
+			why, by = "a person", byYou
+		}
+		return syncCase(tx, network, at, why, by)
+	})
+}
+
+// SayPerson is the owner's word that a person is behind an address: it is marked
+// so until a time, an open review is answered and its steps start over; with lift
+// its ban is pardoned. All of it or nothing, and one line in the history.
+func (s *Store) SayPerson(network, why string, until, at int64, lift bool) error {
+	return s.inTx(func(tx *sql.Tx) error {
+		if err := markPerson(tx, network, why, until); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE reviews SET decided=?, outcome='person' WHERE decided=0 AND network=?`, at, network); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM steps WHERE network=?`, network); err != nil {
+			return err
+		}
+		if lift {
+			return pardon(tx, network, at, "a person")
+		}
+		return syncCase(tx, network, at, "a person", byYou)
 	})
 }
 
@@ -145,17 +173,13 @@ func (s *Store) TriageLog(since int64, mode string) ([]TriageEntry, error) {
 
 // AddWrongBan notes a ban the owner said hit a person.
 func (s *Store) AddWrongBan(network, rule string, at int64) error {
-	return s.inTx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`INSERT INTO wrong_bans(time, network, rule) VALUES(?,?,?)`, at, network, rule); err != nil {
-			return err
-		}
-		return syncCase(tx, network, at, "wrong ban: "+rule, byOld)
-	})
+	_, err := s.db.Exec(`INSERT INTO wrong_bans(time, network, rule) VALUES(?,?,?)`, at, network, rule)
+	return err
 }
 
-// WrongBans counts wrong bans per rule since a time.
-func (s *Store) WrongBans(since int64) (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT rule, count(*) FROM wrong_bans WHERE time>=? GROUP BY rule`, since)
+// WrongBans counts wrong bans per rule, from a time to before another.
+func (s *Store) WrongBans(from, to int64) (map[string]int, error) {
+	rows, err := s.db.Query(`SELECT rule, count(*) FROM wrong_bans WHERE time>=? AND time<? GROUP BY rule`, from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -168,28 +192,6 @@ func (s *Store) WrongBans(since int64) (map[string]int, error) {
 		out[r] = n
 	}
 	return out, rows.Err()
-}
-
-// SetShort notes whether a ban got the short lengths although its network is
-// a hosting provider's (Triage was sure by its signs), so new lengths keep it.
-func (s *Store) SetShort(network string, short bool) error {
-	q := `INSERT OR IGNORE INTO short_bans(network) VALUES(?)`
-	if !short {
-		q = `DELETE FROM short_bans WHERE network=?`
-	}
-	return s.inTx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(q, network); err != nil {
-			return err
-		}
-		return syncCase(tx, network, nowUnix(), "ban length kind changed", byOld)
-	})
-}
-
-// Short says whether a ban got the short lengths on purpose.
-func (s *Store) Short(network string) bool {
-	var n int
-	s.db.QueryRow(`SELECT count(*) FROM short_bans WHERE network=?`, network).Scan(&n)
-	return n > 0
 }
 
 // Sign is a stored login ("login:app") or known app ("client:name") of a network.

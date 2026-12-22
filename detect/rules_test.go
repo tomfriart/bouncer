@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -41,9 +42,9 @@ func TestTrapIgnoresOpenPorts(t *testing.T) {
 
 func TestNoHostRule(t *testing.T) {
 	var b evb
-	b.burst(2, 60, event.NoHost, "203.0.113.5", same("198.51.100.1"))
+	b.burst(2, 60, event.NoHost, "203.0.113.5", names)
 	d := one(t, eval(t, b.evs, nil, nil), "203.0.113.5/32", "nohost")
-	if d.Reason != "2 requests for sites this server doesn't have within 60 minutes" {
+	if d.Reason != "2 different unknown names within 60 minutes" {
 		t.Fatalf("reason %q", d.Reason)
 	}
 	var c evb
@@ -86,23 +87,6 @@ func TestSSHUserRule(t *testing.T) {
 	}
 }
 
-func TestMultiKinds(t *testing.T) {
-	var b evb
-	b.add(now-600, event.Scan, "203.0.113.5", "tcp/8080")
-	b.add(now, event.Probe, "203.0.113.5", "/.env")
-	ds := eval(t, b.evs, nil, func(s *Settings) { s.Probe.Count = 5 })
-	d := one(t, ds, "203.0.113.5/32", "multi")
-	if d.Reason != "2 different kinds of attack within 60 minutes: port scans, probes" {
-		t.Fatalf("reason %q", d.Reason)
-	}
-	var c evb
-	c.add(now-600, event.Web, "203.0.113.6", "404 /x")
-	c.add(now, event.Login, "203.0.113.6", "")
-	if ds := eval(t, c.evs, nil, nil); len(ds) != 0 {
-		t.Fatalf("web+login counted: %+v", ds)
-	}
-}
-
 func TestDefaultsHaveNewRules(t *testing.T) {
 	s := DefaultSettings
 	for name, got := range map[string]Threshold{"trap": s.Trap, "exploit": s.Exploit, "agent": s.Agent, "sshUser": s.SSHUser} {
@@ -110,8 +94,8 @@ func TestDefaultsHaveNewRules(t *testing.T) {
 			t.Errorf("%s: %+v", name, got)
 		}
 	}
-	if s.NoHost != (Threshold{2, 60}) || s.Multi != (Threshold{2, 60}) {
-		t.Errorf("nohost %+v multi %+v", s.NoHost, s.Multi)
+	if s.NoHost != (Threshold{2, 60}) {
+		t.Errorf("nohost %+v", s.NoHost)
 	}
 	if len(s.TrapPorts) != 16 || s.TrapPorts[0] != "23/tcp" || !slices.Contains(s.TrapPorts, "2376/tcp") {
 		t.Errorf("trap ports %v", s.TrapPorts)
@@ -178,7 +162,7 @@ func TestOwnDomainMatch(t *testing.T) {
 		"example.com": true, "mta-sts.example.com": true, "a.b.example.com:443": true, "WWW.EXAMPLE.ORG": true,
 		"evilexample.com": false, "example.com.evil.net": false, "198.51.100.1": false, "": false,
 	} {
-		if got := ownDomain(host, own); got != want {
+		if got := OwnDomain(host, own); got != want {
 			t.Errorf("%q: got %v", host, got)
 		}
 	}
@@ -192,7 +176,7 @@ func TestNoHostOwnDomains(t *testing.T) {
 	own := func(n int) []Stored {
 		var evs []Stored
 		for i := 0; i < n; i++ {
-			evs = append(evs, Stored{ID: int64(i + 1), Event: event.Event{Time: now - int64(n-i)*30, Kind: event.NoHost, IP: "203.0.113.5", Detail: "mta-sts.example.com"}})
+			evs = append(evs, Stored{ID: int64(i + 1), Event: event.Event{Time: now - int64(n-i)*30, Kind: event.NoHost, IP: "203.0.113.5", Detail: fmt.Sprintf("n%d.example.com", i)}})
 		}
 		return evs
 	}
@@ -204,10 +188,10 @@ func TestNoHostOwnDomains(t *testing.T) {
 	}
 	other := own(2)
 	for i := range other {
-		other[i].Detail = "198.51.100.1"
+		other[i].Detail = names(i)
 	}
 	if ds := reached(Input{Now: now, Events: other, Settings: st}); len(ds) != 1 {
-		t.Fatalf("bare IP twice not banned: %+v", ds)
+		t.Fatalf("two names of others not banned: %+v", ds)
 	}
 }
 
@@ -255,8 +239,8 @@ func TestRoutingDownPausesNoHost(t *testing.T) {
 	visitor := append(noHosts("203.0.113.5", "cloud.example.com"), noHosts("203.0.113.6", "cloud.example.com")...)
 	visitor[1].ID = 50
 	visitor[0].Time, visitor[1].Time = now-14*60, now-14*60
-	stranger := noHosts("198.51.100.9", "rarely.example.com", "rarely.example.com", "rarely.example.com", "rarely.example.com",
-		"rarely.example.com", "rarely.example.com", "rarely.example.com", "rarely.example.com", "rarely.example.com", "rarely.example.com",
+	stranger := noHosts("198.51.100.9", "r0.example.com", "r1.example.com", "r2.example.com", "r3.example.com",
+		"r4.example.com", "r5.example.com", "r6.example.com", "r7.example.com", "r8.example.com", "r9.example.com",
 		"other.test", "other.test")
 	for i := range stranger {
 		stranger[i].ID += 100

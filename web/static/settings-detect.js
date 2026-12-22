@@ -2,6 +2,7 @@
 import { el, api, toast, num, plural, when, chip } from "./lib.js";
 import { settingsForm, segIn, numIn, listIn, lines, check, line, head, modeSel } from "./settings-kit.js";
 import { putSettings } from "./settings.js";
+import { lenWords } from "./words.js";
 
 // levelCount is a count at a level, as bouncer works it out: careful twice the
 // default, strict half of it (at least 1)
@@ -14,7 +15,7 @@ const rows = [
   ["web", "Web", "Error answers", "web"], ["web", "Web", "Unknown names", "nohost"], ["web", "Web", "Unknown names under your domains", "nohostOwn"],
   ["web", "Web", "Refused bursts", "burst", "seconds"], ["logins", "Logins", "Failed logins", "login"], ["ssh", "SSH", "Failed SSH logins", "ssh"],
   ["firewall", "Firewall", "Closed ports tried", "scanPorts"], ["firewall", "Firewall", "Closed-port knocks", "scanEvents"],
-  ["", "Any", "Several kinds", "multi"], ["", "Any", "Range: banned in one /24", "range", "days"],
+  ["", "Any", "Range: banned in one /24", "range", "days"],
 ];
 // a row's count and window as stored: burst counts seconds, range is rangeIPs in rangeDays
 const read = (s, key) => key === "range" ? { count: s.rangeIPs, win: s.rangeDays } : key === "burst" ? { count: s.burst.count, win: s.burst.seconds } : { count: s[key].count, win: s[key].minutes };
@@ -60,7 +61,7 @@ export async function detection() {
   };
   const showWorth = (key) => {
     const c = Number(ins[key].count.value);
-    worth[key].textContent = key === "multi" ? (c ? "from " + c + " kinds" : "off") : key === "range" ? "hosting only" : c > 0 ? num(Math.round(10000 / c) / 100) + " each" : "off";
+    worth[key].textContent = key === "range" ? "hosting only" : c > 0 ? num(Math.round(10000 / c) / 100) + " each" : "off";
   };
 
   const tbody = el("tbody", {});
@@ -107,25 +108,26 @@ export async function detection() {
     el("div", { class: "scroll" }, el("table", { class: "t" },
       el("thead", {}, el("tr", {}, [["Category", 12], ["Evidence", 30], ["Mode", 18], ["Count", 13], ["Minutes", 15], ["Worth", 12]].map(([h, w]) => el("th", { scope: "col", style: `width: ${w}%` }, h)))),
       tbody)),
-    el("label", { class: "li small", style: "gap: 8px" }, el("span", { style: "flex: 1 1 260px" }, "Error answers are these status codes, when they are more than the answered requests of that address"), codes));
+    el("label", { class: "li small", style: "gap: 8px" }, el("span", { style: "flex: 1 1 260px" }, "Error answers are these status codes, when they are more than the answered requests of that address"), codes),
+    s.learnLimits ? el("div", { class: "li small muted", style: "display: block" }, "Every night bouncer adjusts the four web counts to what people here do. What counts now is in ", el("a", { href: "#/settings/learned" }, "Learned"), ".") : null);
   const toggle = el("button", { type: "button", class: "btn s", "aria-expanded": "true", onclick: () => {
     adv.hidden = !adv.hidden;
     toggle.setAttribute("aria-expanded", String(!adv.hidden));
     toggle.textContent = adv.hidden ? "Show" : "Hide";
   } }, "Hide");
 
-  const certain = [["probe", "probe paths"], ["exploit", "exploit strings"], ["trap", "trap ports"], ["trapName", "trap names"], ["sshUser", "unused SSH users"], ["stray", "stray pages"]];
+  const certain = [["probe", "probe paths"], ["exploit", "exploit strings"], ["agent", "scanner tools"], ["trap", "trap ports"], ["trapName", "trap names"], ["sshUser", "unused SSH users"], ["stray", "stray pages"]];
   f.form.append(
     el("section", { class: "card", "aria-labelledby": "how" },
       head("how", "How sure before banning", "Certain evidence always bans. This is for the uncertain kinds."),
       levelRows,
-      el("div", { class: "li small muted" }, "No sign either way: refused requests, failed app logins, unknown names or several kinds go to the Review tab. Going on to 3 times the count while it waits bans."),
-      line("Bot signs", "how much a hosting network, no HTTP/2 or a tool's User-Agent weigh", bot)),
+      el("div", { class: "li small muted", style: "display: block" }, `These bans start at ${lenWords(s.unsureMinutes[0])} and last longer each time an address comes back. With no clear sign either way, bouncer asks you before one of a day or longer. `, el("a", { href: "#/settings/lengths" }, "Ban lengths")),
+      line("Bot signs", "how much a hosting network, no HTTP/2, a tool's User-Agent or a fake browser name weighs", bot)),
     el("section", { class: "card", "aria-labelledby": "adv" },
       head("adv", "Advanced: exact counts", "This many in this many minutes make 100. A changed number sets its category to Custom.", toggle), adv),
     el("section", { class: "card pad col", "aria-labelledby": "certain" },
       el("h2", { id: "certain" }, "Certain evidence"),
-      el("p", { class: "small muted" }, "One is enough: probe paths, exploit strings, trap ports and names, unused SSH users, stray pages on the bare IP. Each can be set to Watch or Off."),
+      el("p", { class: "small muted" }, "One is enough: probe paths, exploit strings, scanner tools, trap ports and names, unused SSH users, stray pages on the bare IP. Each can be set to Watch or Off."),
       el("div", { class: "row small", style: "gap: 8px" }, certain.map(([k, n]) => chip(n + ": " + modeName[rules[k] || "enforce"], modeKind[rules[k] || "enforce"]))),
       el("a", { href: "#/settings/traps", class: "small" }, "Change in Probes and traps")));
   return f;

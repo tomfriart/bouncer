@@ -1,15 +1,15 @@
-import { el, api, num, when, ends, addr, addrLink, chip, place, searchIcon, pager, showMore, rowsFor, setPref, go, loading, failed, toast, ruleWords } from "./lib.js";
+import { el, api, num, when, ends, addr, addrLink, chip, place, searchIcon, pager, showMore, rowsFor, setPref, go, card, confirmDo, plural, loading, failed, toast, ruleWords, certainRules, countryName } from "./lib.js";
 
-const certain = new Set(["probe", "exploit", "trap", "trapname", "sshuser", "stray"]);
 export function banKind(b) {
-  const c = b.category || (b.source === "manual" ? "manual" : b.rule === "range" ? "range" : certain.has(b.rule) ? "certain" : "uncertain");
+  const c = b.category || (b.source === "manual" ? "manual" : b.rule === "range" ? "range" : certainRules.has(b.rule) ? "certain" : "uncertain");
   return { manual: chip("by hand", "mute"), range: chip("range", "info"), certain: chip("certain", "bad") }[c] || chip("uncertain", "warn");
 }
 const categories = [["", "Any category"], ["certain", "Certain"], ["uncertain", "Uncertain"], ["range", "Range"], ["manual", "By hand"]];
 const networks = [["", "Any network"], ["hosting", "Hosting"], ["home", "Home and mobile"]];
 const states = [["banned", "Banned"], ["ended", "Ended"], ["pardoned", "Pardoned"]];
 const ranges = [["", "Any time"], ["1", "Last hour"], ["24", "24 hours"], ["168", "7 days"], ["720", "30 days"], ["2160", "90 days"], ["8760", "1 year"]];
-const evidence = [["", "Any evidence"], ...Object.entries(ruleWords)];
+// several kinds is a choice only when a link asks for it: such bans are from before 0.28
+const evidence = (cur) => [["", "Any evidence"], ...Object.entries(ruleWords).filter(([k]) => k !== "multi" || k === cur)];
 
 // query is the API query for a list's filters, without the page
 export function query(q, keys) {
@@ -74,26 +74,126 @@ function banDialog(done) {
   net.focus();
 }
 
+// importDialog imports a list of bans, or downloads this one for another bouncer.
+// A chosen file is only looked at first: what it would do shows before Import.
+function importDialog(done) {
+  let list = null, asked = 0; // the file's name and text; the newest question to the server
+  const says = el("div", { class: "small", role: "status" });
+  const len = el("select", { class: "in", onchange: () => look() }, [["1", "1 day"], ["7", "7 days"], ["30", "30 days"], ["365", "1 year"]].map(([v, l]) => el("option", { value: v, selected: v === "30" }, l)));
+  const lenBox = el("label", { class: "f", style: "display: none" }, "How long a plain list's bans last", len);
+  const file = el("input", { class: "in", type: "file", accept: ".json,.txt,.csv", style: "padding: 8px 12px; height: auto", onchange: async () => {
+    const f = file.files[0], n = ++asked;
+    list = null;
+    if (!f) { show(); return; }
+    try { const text = await f.text(); if (n === asked) { list = { name: f.name, text }; look(); } } catch (e) { if (n === asked) show(null, "Couldn't read this file: " + e.message); }
+  } });
+  const yes = el("button", { class: "btn p", style: "display: none" }, "Import");
+  const what = (r) => [r.added ? plural(r.added, "new ban") : "", r.extended ? num(r.extended) + " made longer" : ""].filter(Boolean).join(", ");
+  const body = () => ({ ...list, days: parseInt(len.value, 10) });
+  // show says what the list would do, or what is wrong with it
+  const show = (r, err) => {
+    const n = r ? r.added + r.extended : 0;
+    lenBox.style.display = list && !list.text.trim().startsWith("{") ? "" : "none";
+    yes.style.display = n ? "" : "none";
+    yes.textContent = "Import " + plural(n, "ban");
+    yes.disabled = false;
+    says.style.color = err ? "var(--bad)" : "";
+    says.replaceChildren(...(err ? [err] : !r ? [] : [
+      el("p", {}, (n ? what(r) : "Nothing to import") + "." + (r.skippedCount ? ` Skips ${num(r.skippedCount)}:` : "")),
+      r.skippedCount ? el("ul", { style: "margin: 6px 0 0; padding-left: 18px" }, r.skipped.slice(0, 5).map((x) => el("li", { class: "wrap" }, addr(x.network) + ": " + x.why)),
+        r.skippedCount > 5 ? el("li", {}, `and ${num(r.skippedCount - 5)} more`) : null) : ""]));
+  };
+  const look = async () => {
+    const n = ++asked;
+    show();
+    try { const r = await api("POST", "/api/v1/bans/import", body()); if (n === asked) show(r); } catch (e) { if (n === asked) show(null, e.message); }
+  };
+  const d = el("dialog", { "aria-labelledby": "mvh" }, el("form", { class: "pad col", method: "dialog", onsubmit: async (e) => {
+    e.preventDefault();
+    if (yes.style.display) return; // Enter, with nothing to import
+    yes.disabled = true;
+    try { const r = await api("POST", "/api/v1/bans/import", { ...body(), apply: true }); d.close(); toast(`Imported ${what(r) || "nothing"}.`); done(); } catch (err) { show(null, err.message); }
+  } },
+  el("h2", { id: "mvh" }, "Import bans"),
+  el("label", { class: "f" }, "File", file, el("span", { class: "small muted", style: "font-weight: 400" }, "A list from another bouncer, or one address or range per line.")),
+  lenBox, says,
+  el("p", { class: "small" }, el("a", { href: "/api/v1/bans/export", download: "" }, "Download this list"), " to import it into another bouncer."),
+  el("div", { class: "row", style: "justify-content: flex-end" }, el("button", { type: "button", class: "btn", onclick: () => d.close() }, "Cancel"), yes)));
+  d.addEventListener("close", () => d.remove());
+  document.body.append(d);
+  d.showModal();
+}
+
+// everyMatch is every address a filter finds, not only the page shown
+async function everyMatch(filters) {
+  const nets = new Set();
+  for (let offset = 0, total = 1; offset < total; offset += 200) {
+    const p = await api("GET", `/api/v1/bans?offset=${offset}&limit=200&` + filters.toString());
+    p.items.forEach((b) => nets.add(b.network));
+    total = p.total;
+  }
+  return [...nets];
+}
+
+// unbanAll lifts every ban a filter finds, once one is set
+function unbanAll(total, filters, done) {
+  const one = total === 1;
+  return el("div", { class: "row", style: "margin-bottom: 12px" }, el("span", { class: "small muted" }, one ? "1 ban matches." : `${num(total)} bans match.`),
+    el("button", { type: "button", class: "btn s d", onclick: async () => {
+      let nets;
+      try { nets = await everyMatch(filters); } catch (e) { toast(e.message, true); return; }
+      if (!nets.length) { done(); return; }
+      confirmDo(nets.length === 1 ? "Unban it? bouncer bans it again only if it does something new. It learns nothing from this."
+        : `Unban all ${num(nets.length)}? bouncer bans them again only if they do something new. It learns nothing from this.`, "Unban", async () => {
+        try {
+          const r = await api("POST", "/api/v1/bans/unban", { networks: nets });
+          toast(`Unbanned ${num(r.unbanned)}.` + (r.missing ? ` ${num(r.missing)} had ended already.` : ""));
+        } catch (e) { toast(e.message, true); }
+        done();
+      });
+    } }, one ? "Unban it" : "Unban all " + num(total)));
+}
+
+// protectedHits puts who would be banned now, were they not protected, above the list
+async function protectedHits(list) {
+  let box = null;
+  const rows = (await api("GET", "/api/v1/pending")).protected.map((d) => {
+    const row = el("div", { class: "li" }, el("div", { class: "sp", style: "min-width: 0" }, addrLink(d.network),
+      el("div", { class: "small wrap" }, `${ruleWords[d.rule] || d.rule}. Not banned: ${d.protected}.`)),
+    el("button", { type: "button", class: "btn s", "aria-label": "Dismiss " + addr(d.network), onclick: async () => {
+      try { await api("POST", "/api/v1/pending/dismiss", { network: d.network }); } catch (e) { if (e.status !== 404) { toast(e.message, true); return; } }
+      row.remove();
+      if (!box.querySelector(".li")) box.remove();
+    } }, "Dismiss"));
+    return row;
+  });
+  if (rows.length) list.before(box = card("Would be banned, but protected", null, rows));
+}
+
 export default async function bans(main, r) {
   const q = r.q, state = q.get("state") || "banned";
   const limit = await rowsFor("Bans");
   const page = Math.max(1, parseInt(q.get("page"), 10) || 1);
-  const keys = ["state", "q", "hours", "category", "rule", "network"], filters = query(q, keys);
+  const keys = ["state", "q", "hours", "category", "rule", "network", "country"], filters = query(q, keys);
+  const narrowed = keys.some((k) => k !== "state" && q.get(k)), again = () => go("bans", q);
   const sub = el("p", { class: "muted" }, "…");
   const stateSeg = seg("State", states, state, (v) => setQ("bans", q, "state", v === "banned" ? "" : v));
   main.append(
     el("header", { class: "row", style: "justify-content: space-between; align-items: flex-end" },
       el("div", { class: "col", style: "gap: 4px" }, el("h1", {}, "Bans"), sub),
-      el("button", { type: "button", class: "btn p", onclick: () => banDialog(() => go("bans", q)) }, "+ Ban an address")),
+      el("div", { class: "row", style: "gap: 8px" }, el("button", { type: "button", class: "btn", onclick: () => importDialog(again) }, "Import"),
+        el("button", { type: "button", class: "btn p", onclick: () => banDialog(again) }, "+ Ban an address"))),
     el("div", { role: "toolbar", "aria-label": "Filter bans", class: "row", style: "gap: 10px" },
       searchBox(q, "bans", "Search bans", "Address, owner, country or reason"),
       stateSeg,
       select("Category", categories, q.get("category") || "", (v) => setQ("bans", q, "category", v)),
-      select("Evidence", evidence, q.get("rule") || "", (v) => setQ("bans", q, "rule", v)),
+      select("Evidence", evidence(q.get("rule")), q.get("rule") || "", (v) => setQ("bans", q, "rule", v)),
       select("Network", networks, q.get("network") || "", (v) => setQ("bans", q, "network", v)),
+      q.get("country") ? select("Country", [["", "Any country"], [q.get("country"), countryName(q.get("country"))]], q.get("country"), (v) => setQ("bans", q, "country", v)) : null, // a link from the map
       select("Time", ranges, q.get("hours") || "", (v) => setQ("bans", q, "hours", v))));
   const box = el("div", {}, loading());
   main.append(box);
+  if (state === "banned" && !narrowed && page === 1) protectedHits(box).catch(() => {});
 
   Promise.all(["banned", "ended", "pardoned"].map((s) => api("GET", `/api/v1/bans?offset=0&limit=1&state=${s}` + (s === "banned" ? "" : "&hours=720")).then((x) => x.total)))
     .then(([b, e, p]) => { stateSeg.firstChild.textContent = "Banned " + num(b); sub.textContent = `${num(b)} banned · ${num(e)} ended and ${num(p)} pardoned in the last 30 days`; }).catch(() => {});
@@ -105,7 +205,7 @@ export default async function bans(main, r) {
   const when2 = (b) => state === "pardoned" ? b.unbanned : state === "ended" ? b.expires : b.created;
   const endsCell = (b) => state === "banned" ? ends(b.expires) : state === "ended" ? "ended " + when(b.expires) : "pardoned " + when(b.unbanned);
   if (!data.total) {
-    box.replaceChildren(el("p", { class: "card empty" }, q.get("q") || q.get("hours") || q.get("category") || q.get("rule") || q.get("network") ? "Nothing matches. Clear the search or the filters." : state === "banned" ? "Nothing is banned." : "Nothing here in this time."));
+    box.replaceChildren(el("p", { class: "card empty" }, narrowed ? "Nothing matches. Clear the search or the filters." : state === "banned" ? "Nothing is banned." : "Nothing here in this time."));
     return;
   }
   const owner = (b) => place(b.owner, b.country);
@@ -141,5 +241,5 @@ export default async function bans(main, r) {
   }, () => { const n = new URLSearchParams(q); n.set("page", Math.floor((offset + shown) / limit) + 1); go("bans", n); });
   const m = moreBtn(); if (m) list.append(m);
   if (offset) list.append(pager({ total: data.total, offset, limit, list: "Bans", onPage: (p) => { const n = new URLSearchParams(q); n.set("page", p); go("bans", n); }, onRows: async (n) => { await setPref("rowsBans", n); go("bans", filters); } }));
-  box.replaceChildren(table, list);
+  box.replaceChildren(...(state === "banned" && narrowed ? [unbanAll(data.total, filters, again)] : []), table, list);
 }

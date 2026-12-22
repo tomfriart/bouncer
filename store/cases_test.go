@@ -7,6 +7,8 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -88,6 +90,7 @@ func old019(t *testing.T, path string) {
 			t.Fatal(err)
 		}
 	}
+	db.Exec(`CREATE TABLE IF NOT EXISTS short_bans(network TEXT PRIMARY KEY)`)
 	db.Exec(`INSERT INTO short_bans(network) VALUES('203.0.113.150')`)
 	db.Exec(`INSERT INTO reviews(network,created,rule,reason,why,signs,evidence) VALUES('192.0.2.140',200,'names','r','w','{}','[]')`)
 	db.Exec(`INSERT INTO reviews(network,created,rule,reason,why,signs,evidence,decided,outcome) VALUES('192.0.2.33',150,'names','r','w','{}','[]',160,'person')`)
@@ -115,7 +118,7 @@ func TestUpgradeFrom019(t *testing.T) {
 		}
 	}
 	for n, want := range map[string]string{
-		"203.0.113.40": "rule", "2001:db8:4::/64": "manual", "198.51.100.77": "hand", "203.0.113.150": "short",
+		"203.0.113.40": "rule", "2001:db8:4::/64": "manual", "198.51.100.77": "hand", "203.0.113.150": "rule", // short_bans went in 0.28
 	} {
 		c, _ := st.Case(n)
 		if c.Length != want {
@@ -189,12 +192,11 @@ func TestCasesFollowBansAndReviews(t *testing.T) {
 		{"banned", func() error {
 			return st.PutBan(&Ban{Network: n, Source: "rule", Created: 30, Expires: &exp, Active: true, Strikes: 1})
 		}, "banned"},
-		{"short", func() error { return st.SetShort(n, true) }, "banned"},
 		{"expired", func() error { return st.Unban(n, 40) }, "ended"},
 		{"banned again", func() error {
-			return st.PutBan(&Ban{Network: n, Source: "rule", Created: 50, Expires: &exp, Active: true, Strikes: 2})
+			return st.PutBan(&Ban{Network: n, Source: "rule", Created: 50, Expires: &exp, Active: true, Step: 2})
 		}, "banned"},
-		{"lifted", func() error { _, err := st.LiftMany([]string{n}, 60); return err }, "pardoned"},
+		{"lifted", func() error { _, err := st.LiftMany([]string{n}, 60, "unbanned"); return err }, "pardoned"},
 	}
 	rows := 0
 	for _, s := range steps {
@@ -213,27 +215,23 @@ func TestCasesFollowBansAndReviews(t *testing.T) {
 		}
 	}
 	c, _ := st.Case(n)
-	if c.Length != "short" || c.Strikes != 0 {
+	if c.Length != "rule" || c.Strikes != 0 { // pardoned: no step any more
 		t.Errorf("case %+v", c)
 	}
 	h, _ := st.CaseHistory(n)
 	if h[len(h)-1].From != "banned" || h[len(h)-1].At != 60 {
 		t.Errorf("last history row %+v", h[len(h)-1])
 	}
-	// Unban then ResetStrikes: the owner's lift ends as pardoned.
+	// A ban that ran out, then the owner's word: pardoned.
 	m := "198.51.100.5"
 	st.PutBan(&Ban{Network: m, Source: "rule", Created: 1, Expires: &exp, Active: true, Strikes: 1})
 	st.Unban(m, 70)
-	st.ResetStrikes(m)
-	if got := caseState(t, st, m); got != "pardoned" {
-		t.Fatalf("unban + reset: %q", got)
-	}
-	// A wrong ban is noted on the case's history.
-	if err := st.AddWrongBan(m, "probe", 80); err != nil {
-		t.Fatal(err)
+	st.Pardon(m, 71, "a person")
+	if b, _ := st.BanByNetwork(m); *b.Unbanned != 70 {
+		t.Fatalf("it ended at 70, not %d", *b.Unbanned)
 	}
 	if got := caseState(t, st, m); got != "pardoned" {
-		t.Fatalf("after wrong ban: %q", got)
+		t.Fatalf("ended + pardon: %q", got)
 	}
 }
 
@@ -251,13 +249,13 @@ func TestBannedCasesMatchActiveBans(t *testing.T) {
 		case 2:
 			err = st.Unban(n, i)
 		case 3:
-			err = st.ResetStrikes(n)
+			err = st.Pardon(n, i, "a person")
 		case 4:
 			_, err = st.AddReview(Review{Network: n, Created: i, Rule: "names"})
 		case 5:
 			st.DecideReview(n, "person", i) // no open review is fine here
 		case 6:
-			_, err = st.LiftMany([]string{n}, i)
+			_, err = st.LiftMany([]string{n}, i, "unbanned")
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -322,5 +320,87 @@ func TestNoteScoresKeepsReviewHistory(t *testing.T) {
 	st.NoteScores(map[string]int{}, 20+31*86400)
 	if h, _ := st.CaseHistory("198.51.100.3/32"); len(h) == 0 {
 		t.Fatal("review history forgotten")
+	}
+}
+
+// The history says how long each ban was, how it ended and who did it, once.
+func TestHistorySaysHowLong(t *testing.T) {
+	st := openAt(t, filepath.Join(t.TempDir(), "t.db"))
+	const n, day = "203.0.113.9/32", 86400
+	ban := func(at, secs int64, rule string, step, strikes int) *Ban {
+		b := &Ban{Network: n, Source: "rule", Rule: rule, Reason: "r", Created: at, Active: true, Step: step, Strikes: strikes}
+		if rule == "" {
+			b.Source = "manual"
+		}
+		if secs > 0 {
+			end := at + secs
+			b.Expires = &end
+		}
+		return b
+	}
+	mine := ban(9000, day, "nohost", 4, 0)
+	mine.By = "you"
+	lift := func(at int64, why string) error { _, err := st.LiftMany([]string{n}, at, why); return err }
+	for i, do := range []func() error{
+		func() error { return st.PutUnsure(ban(100, 60, "nohost", 1, 0), true) },
+		func() error { return st.Unban(n, 160) },
+		func() error { return st.PutUnsure(ban(200, 300, "nohost", 2, 0), true) },
+		func() error { return st.Unban(n, 501) },
+		func() error { return st.PutUnsure(ban(600, 600, "nohost", 3, 0), false) },
+		func() error { return st.PutBan(ban(700, 30*day, "probe", 0, 1)) },
+		func() error { b := ban(700, 60*day, "probe", 0, 1); b.Note = "mine"; return st.PutBan(b) }, // an edit, no new ban
+		func() error { return lift(800, "unbanned") },
+		func() error { return st.PutBan(ban(1000, 0, "", 0, 0)) },
+		func() error { return lift(1100, "a person") },
+		func() error { return st.PutBan(ban(1200, 3*day, "", 0, 0)) },
+		func() error { return st.Unban(n, 1200+3*day) },
+		func() error { return st.PutBan(ban(1200+4*day, 0, "agent", 0, 3)) },
+		func() error { return st.Pardon(n, 1200+5*day, "a person") },
+		func() error { return st.PutUnsure(mine, true) },
+	} {
+		if err := do(); err != nil {
+			t.Fatalf("%d: %v", i, err)
+		}
+	}
+	h, err := st.CaseHistory(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range h {
+		got = append(got, e.To+": "+e.Reason+" · "+e.By)
+	}
+	want := []string{
+		"banned: 1st time: 1 minute · bouncer",
+		"ended: the minute was over · bouncer",
+		"banned: 2nd time: 5 minutes · bouncer",
+		"ended: the 5 minutes were over · bouncer",
+		"banned: 10 minutes, until you decide in Review · bouncer",
+		"banned: certain evidence, 1st time: 30 days · bouncer",
+		"pardoned: unbanned · you",
+		"banned: for good · you",
+		"pardoned: a person · you",
+		"banned: 3 days · you",
+		"ended: the 3 days were over · bouncer",
+		"banned: certain evidence, 3rd time: for good · bouncer",
+		"pardoned: a person · you",
+		"banned: 4th time: 1 day · you",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestLengthWords(t *testing.T) {
+	for secs, want := range map[int64]string{0: "for good", 60: "1 minute", 600: "10 minutes", 3600: "1 hour", 5400: "90 minutes", 86400: "1 day", 90000: "25 hours",
+		30 * 86400: "30 days", 3*86400 + 700: "3 days", 5*3600 + 700: "5 hours", 1: "1 minute"} {
+		if got := LengthWords(secs); got != want {
+			t.Errorf("%d: %q, want %q", secs, got, want)
+		}
+	}
+	for n, want := range map[int]string{1: "1st", 2: "2nd", 3: "3rd", 4: "4th", 11: "11th", 12: "12th", 13: "13th", 21: "21st", 102: "102nd", 113: "113th"} {
+		if got := Nth(n); got != want {
+			t.Errorf("%d: %q, want %q", n, got, want)
+		}
 	}
 }

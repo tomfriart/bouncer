@@ -58,7 +58,7 @@ func (e *Engine) judgeAll(st store.Settings, in detect.Input, strays []detect.De
 				enforced = append(enforced, x.Evidence)
 			}
 		}
-		vin := e.verdictInput(st, n, all, in.Events, now)
+		vin := e.verdictInput(st, n, all, now)
 		j := &judged{in: vin}
 		// the rules in Enforce decide; the ones in Watch only show what they would add
 		ein := vin
@@ -73,6 +73,9 @@ func (e *Engine) judgeAll(st store.Settings, in detect.Input, strays []detect.De
 		best := -1.0
 		for _, x := range ev {
 			if !use(x) || x.Need <= 0 {
+				continue
+			}
+			if j.out.Score >= 100 && x.Certain != j.out.Certain { // the evidence that made it names it
 				continue
 			}
 			s := float64(x.Count) / float64(x.Need)
@@ -140,14 +143,15 @@ func (j *judged) decision(network string, now int64) (detect.Decision, bool) {
 		return detect.Decision{}, false
 	}
 	d := detect.Decision{Time: now, Network: network, Rule: j.top.Rule, Setting: j.setting, EvidenceIDs: j.ids}
-	r := triage.Result{Why: j.out.Why, BotSigns: j.in.Bot, PersonSigns: append(slices.Clone(j.in.Strong), j.in.Weak...), Short: j.out.Short}
+	r := triage.Result{Why: j.out.Why, BotSigns: j.in.Bot, PersonSigns: append(slices.Clone(j.in.Strong), j.in.Weak...), Strong: len(j.in.Strong),
+		Score: j.out.Score, Certain: j.out.Certain, Wait: j.out.Wait}
 	switch j.out.Result {
 	case verdict.Ban:
 		r.Verdict = triage.Bot
-		d.Reason, d.Short = j.out.Why, j.out.Short
+		d.Reason, d.Certain = j.out.Why, j.out.Certain
 	case verdict.Review:
 		r.Verdict = triage.Unsure
-		d.Reason, d.Review = j.top.Reason, j.out.Why
+		d.Reason, d.Review, d.Certain, d.Wait = j.top.Reason, j.out.Why, j.out.Certain, j.out.Wait
 	case verdict.Spared:
 		r.Verdict = triage.Person
 		d.Reason, d.Protected = "the "+j.setting+" rule", strings.Join(r.PersonSigns, ", ")
@@ -167,7 +171,8 @@ func (j *judged) decision(network string, now int64) (detect.Decision, bool) {
 		d.Verdict = string(r.Verdict)
 	}
 	signs, _ := json.Marshal(r)
-	d.Signs = string(signs)
+	weighed, _ := json.Marshal(j.weighing())
+	d.Signs, d.Weighed = string(signs), string(weighed)
 	return d, true
 }
 
@@ -247,14 +252,36 @@ func (e *Engine) judgeRound(st store.Settings, in detect.Input, evs []detect.Sto
 	return js, nil
 }
 
-// Judgement is how the last round weighed a network: what went in, what came
-// out. false: it had no evidence worth weighing then.
-func (e *Engine) Judgement(network string) (verdict.Input, verdict.Out, bool) {
+// Weighing is how a network was weighed: its evidence and signs, and what came
+// out.
+type Weighing struct {
+	Evidence []verdict.Evidence `json:"evidence"`
+	Bot      []string           `json:"bot"`
+	Strong   []string           `json:"strong"`
+	Weak     []string           `json:"weak"`
+	verdict.Out
+}
+
+func (j *judged) weighing() *Weighing {
+	return &Weighing{Evidence: j.in.Evidence, Bot: j.in.Bot, Strong: j.in.Strong, Weak: j.in.Weak, Out: j.out}
+}
+
+// Judgement is how a network was weighed, for its page. While a ban runs that
+// is what led to it (nothing, when you made it): the rules don't weigh it
+// again, and proof gets too old to count. Else it is the last round's, and when
+// that found nothing, what led to its last ban (b; nil: it had none).
+func (e *Engine) Judgement(network string, b *store.Ban) *Weighing {
+	var led *Weighing
+	if b != nil && json.Unmarshal([]byte(b.Weighed), &led) != nil {
+		led = nil
+	}
+	if b != nil && b.Active && (led != nil || b.Source == "manual") {
+		return led
+	}
 	e.judgedMu.Lock()
 	defer e.judgedMu.Unlock()
-	j, ok := e.lastJudged[network]
-	if !ok {
-		return verdict.Input{}, verdict.Out{}, false
+	if j, ok := e.lastJudged[network]; ok {
+		return j.weighing()
 	}
-	return j.in, j.out, true
+	return led
 }

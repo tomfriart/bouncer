@@ -266,9 +266,6 @@ func TestSettingsMinimums(t *testing.T) {
 	if code, msg := putSettings(v, func(m map[string]any) { m["trap"] = map[string]int{"count": 1, "minutes": 60} }); code != 200 {
 		t.Fatalf("trap 1: %d %s", code, msg)
 	}
-	if code, _ := putSettings(v, func(m map[string]any) { m["multi"] = map[string]int{"count": 1, "minutes": 60} }); code != 400 {
-		t.Fatalf("multi 1: %d", code)
-	}
 }
 
 func TestSettingsBadTrapPort(t *testing.T) {
@@ -339,23 +336,6 @@ func TestCountriesEmptyWithoutDB(t *testing.T) {
 	v.get(t, "/api/v1/countries", &got)
 	if got == nil || len(got) != 0 {
 		t.Fatalf("got %v", got)
-	}
-}
-
-func TestPageHasServicesAndCountries(t *testing.T) {
-	v := setup(t)
-	page := v.do("GET", "/old/", "", lan, nil).Body.String()
-	for _, want := range []string{`id="services"`, `id="countries"`, `Mail preset`, `id="newPorts"`, `name="trap.count"`, `name="multi.count"`, `name="protect"`, `id="suggest"`} {
-		if !strings.Contains(page, want) {
-			t.Errorf("page lacks %s", want)
-		}
-	}
-	if strings.Contains(page, "OPEN_PORTS") {
-		t.Error("page still sends people to OPEN_PORTS")
-	}
-	js := v.do("GET", "/old/app.js", "", lan, nil).Body.String()
-	if strings.Contains(js, `"/api/`+`summary`) {
-		t.Error("app.js calls the old API")
 	}
 }
 
@@ -620,16 +600,6 @@ func TestStats24Hours(t *testing.T) {
 	}
 }
 
-// Activity is the first tab; Logs follows the ban list.
-func TestPageTabsOrder(t *testing.T) {
-	v := setup(t)
-	page := v.do("GET", "/old/", "", lan, nil).Body.String()
-	a, s, b, l := strings.Index(page, `data-tab="activity"`), strings.Index(page, `data-tab="stats"`), strings.Index(page, `data-tab="bans"`), strings.Index(page, `data-tab="logs"`)
-	if a < 0 || !(a < s && s < b && b < l) || !strings.Contains(page, `id="tab-logs"`) {
-		t.Fatalf("order %d %d %d %d", a, s, b, l)
-	}
-}
-
 // When clocks go back an hour, that hour is one bar, not two.
 func TestHourBarsUnique(t *testing.T) {
 	loc, err := time.LoadLocation("Europe/Brussels")
@@ -648,5 +618,65 @@ func TestHourBarsUnique(t *testing.T) {
 	}
 	if len(labels) != 24 {
 		t.Fatalf("%d bars", len(labels))
+	}
+}
+
+// The six lengths for uncertain evidence: all six, from a minute to 3650 days,
+// none shorter than the one before.
+func TestSettingsUnsureMinutes(t *testing.T) {
+	v := setup(t)
+	set := func(l ...int) (int, string) {
+		return putSettings(v, func(m map[string]any) { m["unsureMinutes"] = l })
+	}
+	for _, bad := range [][]int{{}, {1, 5, 10, 1440, 4320}, {1, 5, 10, 1440, 4320, 43200, 43200}, {0, 5, 10, 1440, 4320, 43200},
+		{-1, 5, 10, 1440, 4320, 43200}, {1, 5, 4, 1440, 4320, 43200}, {1, 5, 10, 1440, 4320, 3650*1440 + 1}} {
+		if code, msg := set(bad...); code != 400 || !strings.Contains(msg, "uncertain evidence") {
+			t.Errorf("%v: %d %s", bad, code, msg)
+		}
+	}
+	if code, msg := set(1, 1, 30, 30, 4320, 3650*1440); code != 200 {
+		t.Fatalf("a good list: %d %s", code, msg)
+	}
+	st, _ := v.st.Settings()
+	if fmt.Sprint(st.UnsureMinutes) != "[1 1 30 30 4320 5256000]" || !st.LearnLimits {
+		t.Fatalf("stored %v, learn %v", st.UnsureMinutes, st.LearnLimits)
+	}
+	if code, _ := putSettings(v, func(m map[string]any) { m["learnLimits"] = false }); code != 200 {
+		t.Fatal(code)
+	}
+	if st, _ := v.st.Settings(); st.LearnLimits {
+		t.Fatal("still learning")
+	}
+}
+
+// Saving new lengths moves the end of the running ones, as with hard proof.
+func TestUnsureLengthsMoveBans(t *testing.T) {
+	v := setup(t)
+	created := now()
+	end := created + 86400
+	v.st.PutUnsure(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "nohost", Created: created, Started: created, Expires: &end, Active: true, Step: 4}, true)
+	if code, msg := putSettings(v, func(m map[string]any) { m["unsureMinutes"] = []int{1, 5, 10, 2880, 4320, 43200} }); code != 200 {
+		t.Fatalf("%d %s", code, msg)
+	}
+	if b, _ := v.st.BanByNetwork("203.0.113.42/32"); b.Expires == nil || *b.Expires != created+2*86400 {
+		t.Fatalf("%+v", b)
+	}
+}
+
+// A ban by hand replaces a running ban on uncertain evidence: a minute isn't
+// what the owner asks for. Any other ban stays as it is.
+func TestHandBanOverAShortBan(t *testing.T) {
+	v := setup(t)
+	end := now() + 60
+	v.st.PutUnsure(&store.Ban{Network: "203.0.113.42/32", Source: "rule", Rule: "nohost", Created: now(), Expires: &end, Active: true, Step: 1}, true)
+	v.st.PutBan(&store.Ban{Network: "203.0.113.43/32", Source: "rule", Rule: "probe", Created: now(), Active: true, Strikes: 1})
+	if w := v.do("POST", "/api/v1/bans", `{"network":"203.0.113.42"}`, lan, nil); w.Code != 201 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if b, _ := v.st.BanByNetwork("203.0.113.42/32"); !b.Active || b.Source != "manual" || b.Expires != nil || b.Step != 0 {
+		t.Fatalf("%+v", b)
+	}
+	if w := v.do("POST", "/api/v1/bans", `{"network":"203.0.113.43"}`, lan, nil); w.Code != 409 {
+		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }

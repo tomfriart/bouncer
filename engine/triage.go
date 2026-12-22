@@ -37,7 +37,7 @@ func (e *Engine) strays(st store.Settings, evs []detect.Stored, infos []detect.B
 	}
 	var active []netip.Prefix
 	for _, b := range infos {
-		if p, err := detect.ParsePrefix(b.Network); err == nil && b.Active {
+		if p, err := detect.ParsePrefix(b.Network); err == nil && b.Active && !b.Unsure {
 			active = append(active, p)
 		}
 	}
@@ -57,9 +57,9 @@ func (e *Engine) strays(st store.Settings, evs []detect.Stored, infos []detect.B
 		if _, ok := e.personOrRegular(now)(k); ok { // the owner said so, or a regular visitor
 			continue
 		}
-		var lifted int64 // only requests after the owner last lifted a ban count
+		var lifted int64 // only requests after its last ban ended count, but for a ban on counts
 		for _, b := range infos {
-			if p, err := detect.ParsePrefix(b.Network); err == nil && b.Unbanned != nil && p.Overlaps(k) {
+			if p, err := detect.ParsePrefix(b.Network); err == nil && b.Unbanned != nil && !b.Unsure && p.Overlaps(k) {
 				lifted = max(lifted, *b.Unbanned)
 			}
 		}
@@ -232,15 +232,25 @@ func (e *Engine) triageLine(since int64) string {
 }
 
 // DecideReview settles an open review: "ban" bans the address as its rule
-// would have, "person" marks it as a person for PersonDays.
+// would have, "person" marks it as a person for PersonDays, lifts the short ban
+// it waited in and starts its lengths over.
 func (e *Engine) DecideReview(network, decision string) error {
+	since, err := e.decideReview(network, decision)
+	if err == nil && decision == "person" {
+		e.teach(network, since)
+	}
+	return err
+}
+
+// decideReview returns when the review opened.
+func (e *Engine) decideReview(network, decision string) (int64, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := e.now()
 	var r *store.Review
-	open, err := e.St.OpenReviews()
+	open, err := e.St.OpenReviews() // the one that is asked
 	if err != nil {
-		return err
+		return 0, err
 	}
 	for i := range open {
 		if open[i].Network == network {
@@ -248,74 +258,82 @@ func (e *Engine) DecideReview(network, decision string) error {
 		}
 	}
 	if r == nil {
-		return ErrNoReview
+		return 0, ErrNoReview
 	}
-	if decision == "ban" { // banned some other way meanwhile: leave that ban as it is
-		if old, _ := e.St.BanByNetwork(network); old != nil && old.Active {
-			return e.St.DecideReview(network, "banned: "+old.Reason, now)
-		}
+	old, err := e.St.BanByNetwork(network)
+	if err != nil {
+		return 0, err
+	}
+	banned := old != nil && old.Active
+	if waiting := banned && old.Step > 0 && brief(old); decision == "ban" && banned && !waiting { // some other way meanwhile: leave that ban as it is
+		return 0, e.St.DecideReview(network, "banned: "+old.Reason, now)
 	}
 	switch decision {
 	case "ban":
 		st, err := e.St.Settings()
 		if err != nil {
-			return err
+			return 0, err
 		}
-		b := &store.Ban{Network: network, Source: "rule", Rule: r.Rule, Reason: r.Reason + "; you judged it a bot", Created: now, Started: now,
-			Active: true, EvidenceIDs: r.Evidence, Strikes: 1}
-		if old, _ := e.St.BanByNetwork(network); old != nil {
-			b.Note = old.Note
-			if old.Source == "rule" {
-				b.Strikes = old.Strikes + 1
-			}
+		b, err := e.reviewBan(st, *r, now)
+		if err != nil {
+			return 0, err
 		}
-		b.Expires = banEnd(st, b, e.hosting(network))
-		if err := e.St.PutBan(b); err != nil {
-			return err
+		if err := e.putRuleBan(b); err != nil {
+			return 0, err
 		}
-		e.St.SetShort(network, false)
 	case "person":
-		if err := e.St.MarkPerson(network, "you marked it as a person", now+PersonDays*86400); err != nil {
-			return err
-		}
+		return r.Created, e.St.SayPerson(network, "you marked it as a person", now+PersonDays*86400, now, old != nil && old.Step > 0)
 	default:
-		return fmt.Errorf("decision is ban or person, not %q", decision)
+		return 0, fmt.Errorf("decision is ban or person, not %q", decision)
 	}
-	return e.St.DecideReview(network, decision, now)
+	return r.Created, e.St.DecideReview(network, decision, now)
 }
 
 // ErrNoReview: the network has no open review.
 var ErrNoReview = fmt.Errorf("no open review for that address")
 
-// WrongBan lifts a ban that hit a person, marks the address as a person and
-// counts the mistake against the ban's rule.
+// WrongBan is your "yes, a person" to a ban: it is lifted if it still runs, the
+// address counts as a person for PersonDays, the mistake counts against the ban's
+// rule, and what the address asked for is learned.
 func (e *Engine) WrongBan(network string) error {
+	since, err := e.wrongBan(network)
+	if err == nil {
+		e.teach(network, since)
+	}
+	return err
+}
+
+// wrongBan returns when the ban began. One that ended by itself can be wrong
+// too: a minute is over before anyone can say so.
+func (e *Engine) wrongBan(network string) (int64, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := e.now()
 	b, err := e.St.BanByNetwork(network)
-	if err != nil || b == nil || !b.Active {
-		return ErrNotBanned
+	if err != nil {
+		return 0, err
 	}
-	if err := e.St.Unban(network, now); err != nil {
-		return err
+	if b == nil || !b.Active && (b.Unbanned == nil || *b.Unbanned < now-learnDays*86400) {
+		return 0, ErrNotBanned
 	}
-	e.St.ResetStrikes(network)
-	rule := b.Rule
-	if b.Source != "rule" || rule == "" {
-		rule = b.Source
+	if _, said := e.St.Marked(network, now); b.Active || !said { // once per ban
+		rule := b.Rule
+		if b.Source != "rule" || rule == "" {
+			rule = b.Source
+		}
+		if err := e.St.AddWrongBan(network, rule, now); err != nil {
+			return 0, err
+		}
 	}
-	if err := e.St.AddWrongBan(network, rule, now); err != nil {
-		return err
-	}
-	return e.St.MarkPerson(network, "you said its ban was wrong", now+PersonDays*86400)
+	return b.Created, e.St.SayPerson(network, "you said its ban was wrong", now+PersonDays*86400, now, true)
 }
 
-// ErrNotBanned: the network isn't banned.
+// ErrNotBanned: the network isn't banned, nor was in the last month.
 var ErrNotBanned = fmt.Errorf("that address is not banned")
 
 // closeSettled closes reviews that no longer need you: the address got banned
-// some other way (by hand, a range, another rule) or is allowed now.
+// some other way (by hand, a range, hard proof) or is allowed now. The short
+// bans it gets while it waits leave the question open.
 func (e *Engine) closeSettled(infos []detect.BanInfo, allow []string, now int64) {
 	open, err := e.St.OpenReviews()
 	if err != nil {
@@ -331,7 +349,7 @@ func (e *Engine) closeSettled(infos []detect.BanInfo, allow []string, now int64)
 			continue
 		}
 		for _, b := range infos {
-			if q, err := detect.ParsePrefix(b.Network); err == nil && b.Active && q.Bits() <= p.Bits() && q.Contains(p.Addr()) {
+			if q, err := detect.ParsePrefix(b.Network); err == nil && b.Active && !(b.Unsure && b.Brief) && q.Bits() <= p.Bits() && q.Contains(p.Addr()) {
 				e.St.DecideReview(r.Network, "banned: "+b.Network, now)
 				break
 			}
