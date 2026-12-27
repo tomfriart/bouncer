@@ -61,7 +61,8 @@ func Next(base, value, most, days int, tight bool) int {
 
 // Most is what the busiest person did in one window, per rule, on these days.
 // What is normal here counts too, and so does what a site answered in between:
-// a limit must leave room for it.
+// a limit must leave room for it. Where a day counts as well, at a multiple of
+// the window's count, the day is worth that much less.
 func Most(in Input, days map[Day]string) map[string]int {
 	d := in.In
 	d.Bans, d.Events, d.Served, d.Normal = nil, nil, nil, nil
@@ -71,13 +72,15 @@ func Most(in Input, days map[Day]string) map[string]int {
 			d.Events = append(d.Events, ev)
 		}
 	}
-	out := map[string]int{}
+	d.Day = d.Events
+	out, own := map[string]int{}, map[string]int{}
 	for _, c := range counted {
-		out[c.rule] = 0
+		n, _ := c.get(&d.Settings)
+		out[c.rule], own[c.rule] = 0, *n
 	}
 	for _, s := range detect.Scores(d) {
 		if n, ok := out[s.Setting]; ok {
-			out[s.Setting] = max(n, s.Count)
+			out[s.Setting] = max(n, (s.Count*own[s.Setting]+s.Need-1)/s.Need)
 		}
 	}
 	return out

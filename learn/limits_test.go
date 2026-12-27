@@ -250,3 +250,26 @@ func TestHoldKeepsWhatIsOff(t *testing.T) {
 		t.Fatal("a rule that is off")
 	}
 }
+
+// The count for unknown names under your domains is also what makes a day of
+// them too many, at twice as many: a person who does a few an hour all day
+// keeps it up as well.
+func TestLimitFollowsAWholeDay(t *testing.T) {
+	j := &journal{}
+	for i := range int64(11) { // 11 different ones, one an hour
+		j.unknown(person, noon-6*3600+i*3600, "old.example.com", fmt.Sprintf("/part/%c", 'a'+i))
+	}
+	in := input(j)
+	in.In.Settings.NoHostOwn.Count, in.In.Settings.LearnLimits = 15, true
+	if got := Most(in, Clean(in))["nohostOwn"]; got != 6 {
+		t.Errorf("most %d, want half of 11", got)
+	}
+	in.People[on("203.0.113.7", noon)], in.People[on("203.0.113.8", noon)] = "login", "login"
+	var ls []Limit
+	for range 12 {
+		ls = Limits(in, ls)
+	}
+	if got := limitsOf(ls)["nohostOwn"]; got != 12 {
+		t.Errorf("came down to %d", got)
+	}
+}

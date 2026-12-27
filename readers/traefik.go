@@ -27,7 +27,7 @@ type WebRules struct {
 	Routed func(host string, at int64)
 	// Served, when set, hears the address of each request a site answered
 	// (below 400): someone using the site, whatever else they ask for
-	Served func(ip string, at int64)
+	Served func(ip, page string, at int64)
 	// Answered: a path (lower case, no query) a site answered with a status
 	// below 400, with the site's name; learned probe patterns never cover one
 	Answered func(host, path, ip string, moved bool, at int64)
@@ -205,7 +205,7 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 		r.Routed(SiteName(strings.ToValidUTF8(in.RequestHost, "")), ev.Time)
 	}
 	if !noSite && answered && (in.DownstreamStatus < 300 || in.DownstreamStatus == 304) && r.Served != nil { // a redirect shows nobody using the site
-		r.Served(ev.IP, ev.Time)
+		r.Served(ev.IP, strings.ToLower(path), ev.Time)
 	}
 	if !noSite && answered && in.DownstreamStatus < 400 && r.Answered != nil && !ignoredPath(path, r.Ignore) {
 		r.Answered(ev.Host, strings.ToLower(path), ev.IP, in.DownstreamStatus >= 300 && in.DownstreamStatus != 304, ev.Time)

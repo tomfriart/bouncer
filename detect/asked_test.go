@@ -204,7 +204,7 @@ func TestMonitorAcrossSites(t *testing.T) {
 func TestMailNamesNeverCount(t *testing.T) {
 	var b evb
 	for i := int64(0); i < 30; i++ {
-		b.ask(now-i, event.NoHost, "203.0.113.5", "autodiscover.example.com", fmt.Sprintf("/try%d", i))
+		b.ask(now-i, event.NoHost, "203.0.113.5", "autodiscover.example.com", fmt.Sprintf("/autodiscover/try%d", i))
 		b.ask(now-i, event.NoHost, "203.0.113.5", "mta-sts.example.com", "/")
 	}
 	b.ask(now, event.NoHost, "203.0.113.6", "autodiscover.example.net", "/") // someone else's

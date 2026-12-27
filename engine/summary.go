@@ -67,7 +67,11 @@ func (e *Engine) learnedSince(since int64) []string {
 	}
 	ps, _ := e.St.WrongPatterns()
 	for _, p := range slices.Backward(ps) {
-		if p.At >= since && !p.Back {
+		switch {
+		case p.At < since || p.Back:
+		case p.Who == "everyone":
+			out = append(out, "dropped probe pattern "+p.Pattern+" (browsers and search engines ask any site for it)")
+		default:
 			out = append(out, fmt.Sprintf("dropped probe pattern %s (a person asked for %s)", p.Pattern, p.Page))
 		}
 	}

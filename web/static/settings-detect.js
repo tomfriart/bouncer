@@ -111,6 +111,7 @@ export async function detection() {
       el("thead", {}, el("tr", {}, [["Category", 12], ["Evidence", 30], ["Mode", 18], ["Count", 13], ["Minutes", 15], ["Worth", 12]].map(([h, w]) => el("th", { scope: "col", style: `width: ${w}%` }, h)))),
       tbody))),
     el("label", { class: "li small", style: "gap: 8px" }, el("span", { style: "flex: 1 1 260px" }, "Error answers are these status codes, when they are more than the answered requests of that address"), codes),
+    el("div", { class: "li small muted", style: "display: block" }, "Unknown names under your domains also make 100 at twice their count within 24 hours."),
     s.learnLimits ? el("div", { class: "li small muted", style: "display: block" }, "Every night bouncer adjusts the four web counts to what people here do. What counts now is in ", el("a", { href: "#/settings/learned" }, "Learned"), ".") : null);
   const toggle = fold("advanced", adv, ["Show", "Hide"], "btn s");
 

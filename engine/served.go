@@ -24,7 +24,8 @@ type Served struct {
 
 	mu     sync.Mutex
 	m      map[netip.Prefix]map[int64]int32 // group -> minute -> answers
-	days   map[netip.Prefix][]int64         // group -> days (unix/86400) with answers, RegularKeep at most
+	days   map[netip.Prefix][]int64         // group -> days (unix/86400) it used a site, RegularKeep at most
+	old    map[netip.Prefix][]int64         // days saved before 0.28.3: they count once the group uses a site again
 	pruned int64
 }
 
@@ -35,8 +36,9 @@ func (s *Served) now() int64 {
 	return s.Now()
 }
 
-// Saw records a request a site answered for ip at the given time.
-func (s *Served) Saw(ip string, at int64) {
+// Saw records a request a site answered for ip at the given time. The front page
+// and its files, which anyone gets, don't make it a day of use.
+func (s *Served) Saw(ip, page string, at int64) {
 	a, err := netip.ParseAddr(ip)
 	if err != nil {
 		return
@@ -48,7 +50,14 @@ func (s *Served) Saw(ip string, at int64) {
 	k := detect.Key(a)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sawDay(k, at/86400)
+	if !detect.Harmless(page) && !detect.PageFile(page) {
+		s.sawDay(k, at/86400)
+		old := s.old[k]
+		delete(s.old, k)
+		for _, d := range old {
+			s.sawDay(k, d)
+		}
+	}
 	if at < now-ServedDays*86400 {
 		return
 	}

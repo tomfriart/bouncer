@@ -78,7 +78,7 @@ func TestRangeSparesPersonInside(t *testing.T) {
 			v.e.Triage = triage.New()
 			if who == "regular" {
 				for d := int64(1); d <= 3; d++ {
-					v.e.Served.Saw("203.0.113.200", v.now-d*86400)
+					v.e.Served.Saw("203.0.113.200", "/library", v.now-d*86400)
 				}
 			} else {
 				v.e.Triage.Saw(readers.Request{IP: "203.0.113.200", Host: "app.example.org", Path: "/", Status: 200, Login: "app", Time: v.now - 60})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -12,12 +13,13 @@ import (
 )
 
 const (
-	RegularKeep = 30 // days of answered requests kept per address group
-	RegularDays = 3  // days with answered requests that make a regular visitor
-	regularKey  = "regularDays"
+	RegularKeep = 30 // days of use kept per address group
+	RegularDays = 3  // days of use that make a regular visitor
+	regularKey  = "visitDays"
+	oldDaysKey  = "regularDays" // before 0.28.3, when a front page made a day too
 )
 
-// sawDay notes a day with an answered request. Hold s.mu.
+// sawDay notes a day of use. Hold s.mu.
 func (s *Served) sawDay(k netip.Prefix, day int64) {
 	if s.days == nil {
 		s.days = map[netip.Prefix][]int64{}
@@ -38,8 +40,8 @@ func (s *Served) sawDay(k netip.Prefix, day int64) {
 	s.days[k] = ds
 }
 
-// Regular says whether an address group was answered on RegularDays
-// different days within RegularKeep days (detect.Input.Regular).
+// Regular says whether an address group used a site on RegularDays different
+// days within RegularKeep days.
 func (s *Served) Regular(k netip.Prefix) (string, bool) {
 	if s == nil {
 		return "", false
@@ -86,7 +88,7 @@ type KV interface {
 	Put(key, value string) error
 }
 
-// FlushDays saves the answered days and forgets old ones.
+// FlushDays saves the days of use and forgets old ones.
 func (s *Served) FlushDays(kv KV) error {
 	s.mu.Lock()
 	cut := s.now()/86400 - RegularKeep
@@ -110,28 +112,49 @@ func (s *Served) FlushDays(kv KV) error {
 	return kv.Put(regularKey, string(b))
 }
 
-// LoadDays reads the answered days saved before.
+// LoadDays reads the days saved before.
 func (s *Served) LoadDays(kv KV) error {
-	raw, err := kv.Get(regularKey)
-	if err != nil || raw == "" {
+	days, err := readDays(kv, regularKey)
+	if err != nil {
 		return err
 	}
-	var in map[string][]int64
-	if err := json.Unmarshal([]byte(raw), &in); err != nil {
+	old, err := readDays(kv, oldDaysKey)
+	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for k, ds := range in {
-		p, err := netip.ParsePrefix(k)
-		if err != nil {
-			continue
-		}
+	for k, ds := range days {
 		for _, d := range ds {
-			s.sawDay(p, d)
+			s.sawDay(k, d)
 		}
 	}
+	cut := s.now()/86400 - RegularKeep
+	maps.DeleteFunc(old, func(_ netip.Prefix, ds []int64) bool {
+		return !slices.ContainsFunc(ds, func(d int64) bool { return d >= cut })
+	})
+	if s.old = old; old != nil && len(old) == 0 { // all too long ago
+		return kv.Put(oldDaysKey, "")
+	}
 	return nil
+}
+
+func readDays(kv KV, key string) (map[netip.Prefix][]int64, error) {
+	raw, err := kv.Get(key)
+	if err != nil || raw == "" {
+		return nil, err
+	}
+	var in map[string][]int64
+	if err := json.Unmarshal([]byte(raw), &in); err != nil {
+		return nil, err
+	}
+	out := map[netip.Prefix][]int64{}
+	for k, ds := range in {
+		if p, err := netip.ParsePrefix(k); err == nil {
+			out[p] = ds
+		}
+	}
+	return out, nil
 }
 
 // regularAlert says that a regular visitor set off a rule and wasn't banned.
@@ -155,7 +178,7 @@ func (e *Engine) regularAlert(ctx context.Context, d store.Decision) {
 	e.Alerts.Notify(ctx, "bouncer: "+n+" not banned, regular visitor", text)
 }
 
-// RegularVisitor is an address group answered on RegularDays days or more.
+// RegularVisitor is an address group that used a site on RegularDays days or more.
 type RegularVisitor struct {
 	Network string `json:"network"`
 	Days    int    `json:"days"`

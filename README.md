@@ -51,8 +51,9 @@ add up either:
 - what browsers ask any site for by themselves: `/`, the favicon and app icons,
   `robots.txt`, `sitemap.xml`, `/.well-known/`. On an unknown name they count
   that name once, so someone trying 50 names is still seen;
-- names phones and mail programs try under your domains: `autodiscover.`,
-  `autoconfig.`, `mta-sts.` and `openpgpkey.`;
+- what phones and mail programs ask for under your domains, on the names
+  `autodiscover.`, `autoconfig.`, `mta-sts.` and `openpgpkey.`. Any other page
+  there counts;
 - the files of a page on your sites (scripts, styles, images, fonts, JSON);
 - a page a site of yours answered before;
 - what bouncer learned is [normal here](#what-bouncer-learns).
@@ -136,7 +137,8 @@ and servers can make mistakes:
 
 - **Unknown names under your domains** (Settings, Your sites and apps) count at
   a higher bar than the bare IP: people mistype a subdomain, or open an old
-  bookmark.
+  bookmark. They count over 24 hours too, at twice that count, for a scanner
+  that tries one every few minutes.
 - **Your own sites are never unknown names.** bouncer remembers every name a
   site of yours answered for in the last 30 days (a route of its own, not
   Traefik's built-in ones; it also reads them from the end of the log at
@@ -159,7 +161,8 @@ and servers can make mistakes:
   trap port or name, SSH, port scan) asked for it from at least 3 different
   networks. A probe pattern matches every path that starts with it, so a
   suggestion must not start any path a user asked for, any of your sites
-  answered or that is normal here (bouncer remembers answered paths since it started, and reads back
+  answered or that is normal here, nor one that browsers and search engines ask
+  any site for, such as `/sitemap.xml` (bouncer remembers answered paths since it started, and reads back
   the end of Traefik's log at start). Only files (`/env.js`) and hidden or
   deeper folders (`/.config/gcloud/`, `/app/assets/`) are suggested, never a
   bare word like `/api`. *Add* puts one on the probe list, *Never suggest*
@@ -192,13 +195,16 @@ and servers can make mistakes:
   never a trap, a home-connection name or `www.`: scanners still know them, and
   nobody else uses them. *Add* puts one in the list; save to use it. crt.sh is
   asked only when you click.
-- **Regular visitors aren't banned by mistake:** an address your sites
-  answered on 3 different days within 30 days (an IPv6 /64 counts as one) is
+- **Regular visitors aren't banned by mistake:** an address that used your
+  sites on 3 different days within 30 days (an IPv6 /64 counts as one) is
   not banned on uncertain evidence; an alert says so, and you can ban it by hand. Certain
-  evidence asks you first. The days are kept in bouncer's database.
+  evidence asks you first. A front page and its scripts, styles and images are
+  no use: anyone gets those. The days are kept in bouncer's database.
 - **A probe path your site really has doesn't ban:** when your sites answered a
   path for at least two other addresses (an app's own `/admin/`, say), asking
-  for it is no probe. Hidden files (`/.env`, `/.git`) always count. bouncer
+  for it is no probe. Hidden files (`/.env`, `/.git`) always count. A site
+  that answers `/.env` with a page has one for any path, as Pangolin's dashboard
+  does: there a path is only used when someone bouncer knows got it. bouncer
   learns the answered paths from the end of Traefik's log at start, and as
   they come.
 - **Someone using a site isn't banned for its errors:** error answers ban only
@@ -284,7 +290,8 @@ which someone also did something certain teaches nothing; that is you, testing.
   banned someone you know in the last 30 days is dropped. *Adjust these limits every night* turns this off.
   Failed logins, SSH, ports and certain evidence never move.
 - **Wrong probe patterns:** one bouncer found by itself goes when a person's
-  request matches it, and isn't suggested again.
+  request matches it, or when browsers and search engines ask any site for it,
+  and isn't suggested again.
 
 An attacker can't teach it to let them in: that takes your word, your home
 address or a working login. Even then no count goes above 3 times yours, and a
@@ -652,7 +659,7 @@ firewall. *Bot signs* weigh less, normal or more. *Advanced* has the exact numbe
 | Error answers | 40 within 10 minutes | different pages refused with one of the error codes, when they outnumber the answered requests of that address in that time |
 | Error answers: status codes | `400, 403, 404` | comma separated, 100–599 |
 | Unknown names | 2 within 60 minutes | different requests no router took, or a catch-all router took |
-| Unknown names under your domains | 10 within 10 minutes | the same, for names under *Your domains* |
+| Unknown names under your domains | 10 within 10 minutes | the same, for names under *Your domains*. Twice this count within 24 hours is enough too |
 | Refused bursts | 10 within 2 seconds | different refused web requests of any kind (errors, probes, unknown names…) fired at once, when they are more than twice the answered requests of that address in that time. Scanners send a dozen in a second; people don't |
 | Failed logins | 10 within 15 minutes | failed logins on Pangolin and the apps above |
 | Failed SSH logins | 5 within 10 minutes | wrong passwords, refused keys, invalid users; what sshd writes more about the same try counts once |
@@ -804,7 +811,7 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.28.2` | exactly that release |
+| `0.28.3` | exactly that release |
 | `0.28` | patch releases of 0.28 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 

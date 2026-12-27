@@ -22,12 +22,12 @@ func TestRegularDays(t *testing.T) {
 	s := &Served{Now: func() int64 { return now }}
 	k := netip.MustParsePrefix("203.0.113.5/32")
 	for _, d := range []int64{40, 20, 10, 10} { // 40 days ago is too old
-		s.Saw("203.0.113.5", now-d*86400)
+		s.Saw("203.0.113.5", "/library", now-d*86400)
 	}
 	if why, ok := s.Regular(k); ok {
 		t.Fatalf("two days made a regular: %q", why)
 	}
-	s.Saw("203.0.113.5", now-3600)
+	s.Saw("203.0.113.5", "/library", now-3600)
 	if why, ok := s.Regular(k); !ok || why != "regular visitor (answered on 3 days)" {
 		t.Fatalf("%q %v", why, ok)
 	}
@@ -51,7 +51,7 @@ func TestRegularVisitorAlert(t *testing.T) {
 	v := setup(t, false)
 	v.e.Served = &Served{Now: func() int64 { return v.now }}
 	for d := int64(1); d <= 3; d++ {
-		v.e.Served.Saw("203.0.113.5", v.now-d*86400)
+		v.e.Served.Saw("203.0.113.5", "/library", v.now-d*86400)
 	}
 	var evs []event.Event
 	for i := int64(0); i < 3; i++ {

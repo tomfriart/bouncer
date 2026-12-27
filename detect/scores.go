@@ -31,16 +31,46 @@ type count struct {
 	reason        func(w []Stored, n int) string // says it in the rule's own sentence
 }
 
-// score counts a rule's events in its busiest window among the events kept
+// Unknown names under your domains count over a day too, at dayTimes the count
+// of their own window: someone who tries one every few minutes.
+const (
+	DayWindow = 86400
+	dayTimes  = 2
+)
+
+// DayCount is how many of them in a day are enough (Input.Day); 0: a day of them
+// doesn't count with these settings.
+func DayCount(st Settings) int {
+	if len(st.OwnDomains) == 0 || st.Off("nohostOwn") || st.NoHostOwn.Minutes <= 0 || st.NoHostOwn.Minutes*60 >= DayWindow {
+		return 0
+	}
+	return dayTimes * max(st.NoHostOwn.Count, 0)
+}
+
+// score notes what a rule counts, counted in one way or in several: the one
+// nearest to its limit.
+func (e *evaluator) score(k netip.Prefix, ended int64, ways ...count) {
+	var best Score
+	for _, c := range ways {
+		if s, ok := e.busiest(k, ended, c); ok && (best.Need == 0 || s.Count*best.Need > best.Count*s.Need) {
+			best = s
+		}
+	}
+	if best.Need != 0 {
+		*e.scores = append(*e.scores, best)
+	}
+}
+
+// busiest counts a rule's events in its busiest window among the events kept
 // (the latest of equals), as the rules did: a burst from before a restart
 // still counts. A stretch its accept turns down doesn't count. With a key the
 // evidence is the first event of each. What adds up starts over when a ban
 // ended, at the time ended.
-func (e *evaluator) score(k netip.Prefix, ended int64, c count) {
+func (e *evaluator) busiest(k netip.Prefix, ended int64, c count) (s Score, ok bool) {
 	if CertainRules[c.rule] {
 		ended = 0
 	} else if covers(e.active, k) {
-		return
+		return s, false
 	}
 	var sorted []Stored
 	for _, ev := range c.evs {
@@ -78,12 +108,12 @@ func (e *evaluator) score(k netip.Prefix, ended int64, c count) {
 		}
 	}
 	if n == 0 {
-		return
+		return s, false
 	}
 	w := sorted[from : to+1]
 	if c.accept != nil && e.in.Served != nil && n >= c.need {
 		if last := w[len(w)-1].Time; !c.accept(e.in.Served(k, last-c.win+1, last), n) {
-			return
+			return s, false
 		}
 	}
 	var ids []int64
@@ -97,5 +127,5 @@ func (e *evaluator) score(k netip.Prefix, ended int64, c count) {
 		}
 		ids = append(ids, ev.ID)
 	}
-	*e.scores = append(*e.scores, Score{Network: k.String(), Rule: c.rule, Setting: c.setting, Count: n, Need: c.need, Reason: c.reason(w, n), EvidenceIDs: ids})
+	return Score{Network: k.String(), Rule: c.rule, Setting: c.setting, Count: n, Need: c.need, Reason: c.reason(w, n), EvidenceIDs: ids}, true
 }

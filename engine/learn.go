@@ -104,6 +104,17 @@ func scannerLike(p string) bool {
 	return false
 }
 
+// commonFiles are files that browsers and search engines ask any site for,
+// besides the harmless pages.
+var commonFiles = []string{"/manifest.json", "/asset-manifest.json", "/manifest.webmanifest", "/site.webmanifest", "/browserconfig.xml",
+	"/opensearch.xml", "/crossdomain.xml", "/humans.txt", "/app-ads.txt", "/llms.txt"}
+
+// everyones: a page everyone asks for. That scanners do too says nothing: it is
+// never a probe pattern.
+func everyones(p string) bool {
+	return detect.Harmless(p) || slices.Contains(commonFiles, p) || strings.HasPrefix(p, "/sitemap") && strings.HasSuffix(p, ".xml")
+}
+
 // Suggest returns the suggested probe patterns, most asked for first. A probe
 // pattern "/x" matches every path that starts with it, at any answer, so a
 // suggestion must not start any path a site answered or a user asked for.
@@ -205,7 +216,7 @@ func Suggest(in LearnInput) []Suggestion {
 		return i < len(goodPaths) && strings.HasPrefix(goodPaths[i], p)
 	}
 	ok := func(p string) bool { // safe as a pattern, and not covered already
-		return !userStarts(p) && !answered(p) && !never(p) && !ignored(p) && !readers.IsProbe(p, in.Probe)
+		return !everyones(p) && !userStarts(p) && !answered(p) && !never(p) && !ignored(p) && !readers.IsProbe(p, in.Probe)
 	}
 
 	// files that would do as suggestions, by folder

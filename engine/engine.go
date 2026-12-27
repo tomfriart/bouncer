@@ -25,7 +25,11 @@ import (
 	"bouncer/services"
 	"bouncer/store"
 	"bouncer/triage"
+	"bouncer/verdict"
 )
+
+// dayEvery: seconds between readings of the last day (lastDay)
+const dayEvery = 30
 
 // Source is one log reader. Poll returns the events after cursor and the new cursor.
 type Source interface {
@@ -92,7 +96,9 @@ type Engine struct {
 	Hosting func(ip string) bool
 	// Triage: what each address did lately, for telling people from bots; nil: nothing known
 	Triage        *triage.Profiles
-	recordAt      int64 // when the scores were last noted on the address records
+	recordAt      int64           // when the scores were last noted on the address records
+	day           []detect.Stored // the last day of requests for unknown names, as lastDay read it
+	dayAt         int64           // when it did
 	judgedMu      sync.Mutex
 	lastJudged    map[string]*judged // the last round's judgements, for the address page
 	reviewAlertAt int64              // when the last review message went out
@@ -193,6 +199,38 @@ func maxWindow(st store.Settings) int64 {
 	return int64(m) * 60
 }
 
+// lastDay is the last day's requests for unknown names under the owner's domains
+// (detect.Input.Day), of the address groups that sent enough of them to reach the
+// count. Read every dayEvery seconds: slow ones can wait. Hold e.mu.
+func (e *Engine) lastDay(st store.Settings, now int64) ([]detect.Stored, error) {
+	need := detect.DayCount(st)
+	if need == 0 {
+		return nil, nil
+	}
+	if e.dayAt != 0 && now >= e.dayAt && now-e.dayAt < dayEvery {
+		return e.day, nil
+	}
+	evs, err := e.St.Events(store.EventQuery{Since: now - detect.DayWindow, Kind: event.NoHost, NoRaw: true})
+	if err != nil {
+		return nil, err
+	}
+	sent := map[netip.Prefix]int{}
+	of := func(ev detect.Stored) (k netip.Prefix, ok bool) {
+		k, ok = group(ev.IP)
+		return k, ok && detect.OwnDomain(ev.Detail, st.OwnDomains)
+	}
+	for _, ev := range evs {
+		if k, ok := of(ev); ok {
+			sent[k]++
+		}
+	}
+	e.day, e.dayAt = without(evs, func(ev detect.Stored) bool {
+		k, ok := of(ev)
+		return !ok || !reachable([]verdict.Evidence{{Count: sent[k], Need: need}}, 100)
+	}), now
+	return e.day, nil
+}
+
 // Evaluate runs the rules. New decisions are stored; outside dry run they become bans.
 // A decision on a protected network is stored once and never banned.
 func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
@@ -222,8 +260,12 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	if err != nil {
 		return nil, err
 	}
+	day, err := e.lastDay(st, now)
+	if err != nil {
+		return nil, err
+	}
 	// a lift matters to events in the rule windows and to the range rule's days
-	all, err := e.St.BansForRules(now - max(maxWindow(st), int64(st.RangeDays)*86400))
+	all, err := e.St.BansForRules(now - max(maxWindow(st), detect.DayWindow, int64(st.RangeDays)*86400))
 	if err != nil {
 		return nil, err
 	}
@@ -247,20 +289,15 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	}
 	e.routingDown.Store(detect.RoutingDown(evs, seen, now))
 	hostingNet := func(p netip.Prefix) bool { return e.hosting(p.Addr().String()) }
-	in := detect.Input{Now: now, Events: evs, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count, Hosting: hostingNet, UsedPath: e.Paths.UsedByOthers, ServedPage: e.Paths.Answered, Normal: e.normal(), Most: most}
+	in := detect.Input{Now: now, Events: evs, Day: day, Bans: infos, Allow: allow, Settings: st, IsOpen: isOpen(svc), Seen: seen, Served: e.Served.Count, Hosting: hostingNet, UsedPath: e.usedPath(now), ServedPage: e.Paths.Answered, Normal: e.normal(), Most: most}
 	// traffic of services with bouncer off, or from before it was turned on
 	// again, never bans: the engine judges without it, and what it would ban
 	// with it is listed
 	e.closeSettled(infos, allow, now)
 	use := e.enforced(svc)
 	if use != nil {
-		var kept []detect.Stored
-		for _, ev := range evs {
-			if use(ev) {
-				kept = append(kept, ev)
-			}
-		}
-		in.Events = kept
+		not := func(ev detect.Stored) bool { return !use(ev) }
+		in.Events, in.Day = without(evs, not), without(day, not)
 	}
 	// the engine; a fault in it bans nothing this round
 	js, jerr := e.judgeRound(st, in, evs, infos, allow, use, now)
@@ -273,16 +310,15 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 		live = newDecisions(js, now, applied)
 	}
 	e.offHits = nil
-	heard := heardOnly(evs, e.silent(svc)) // a service Off isn't judged at all, nor listed
-	if use != nil && jerr == nil && len(in.Events) != len(heard) {
-		hin := in
-		hin.Events = heard
+	hin := in
+	hin.Events, hin.Day = without(evs, e.silent(svc)), without(day, e.silent(svc)) // a service Off isn't judged at all, nor listed
+	if use != nil && jerr == nil && (len(in.Events) != len(hin.Events) || len(in.Day) != len(hin.Day)) {
 		var heardUse func(detect.Stored) bool // a stray page of a service that is Off isn't judged either
 		if silent := e.silent(svc); silent != nil {
 			heardUse = func(ev detect.Stored) bool { return !silent(ev) }
 		}
-		if hj, err := e.judgeSafe(st, hin, e.strays(st, heard, infos, allow, nil, heardUse, now), now); err == nil {
-			e.offHits = e.offOnly(newDecisions(hj, now, applied), live, evs, use, svc)
+		if hj, err := e.judgeSafe(st, hin, e.strays(st, hin.Events, infos, allow, nil, heardUse, now), now); err == nil {
+			e.offHits = e.offOnly(newDecisions(hj, now, applied), live, slices.Concat(evs, day), use, svc)
 		} else {
 			e.Log.Error("the engine failed on the off-service list", "err", err)
 		}
@@ -446,14 +482,14 @@ func (e *Engine) silent(svc services.Result) func(detect.Stored) bool {
 	return func(ev detect.Stored) bool { return off[ev.Source] }
 }
 
-// heardOnly drops the events of services that are Off.
-func heardOnly(evs []detect.Stored, silent func(detect.Stored) bool) []detect.Stored {
-	if silent == nil {
+// without leaves out the events that drop says; nil: none.
+func without(evs []detect.Stored, drop func(detect.Stored) bool) []detect.Stored {
+	if drop == nil {
 		return evs
 	}
 	var out []detect.Stored
 	for _, ev := range evs {
-		if !silent(ev) {
+		if !drop(ev) {
 			out = append(out, ev)
 		}
 	}
@@ -1167,6 +1203,11 @@ func (e *Engine) save() {
 	if e.Served != nil {
 		if err := e.Served.FlushDays(e.St); err != nil {
 			e.Log.Warn("save regular visitors", "err", err)
+		}
+	}
+	if e.Paths != nil {
+		if err := e.Paths.Flush(e.St, e.now()); err != nil {
+			e.Log.Warn("save the sites that answer anything", "err", err)
 		}
 	}
 	if e.Triage != nil {

@@ -3,6 +3,7 @@ package engine
 import (
 	"net/netip"
 	"strings"
+	"sync"
 
 	"bouncer/detect"
 	"bouncer/learn"
@@ -58,6 +59,23 @@ func (e *Engine) people(now int64) (func(netip.Prefix) string, error) {
 		}
 		return ""
 	}, nil
+}
+
+// usedPath says whether a probe path is a page people use (detect.Input). Who is
+// known is looked up once, when it matters; when it can't be, a page someone got
+// counts as one.
+func (e *Engine) usedPath(now int64) func(path, ip string) bool {
+	who := sync.OnceValue(func() func(netip.Prefix) string {
+		who, err := e.people(now)
+		if err != nil {
+			e.Log.Warn("reading who is known here", "err", err)
+			return func(netip.Prefix) string { return "maybe" }
+		}
+		return who
+	})
+	return func(path, ip string) bool {
+		return e.Paths.UsedByOthers(path, ip, func(k netip.Prefix) bool { return who()(k) != "" })
+	}
 }
 
 // spared are the days of everyone who is known now, people and regular visitors

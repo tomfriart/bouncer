@@ -283,6 +283,9 @@ func run(log *slog.Logger) error {
 	if err := served.LoadDays(st); err != nil {
 		log.Warn("read regular visitors", "err", err)
 	}
+	if err := paths.Load(st, time.Now().Unix()); err != nil {
+		log.Warn("read the sites that answer anything", "err", err)
+	}
 	if p := env("TRAEFIK_LOG", "/host/traefik/access.log"); p != "" {
 		learnSites(st, p, sites, served, paths, fromLog)
 		rules := &webRules{st: st}

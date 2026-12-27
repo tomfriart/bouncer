@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"slices"
 
+	"bouncer/detect"
 	"bouncer/event"
+	"bouncer/learn"
 	"bouncer/store"
 )
 
@@ -67,6 +69,9 @@ func (e *Engine) Learn() error {
 	var never, learnedAll []string
 	e.kvList(neverKey, &never)
 	e.kvList(patternsKey, &learnedAll)
+	if st, err = e.dropEveryones(st, learnedAll, now); err != nil {
+		return err
+	}
 	evidence := map[int64]string{}
 	if len(learnedAll) > 0 {
 		var ids []int64
@@ -110,6 +115,27 @@ func (e *Engine) Learn() error {
 	e.suggestions = s
 	e.mu.Unlock()
 	return nil
+}
+
+// dropEveryones takes the patterns off the probe list that were added from a
+// suggestion before 0.28.3 and that everyone asks for. It returns the settings
+// as they are then.
+func (e *Engine) dropEveryones(st store.Settings, learned []string, now int64) (store.Settings, error) {
+	var wrong []learn.Wrong
+	for _, p := range learned {
+		if everyones(p) && slices.Contains(st.ProbePaths, p) {
+			wrong = append(wrong, learn.Wrong{Pattern: p, Found: learn.Found{Asked: detect.Asked{Page: p}, Who: "everyone"}})
+		}
+	}
+	if len(wrong) == 0 {
+		return st, nil
+	}
+	e.lessons.Lock()
+	defer e.lessons.Unlock()
+	if err := e.dropPatterns(wrong, now); err != nil {
+		return st, err
+	}
+	return e.St.Settings()
 }
 
 // addPatterns puts patterns on the probe list, reading the settings again

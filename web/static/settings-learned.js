@@ -35,7 +35,8 @@ export async function learned() {
         : l.held && s.learnLimits ? act("Let it learn", name, { action: "learn", rule: l.rule }, `${name}: learns again from tonight on.`) : null));
   };
   const normalRow = (x) => what(x.host + " " + x.page, taughtBy(x, day), act("Forget", x.host + " " + x.page, { action: "forget", host: x.host, page: x.page }, "Forgotten: it counts again."));
-  const patternRow = (x) => what(x.pattern, ["matched ", el("span", { class: "mono", style: "font-size: 12px" }, x.page), ` on ${x.host}, ${day(x.at)}`],
+  const patternRow = (x) => what(x.pattern, x.who === "everyone" ? `browsers and search engines ask any site for it, dropped ${day(x.at)}`
+    : ["matched ", el("span", { class: "mono", style: "font-size: 12px" }, x.page), ` on ${x.host}, ${day(x.at)}`],
     act("Put back", x.pattern, { action: "back", pattern: x.pattern }, x.pattern + " is on the probe list again."));
   const changeRow = (c) => el("div", { class: "li", style: "align-items: flex-start" }, el("span", { class: "small muted", style: "width: 92px" }, stamp(c.at)),
     el("span", { class: "small wrap", style: "flex: 1 1 240px" }, changeSays(c.rule === "nohostOwn" ? "Unknown names, your domains" : names[c.rule] || c.rule, c)));
@@ -58,7 +59,7 @@ export async function learned() {
     el("section", { class: "card", "aria-labelledby": "nor" },
       head("nor", "Normal here", "Requests your people make that your sites refuse. They count against nobody. Forgotten after 90 days without use."), box.normal),
     el("section", { class: "card", "aria-labelledby": "pat" },
-      head("pat", "Dropped probe patterns", "bouncer found these by itself, then one of your people asked for a page they match."), box.patterns),
+      head("pat", "Dropped probe patterns", "bouncer found these by itself, but people ask for the pages they match."), box.patterns),
     el("section", { class: "card", "aria-labelledby": "chg" }, head("chg", "Changes", null, el("span", { class: "small muted" }, "30 days")), box.changes));
   return f;
 }

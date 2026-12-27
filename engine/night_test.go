@@ -137,7 +137,7 @@ func TestNightDropsAChangeThatTripsARegular(t *testing.T) {
 		v := nights(t)
 		v.e.Served = &Served{Now: func() int64 { return v.now }}
 		for i := int64(1); i <= 5; i++ {
-			v.e.Served.Saw("198.51.100.30", v.now-i*days)
+			v.e.Served.Saw("198.51.100.30", "/library", v.now-i*days)
 		}
 		for i := 0; i < c.names; i++ {
 			v.logged(t, v.now-2*days+int64(i)*60, "198.51.100.30", event.NoHost, fmt.Sprintf("n%d.example.net", i), "/")

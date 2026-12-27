@@ -20,7 +20,7 @@ func TestEngineKeepsBusyUsers(t *testing.T) {
 		}
 	}
 	for i := 0; i < 200; i++ {
-		v.e.Served.Saw("203.0.113.5", v.now-int64(i))
+		v.e.Served.Saw("203.0.113.5", "/library", v.now-int64(i))
 	}
 	v.round(t)
 	if b, _ := v.st.BanByNetwork("203.0.113.5/32"); b != nil {

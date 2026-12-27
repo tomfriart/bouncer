@@ -45,7 +45,7 @@ func (e *Engine) judgeAll(st store.Settings, in detect.Input, strays []detect.De
 		byNet[d.Network] = append(byNet[d.Network], evidence{verdict.Evidence{Rule: "stray", Certain: true, Count: 1, Need: 1, Reason: d.Reason}, "stray", d.EvidenceIDs})
 	}
 	when := map[int64]int64{}
-	for _, ev := range in.Events {
+	for _, ev := range slices.Concat(in.Events, in.Day) {
 		when[ev.ID] = ev.Time
 	}
 	out := map[string]*judged{}

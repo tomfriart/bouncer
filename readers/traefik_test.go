@@ -331,7 +331,7 @@ func TestClientAddrWins(t *testing.T) {
 // errors, Traefik's own routes and requests for no site don't count.
 func TestTraefikServed(t *testing.T) {
 	var got []string
-	r := WebRules{CatchAll: []string{"catchall@file"}, Served: func(ip string, at int64) { got = append(got, fmt.Sprintf("%s@%d", ip, at)) }}
+	r := WebRules{CatchAll: []string{"catchall@file"}, Served: func(ip, page string, at int64) { got = append(got, fmt.Sprintf("%s%s@%d", ip, page, at)) }}
 	ParseTraefik(`{"ClientAddr":"203.0.113.5:1000","RequestHost":"plex.example.com","RouterName":"plex@http","DownstreamStatus":200,"RequestPath":"/library","StartUTC":"2026-12-18T20:24:05Z"}`, r)
 	ParseTraefik(`{"ClientAddr":"[2001:db8::7]:1000","RequestHost":"plex.example.com","RouterName":"plex@http","DownstreamStatus":304,"RequestPath":"/","StartUTC":"2026-12-18T20:24:06Z"}`, r)
 	ParseTraefik(`{"ClientAddr":"203.0.113.6:1000","RequestHost":"plex.example.com","RouterName":"plex@http","DownstreamStatus":404,"RequestPath":"/media/providers"}`, r)
@@ -340,7 +340,7 @@ func TestTraefikServed(t *testing.T) {
 	ParseTraefik(`{"ClientAddr":"203.0.113.9:1000","RequestHost":"y.example.com","RouterName":"catchall@file","DownstreamStatus":200,"RequestPath":"/"}`, r)
 	// a redirect (to a login page, say) is what a scanner gets for asking for /: it shows nobody using the site
 	ParseTraefik(`{"ClientAddr":"203.0.113.10:1000","RequestHost":"plex.example.com","RouterName":"plex@http","DownstreamStatus":302,"RequestPath":"/"}`, r)
-	if want := "203.0.113.5@1797625445,2001:db8::7@1797625446"; strings.Join(got, ",") != want {
+	if want := "203.0.113.5/library@1797625445,2001:db8::7/@1797625446"; strings.Join(got, ",") != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }

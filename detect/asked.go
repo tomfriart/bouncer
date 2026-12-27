@@ -106,6 +106,20 @@ func MailName(host string) bool {
 	return false
 }
 
+// MailPage: what phones and mail programs ask for there. Anything else is
+// someone trying the name.
+func MailPage(page string) bool {
+	if Harmless(page) {
+		return true
+	}
+	for _, p := range []string{"/autodiscover", "/mail/config-v", "/microsoft-server-activesync", "/ews/", "/mapi/", "/oab/", "/rpc/"} {
+		if strings.HasPrefix(page, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // sshGrace: how long one SSH connection can last without a login (sshd's
 // LoginGraceTime); the same port after that is another connection.
 const sshGrace = 120

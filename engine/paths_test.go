@@ -47,29 +47,29 @@ func TestPathUsedByOthers(t *testing.T) {
 	p := &Paths{}
 	p.Saw("app.example.com", "/admin/", "203.0.113.5", false, 1) // the asker itself
 	p.Saw("app.example.com", "/admin/", "2001:db8::1", false, 2)
-	if p.UsedByOthers("/admin/", "203.0.113.5") {
+	if p.UsedByOthers("/admin/", "203.0.113.5", nil) {
 		t.Fatal("one other is not enough")
 	}
 	p.Saw("app.example.com", "/admin/", "2001:db8::2", false, 3) // the same /64
-	if p.UsedByOthers("/admin/", "203.0.113.5") {
+	if p.UsedByOthers("/admin/", "203.0.113.5", nil) {
 		t.Fatal("one /64 counted twice")
 	}
 	p.Saw("app.example.com", "/admin/", "198.51.100.9", false, 4)
-	if !p.UsedByOthers("/admin/", "203.0.113.5") || !p.UsedByOthers("/ADMIN/", "192.0.2.1") {
+	if !p.UsedByOthers("/admin/", "203.0.113.5", nil) || !p.UsedByOthers("/ADMIN/", "192.0.2.1", nil) {
 		t.Fatal("two others")
 	}
 	q := &Paths{}
 	q.Saw("app.example.com", "/x", "2001:db8::1", false, 1)
 	q.Saw("app.example.com", "/x", "198.51.100.9", false, 1)
-	if q.UsedByOthers("/x", "2001:db8::77") { // its own /64 and one other
+	if q.UsedByOthers("/x", "2001:db8::77", nil) { // its own /64 and one other
 		t.Fatal("counted the asker's own /64")
 	}
-	if p.UsedByOthers("/other", "192.0.2.1") || (*Paths)(nil).UsedByOthers("/admin/", "192.0.2.1") {
+	if p.UsedByOthers("/other", "192.0.2.1", nil) || (*Paths)(nil).UsedByOthers("/admin/", "192.0.2.1", nil) {
 		t.Fatal("unknown path")
 	}
 	p.Saw("app.example.com", "/a/b/c/d/deep.js", "198.51.100.9", false, 5)
 	p.Saw("app.example.com", "/a/b/c/d/other.js", "2001:db8::1", false, 5)
-	if !p.UsedByOthers("/a/b/c/d/x.js", "192.0.2.1") {
+	if !p.UsedByOthers("/a/b/c/d/x.js", "192.0.2.1", nil) {
 		t.Fatal("a deep path counts as its folder")
 	}
 }
@@ -114,16 +114,16 @@ func TestRedirectIsNoUse(t *testing.T) {
 		p.Saw("blog.example.com", "/wp-admin/", ip, true, 1)
 	}
 	p.Saw("login.example.com", "/.git/config", "203.0.113.1", true, 2)
-	if p.UsedByOthers("/wp-login.php", "192.0.2.1") {
+	if p.UsedByOthers("/wp-login.php", "192.0.2.1", nil) {
 		t.Error("a redirect to the login page counts as use")
 	}
-	if !p.UsedByOthers("/wp-admin/", "192.0.2.1") {
+	if !p.UsedByOthers("/wp-admin/", "192.0.2.1", nil) {
 		t.Error("the blog's own page doesn't count any more")
 	}
 	for i := range 2 { // people who are logged in get the page itself
 		p.Saw("login.example.com", "/wp-login.php", fmt.Sprintf("198.51.100.%d", i+1), false, 3)
 	}
-	if !p.UsedByOthers("/wp-login.php", "192.0.2.1") {
+	if !p.UsedByOthers("/wp-login.php", "192.0.2.1", nil) {
 		t.Error("an answered page doesn't count")
 	}
 }

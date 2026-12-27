@@ -59,7 +59,7 @@ func TestNeverBanKinds(t *testing.T) {
 	v := setup(t, false)
 	v.e.Served = &Served{Now: func() int64 { return v.now }}
 	for d := int64(1); d <= 3; d++ {
-		v.e.Served.Saw("198.51.100.50", v.now-d*86400)
+		v.e.Served.Saw("198.51.100.50", "/library", v.now-d*86400)
 	}
 	v.st.SetAllow("198.51.100.200", "my other server", true)
 	v.st.MarkPerson("192.0.2.33/32", "you marked it as a person", v.now+86400)

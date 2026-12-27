@@ -154,6 +154,7 @@ type BanInfo struct {
 type Input struct {
 	Now      int64
 	Events   []Stored // at least the longest window
+	Day      []Stored // the last day's requests for unknown names, for the slow ones under OwnDomains; nil: they aren't counted
 	Bans     []BanInfo
 	Allow    []string
 	Settings Settings
@@ -207,7 +208,8 @@ func (in Input) Odd(s Stored) bool {
 // Unknown: a request for a name no site here has, and that nobody asks for by
 // itself (a known site finds no route while Traefik is without its routes).
 func (in Input) Unknown(s Stored) bool {
-	mail := OwnDomain(s.Detail, in.Settings.OwnDomains) && MailName(AskedFor(s.Event).Host)
+	a := AskedFor(s.Event)
+	mail := OwnDomain(s.Detail, in.Settings.OwnDomains) && MailName(a.Host) && MailPage(a.Page)
 	return Seen(in.Seen, s.Detail) == 0 && !mail && !in.usual(s)
 }
 
@@ -373,10 +375,11 @@ func evaluate(in Input, scores *[]Score) {
 	byKind := map[event.Kind]map[netip.Prefix][]Stored{}
 	var keys []netip.Prefix
 	ended := map[netip.Prefix][2]int64{} // pardonedAt of each address
-	for _, ev := range evs {
+	// counts says for which address group an event counts, if it does
+	counts := func(ev Stored) (netip.Prefix, bool) {
 		a, err := netip.ParseAddr(ev.IP)
 		if err != nil {
-			continue
+			return netip.Prefix{}, false
 		}
 		k := keyOf(a)
 		end, seen := ended[k]
@@ -385,13 +388,29 @@ func evaluate(in Input, scores *[]Score) {
 			ended[k] = end
 			keys = append(keys, k)
 		}
-		if ev.Time <= end[1] {
+		return k, ev.Time > end[1]
+	}
+	for _, ev := range evs {
+		k, ok := counts(ev)
+		if !ok {
 			continue
 		}
 		if byKind[ev.Kind] == nil {
 			byKind[ev.Kind] = map[netip.Prefix][]Stored{}
 		}
 		byKind[ev.Kind][k] = append(byKind[ev.Kind][k], ev)
+	}
+	slow := map[netip.Prefix][]Stored{} // of a whole day, where that is longer than the rule's window
+	dayNeed := DayCount(st)
+	if dayNeed > 0 {
+		for _, ev := range in.Day {
+			if ev.Kind != event.NoHost || !OwnDomain(ev.Detail, st.OwnDomains) {
+				continue
+			}
+			if k, ok := counts(ev); ok {
+				slow[k] = append(slow[k], ev)
+			}
+		}
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i].Addr().Less(keys[j].Addr()) })
 
@@ -511,14 +530,28 @@ func evaluate(in Input, scores *[]Score) {
 			if r.th.Count <= 0 || r.th.Minutes <= 0 || st.Off(r.setting) {
 				continue
 			}
-			e.score(k, ended[k][0], count{rule: r.name, setting: r.setting, evs: r.evs(k), win: int64(r.th.Minutes) * 60, need: r.th.Count, key: r.key, accept: r.accept,
+			c := count{rule: r.name, setting: r.setting, evs: r.evs(k), win: int64(r.th.Minutes) * 60, need: r.th.Count, key: r.key, accept: r.accept,
 				reason: func(w []Stored, n int) string {
 					s := fmt.Sprintf("%s within %d minutes", r.say(w, n), r.th.Minutes)
 					if r.more != nil {
 						s += r.more(w)
 					}
 					return s + unlike(r.setting, n)
-				}})
+				}}
+			if r.setting != "nohostOwn" || len(slow[k]) == 0 {
+				e.score(k, ended[k][0], c)
+				continue
+			}
+			day := c // one request every few minutes never fills the rule's window
+			day.win, day.need = DayWindow, dayNeed
+			day.evs = nil
+			for _, ev := range slow[k] {
+				if unknown(ev) {
+					day.evs = append(day.evs, ev)
+				}
+			}
+			day.reason = func(w []Stored, n int) string { return r.say(w, n) + " within 24 hours" }
+			e.score(k, ended[k][0], c, day)
 		}
 		if b := st.Burst; b.Count > 0 && b.Seconds > 0 && !st.Off("burst") {
 			key := func(s Stored) string {

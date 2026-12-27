@@ -132,7 +132,7 @@ func (e *Engine) lesson(now int64) (learn.Input, error) {
 	if err != nil {
 		return learn.Input{}, err
 	}
-	in := learn.Input{In: detect.Input{Now: now, Events: evs, Settings: st, IsOpen: isOpen(svc), UsedPath: e.Paths.UsedByOthers, ServedPage: e.Paths.Answered, Normal: e.normal()},
+	in := learn.Input{In: detect.Input{Now: now, Events: evs, Settings: st, IsOpen: isOpen(svc), UsedPath: e.usedPath(now), ServedPage: e.Paths.Answered, Normal: e.normal()},
 		People: map[learn.Day]string{}}
 	if e.Sites != nil {
 		in.In.Seen = e.Sites.Seen

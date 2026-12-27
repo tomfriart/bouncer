@@ -286,7 +286,7 @@ func TestWhoIsProvable(t *testing.T) {
 	v := unsure(t, false)
 	v.e.Served = &Served{Now: func() int64 { return v.now }}
 	for d := int64(0); d < 10; d++ {
-		v.e.Served.Saw("203.0.113.30", v.now-d*days)
+		v.e.Served.Saw("203.0.113.30", "/library", v.now-d*days)
 	}
 	v.st.SetAllow("203.0.113.10/32", "", true)
 	v.st.SetAllow("203.0.113.11/32", "", false) // switched off
