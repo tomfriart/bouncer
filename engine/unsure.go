@@ -27,7 +27,7 @@ func (e *Engine) onStep(network string, now int64) int {
 // nextStep is which length its next one gets, and how many seconds that is.
 func (e *Engine) nextStep(network string, st store.Settings, now int64) (int, int64) {
 	step := min(e.onStep(network, now)+1, len(unsureMinutes(st)))
-	return step, stepSecs(st, step)
+	return step, e.stepSecs(st, network, step)
 }
 
 func unsureMinutes(st store.Settings) []int {
@@ -42,6 +42,20 @@ func stepSecs(st store.Settings, step int) int64 {
 	m := unsureMinutes(st)
 	return int64(m[max(0, min(step, len(m))-1)]) * 60
 }
+
+// stepSecs is how long a step of a network lasts: on a shared one no longer
+// than a ban on hard proof does there.
+func (e *Engine) stepSecs(st store.Settings, network string, step int) int64 {
+	secs := stepSecs(st, step)
+	if e.shared(network) {
+		secs = min(secs, sharedSecs(st))
+	}
+	return secs
+}
+
+// sharedSecs is the longest a rule bans an address of a shared network. Whoever
+// comes from there next is someone else, so a new ban is no step up.
+func sharedSecs(st store.Settings) int64 { return int64(st.HomeFirstDays) * 86400 }
 
 // hardStrikes are the strikes on hard proof a network's last ban leaves it.
 // Bans on uncertain evidence carry them on; before 0.28 those counted as
@@ -71,7 +85,7 @@ func (e *Engine) ruleBan(st store.Settings, d detect.Decision, now int64) (*stor
 	b.Strikes = hardStrikes(old)
 	if d.Certain {
 		b.Strikes++
-		b.Expires = banEnd(st, b, e.hosting(d.Network))
+		b.Expires = e.banEnd(st, b)
 		return b, nil
 	}
 	step, secs := e.nextStep(d.Network, st, now)
@@ -130,7 +144,7 @@ func (e *Engine) reviewBan(st store.Settings, r store.Review, now int64) (*store
 	b.By = "you"
 	for b.Step > 0 && brief(b) && b.Step < len(unsureMinutes(st)) {
 		b.Step++
-		end := now + stepSecs(st, b.Step)
+		end := now + e.stepSecs(st, b.Network, b.Step)
 		b.Expires = &end
 	}
 	return b, nil
@@ -168,7 +182,7 @@ func (e *Engine) ReviewLengths(r store.Review) (soFar []int64, next int64, err e
 	}
 	now := e.now()
 	for i := range e.onStep(r.Network, now) {
-		soFar = append(soFar, stepSecs(st, i+1)/60)
+		soFar = append(soFar, e.stepSecs(st, r.Network, i+1)/60)
 	}
 	b, err := e.reviewBan(st, r, now)
 	if err != nil {

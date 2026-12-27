@@ -160,3 +160,41 @@ func TestEnforceBansAtOnce(t *testing.T) {
 		}
 	}
 }
+
+// An address of a network many people browse through says so, wherever it shows.
+func TestSharedNetworkShows(t *testing.T) {
+	v := setup(t)
+	v.eng.Shared = func(ip string) bool { return strings.HasPrefix(ip, "203.0.113.") }
+	for _, n := range []string{"203.0.113.5/32", "198.51.100.5/32"} {
+		if err := v.st.PutBan(&store.Ban{Network: n, Source: "rule", Rule: "probe", Created: now(), Active: true, Strikes: 1}); err != nil {
+			t.Fatal(err)
+		}
+		want := strings.HasPrefix(n, "203.")
+		var a struct{ Shared bool }
+		if v.get(t, "/api/v1/address?network="+n, &a); a.Shared != want {
+			t.Errorf("%s, address: %v", n, a.Shared)
+		}
+		var p struct {
+			Items []struct{ Shared, Hosting bool }
+		}
+		if v.get(t, "/api/v1/bans?offset=0&limit=10&q="+n, &p); len(p.Items) != 1 || p.Items[0].Shared != want || p.Items[0].Hosting {
+			t.Errorf("%s, bans: %+v", n, p.Items)
+		}
+		if c := (&Server{eng: v.eng, st: v.st}).reviewCard(store.Review{Network: n}); c.Shared != want {
+			t.Errorf("%s, review: %v", n, c.Shared)
+		}
+	}
+}
+
+// Only a hoster's /24 is ever banned by its addresses, so only there the page
+// counts towards it.
+func TestRangeCountOnlyAtHosters(t *testing.T) {
+	v := setup(t)
+	v.eng.Hosting = func(ip string) bool { return strings.HasPrefix(ip, "198.51.100.") }
+	for n, want := range map[string]int{"198.51.100.7": 5, "203.0.113.7": 0} {
+		var a struct{ Range struct{ Need int } }
+		if v.get(t, "/api/v1/address?network="+n, &a); a.Range.Need != want {
+			t.Errorf("%s: %d addresses for a range ban, want %d", n, a.Range.Need, want)
+		}
+	}
+}

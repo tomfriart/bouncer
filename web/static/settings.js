@@ -137,6 +137,8 @@ async function lengths() {
         inDays("homeFirstDays", "Home strike 1 days", 1), inDays("homeSecondDays", "Home strike 2 days", 2), el("td", { class: "muted small" }, "as strike 2")),
       el("tr", {}, el("td", {}, el("b", {}, "Hosting"), el("div", { class: "small muted" }, "servers, clouds, VPNs")),
         inDays("firstDays", "Hosting strike 1 days", 1), inDays("secondDays", "Hosting strike 2 days", 2), el("td", {}, el("span", { class: "small", style: "font-weight: 600" }, "for good"))),
+      el("tr", {}, el("td", {}, el("b", {}, "Shared by many people"), el("div", { class: "small muted" }, "iCloud Private Relay, Cloudflare WARP")),
+        el("td", {}, el("span", { class: "small" }, "as home")), el("td", { class: "muted small" }, "as strike 1"), el("td", { class: "muted small" }, "as strike 1")),
       el("tr", {}, el("td", {}, el("b", {}, "A range (/24)"), el("div", { class: "small muted" }, "bans under a day don't count towards it")),
         el("td", {}, el("span", { class: "small" }, "as home")), el("td", { class: "muted small" }, "same"), el("td", { class: "muted small" }, "same")))));
   endState();

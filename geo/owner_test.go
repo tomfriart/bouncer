@@ -59,13 +59,19 @@ func TestShortOwner(t *testing.T) {
 func TestIsHosting(t *testing.T) {
 	for _, o := range []string{"Google", "Amazon.com", "Amazon Technologies", "Microsoft", "DigitalOcean", "OVH", "Hetzner Online",
 		"Akamai Connected Cloud", "The Constant Company", "Contabo", "Alibaba (US) Technology", "Tencent Cloud Computing (Beijing)",
-		"Oracle", "Scaleway", "Leaseweb Netherlands", "M247 Europe", "Censys", "Some Hosting", "Example Cloud", "Datacenter X"} {
+		"Oracle", "Scaleway", "Leaseweb Netherlands", "M247 Europe", "Censys", "Some Hosting", "Example Cloud", "Datacenter X",
+		"Strato", "firstcolo", "Priority Colo", "Colocation America", "ColoCrossing", "Cologix", "Amazon Data Services Ireland", "AMAZON-02", "IONOS",
+		"TechTies", "TECHOFF SRV", "HOSTGLOBAL.PLUS", "Hydra Communications", "IP Volume", "WIIT", "MAXKO d.o.o.", "MEVSPACE sp. z o.o.", "1337 Services", "GSL Networks"} {
 		if !IsHosting(o) {
 			t.Errorf("%q: not hosting", o)
 		}
 	}
 	for _, o := range []string{"", "Telenet", "Proximus", "Orange Belgium", "Deutsche Telekom", "Vodafone Libertel", "Comcast Cable Communications",
-		"KPN", "Free SAS", "Reliance Jio Infocomm", "China Mobile communications corporation"} {
+		"KPN", "Free SAS", "Reliance Jio Infocomm", "China Mobile communications corporation",
+		// internet providers for people whose name has such a word in it
+		"COLOMBIA TELECOMUNICACIONES S.A. ESP BIC", "Telmex Colombia", "ETB - Colombia", "NetCologne Gesellschaft fur Telekommunikation mbH", "University of Colorado",
+		"CABLECOLOR", "Stowarzyszenie Olawska Telewizja Kablowa", "Pulawska Spoldzielnia Mieszkaniowa", "AMAZONIA TELECOMUNICACOES", "AMAZONET TELECOMUNICACOES",
+		"Administrator Systems", "Google Fiber", "1&1 Versatel", "1&1 Versatel Deutschland", "Hurricane Electric"} {
 		if IsHosting(o) {
 			t.Errorf("%q: hosting", o)
 		}

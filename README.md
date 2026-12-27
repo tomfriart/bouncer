@@ -99,6 +99,9 @@ runs the network (DB-IP's network-owner data):
 - **Home and mobile networks, and unknown owners:** 3 days, then 30 days each
   time, never for good. Their addresses go to someone else within days, and a
   long ban would land on that person.
+- **Networks many people browse through** (iCloud Private Relay and Cloudflare
+  WARP): 3 days every time, as whoever comes from there next is someone else.
+  Bans on uncertain evidence stop at that length too.
 
 The two are counted apart: short bans never lead to a long one on certain
 evidence. A /24 is banned only at a hosting provider, and gets the lengths of
@@ -686,6 +689,7 @@ firewall. *Bot signs* weigh less, normal or more. *Advanced* has the exact numbe
 | Uncertain evidence, 1st to 6th time | 1, 5 and 10 minutes, 1, 3 and 30 days | starts over after 30 quiet days; never for good |
 | Certain evidence, hosting | 30 and 365 days | the third is for good |
 | Certain evidence, home and mobile | 3 and 30 days | never for good |
+| Private Relay and WARP | 3 days | the first length of home and mobile, every time; also the most for uncertain evidence |
 | These bans end, and last longer each time | on | certain evidence only; off: those bans are for good |
 
 **Learned:** the limits as they are now next to yours, what is normal here, the
@@ -823,8 +827,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.28.4` | exactly that release |
-| `0.28` | patch releases of 0.28 (recommended while bouncer is 0.x) |
+| `0.29.0` | exactly that release |
+| `0.29` | patch releases of 0.29 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

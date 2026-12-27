@@ -3,7 +3,9 @@ package geo
 import (
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strings"
+	"unicode"
 )
 
 // asnURL: db-ip's free network-owner (ASN) database of a month (yyyy-mm)
@@ -80,15 +82,24 @@ func shortOwner(s string) string {
 
 // hostingWords name hosting and cloud providers, and the scanning services
 // that run on them. Matched anywhere in the owner's name, ignoring case.
-var hostingWords = []string{"hosting", "cloud", "server", "datacenter", "data center", "vps", "colo",
-	"amazon", "aws", "google", "microsoft", "azure", "digitalocean", "ovh", "hetzner", "linode", "akamai", "vultr",
+var hostingWords = []string{"hosting", "cloud", "server", "datacenter", "data center", "vps", "colocation", "firstcolo", "cologix", "flexential",
+	"zcolo", "hkcolo", "colocenter", "colo4jax", "whitelabelcolo",
+	"google", "microsoft", "azure", "digitalocean", "ovh", "hetzner", "linode", "akamai", "vultr",
 	"constant company", "choopa", "contabo", "alibaba", "aliyun", "tencent", "oracle", "ionos", "1&1", "scaleway",
 	"online s.a.s", "leaseweb", "m247", "datacamp", "cdn77", "hostinger", "godaddy", "namecheap", "fastly",
-	"hivelocity", "psychz", "quadranet", "colocrossing", "frantech", "buyvm", "netcup", "strato", "host europe",
+	"techties", "techoff", "hostglobal", "hydra communications", "ip volume", "wiit", "maxko", "mevspace", "1337 services", "gsl networks",
+	"hivelocity", "psychz", "quadranet", "colocrossing", "frantech", "buyvm", "netcup", "host europe",
 	"worldstream", "serverius", "nforce", "pfcloud", "aeza", "stark industries", "ponynet", "kamatera", "upcloud",
 	"gcore", "g-core", "huawei", "baidu", "ucloud", "kingsoft", "byteplus", "bytedance", "zenlayer", "censys",
 	"shodan", "driftnet", "palo alto", "expanse", "stretchoid", "onyphe", "binaryedge", "recyber", "internet-measurement",
 	"internet measurement", "selectel", "timeweb", "beget", "ovhcloud", "packet", "equinix", "flokinet", "cherry servers"}
+
+// hostingNames count only as a word of their own: they are also in the names of
+// internet providers for people (Colombia, NetCologne, Amazonia).
+var hostingNames = []string{"colo", "amazon", "strato"}
+
+// homeNames are internet providers for people with such a word in their name.
+var homeNames = []string{"google fiber", "versatel", "amazon telecom"}
 
 // IsHosting says whether a network owner (as Owner gives it) is a hosting or
 // cloud provider: machines, not people. Unknown is not hosting.
@@ -97,10 +108,10 @@ func IsHosting(owner string) bool {
 	if o == "" {
 		return false
 	}
-	for _, w := range hostingWords {
-		if strings.Contains(o, w) {
-			return true
-		}
+	has := func(w string) bool { return strings.Contains(o, w) }
+	if slices.ContainsFunc(homeNames, has) {
+		return false
 	}
-	return false
+	words := strings.FieldsFunc(o, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	return slices.ContainsFunc(hostingWords, has) || slices.ContainsFunc(words, func(w string) bool { return slices.Contains(hostingNames, w) })
 }

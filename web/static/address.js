@@ -69,7 +69,7 @@ export default async function address(main, r) {
       el("div", { class: "col", style: "gap: 6px; min-width: 0" },
         el("h1", { class: "mono wrap", style: "font-size: 24px" }, addr(n)),
         el("div", { class: "row", style: "gap: 8px" }, !banned && a.coveredBy ? chip("banned with its range", "bad") : st ? chip(st[0], st[1]) : chip("nothing yet", "mute"),
-          a.hosting ? chip("hosting", "mute") : null, a.never.listed ? chip("never banned: " + a.never.kind, "ok") : null,
+          a.hosting ? chip("hosting", "mute") : a.shared ? chip("shared network", "mute") : null, a.never.listed ? chip("never banned: " + a.never.kind, "ok") : null,
           el("span", { class: "small muted" }, place(a.owner, a.country) || "Owner unknown")),
         a.coveredBy ? el("p", { class: "small" }, "Inside the banned range ", el("a", { href: addrHref(a.coveredBy), class: "mono" }, a.coveredBy), ".") : null),
       el("div", { class: "row", style: "gap: 8px" }, actions)));
@@ -150,12 +150,13 @@ export default async function address(main, r) {
       el("dl", { class: "kv", style: "margin: 0" },
         kv("Since", when(b.created)),
         kv("Ends", banned ? ends(b.expires) : ((a.case?.state === "pardoned" ? "pardoned " : "ended ") + when(b.unbanned)).trim()),
-        b.strikes && !a.length ? kv("Strike", b.strikes + " of 3" + (a.hosting && b.rule !== "range" && b.strikes < 3 ? " (then for good)" : "")) : null,
+        b.strikes && !a.length && !a.shared ? kv("Strike", b.strikes + " of 3" + (a.hosting && b.rule !== "range" && b.strikes < 3 ? " (then for good)" : "")) : null,
         kv("Length", l.waiting ? el("a", { href: "#/review" }, len) : len),
         a.length ? kv("If it does it again", nextLength(l)) : null,
         kv("Packets dropped", num(a.blocked?.packets)),
         kv("Last dropped", /^\d/.test(last) ? last + " ago" : last)),
-      a.length ? el("p", { class: "small muted" }, "Starts over after 30 quiet days.") : null,
+      a.shared && b.source === "rule" ? el("p", { class: "small muted" }, "Many people browse through this network (Private Relay, WARP), so its bans stay short.")
+        : a.length ? el("p", { class: "small muted" }, "Starts over after 30 quiet days.") : null,
       banned ? endIn : null)));
   }
   if (a.range && a.range.network !== n && !a.coveredBy) side.push(card("Its network", null, el("div", { class: "pad col", style: "gap: 6px" },

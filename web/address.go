@@ -94,6 +94,9 @@ func (s *Server) address(w http.ResponseWriter, r *http.Request) {
 		bits, need = 48, 0 // what "Ban the /48" bans; the range rule is for IPv4
 	}
 	rng, _ := pfx.Addr().Prefix(bits)
+	if !s.hosting(rng.String()) {
+		need = 0 // where people are, no number of bans takes the range
+	}
 	banned := 0
 	if act, err := s.st.ActiveBans(); err == nil {
 		for _, ab := range act {
@@ -108,7 +111,7 @@ func (s *Server) address(w http.ResponseWriter, r *http.Request) {
 	if pfx.IsSingleIP() {
 		coveredBy = covering(s.rangeBans(), pfx.Addr())
 	}
-	writeJSON(w, 200, map[string]any{"network": n, "country": s.geo.Country(n), "owner": s.owner(n), "hosting": s.hosting(n), "coveredBy": coveredBy,
+	writeJSON(w, 200, map[string]any{"network": n, "country": s.geo.Country(n), "owner": s.owner(n), "hosting": s.hosting(n), "shared": s.shared(n), "coveredBy": coveredBy,
 		"case": c, "history": hist, "ban": b, "length": length, "decisions": decisions, "blocked": s.eng.BanHit(n), "protected": why,
 		"note": s.addressNote(n, b), "judgement": judgement, "never": map[string]any{"listed": listed, "kind": hit.Kind, "why": hit.Why},
 		"events": pageOut[detect.Stored]{Items: evs, Total: total, Offset: p.Offset, Limit: p.Limit},

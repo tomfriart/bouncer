@@ -13,6 +13,7 @@ import (
 
 func TestAddressPage(t *testing.T) {
 	v := setup(t)
+	v.eng.Hosting = func(string) bool { return true }
 	var evs []event.Event
 	for i := 0; i < 300; i++ {
 		evs = append(evs, event.Event{Time: now() - int64(300-i), Kind: event.Probe, IP: "203.0.113.40", Detail: fmt.Sprintf("/p%d", i), Source: "traefik"})

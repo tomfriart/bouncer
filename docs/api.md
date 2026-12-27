@@ -132,7 +132,7 @@ logs a new event. 404 when it isn't in the list.
 `{"mode", "open": [...], "log": [...], "counts": {"bot", "person", "unsure"}, "since", "people": [...], "wrongBans": {rule: n}}`.
 `open`: reviews waiting for a decision, with `network`, `created`, `rule`, `reason`, `why`, `evidence`,
 `signs` (`verdict`, `why`, `personSigns`, of which the first `strong` are strong, `botSigns`, `score`, `certain`, and `wait`: false when
-nothing is banned until you decide; reviews from before 0.28 lack `strong`, `score`, `certain` and `wait`), `country`, `owner`, `hosting`, `requests`
+nothing is banned until you decide; reviews from before 0.28 lack `strong`, `score`, `certain` and `wait`), `country`, `owner`, `hosting`, `shared`, `requests`
 (`time`, `host`, `path`, `method`, `status`, `proto`, `ua`), `soFar` (the bans it had on uncertain evidence, in minutes: `[1, 5, 10]`)
 and `nextMinutes` (the ban your `ban` gives; 0: for good). `log`: Triage's verdicts of the last 7 days
 newest first. `people`: addresses marked as people (`network`,
@@ -164,7 +164,7 @@ Active bans, each with `network`, `source` (`rule` or `manual`), `rule`, `reason
 
 With `offset`: one page of `state` `banned` (the default), `ended` or `pardoned`, newest first by when it got there;
 `q` searches the network, reason, rule, note, country and owner. `category` (`certain`, `uncertain`, `range`, `manual`: by hand)
-`rule` (the evidence that made the ban: `probe`, `ssh`… or `manual`) and `network` (`hosting`, `home`) filter; each row has its `category` and `hosting`.
+`rule` (the evidence that made the ban: `probe`, `ssh`… or `manual`) and `network` (`hosting`, `home`: every other one) filter; each row has its `category`, `hosting` and `shared` (a network many people browse through).
 
 ### `GET /api/v1/bans/detail?network=203.0.113.5/32`
 
@@ -174,7 +174,7 @@ One ban with its `evidence`, `events` and `decisions`.
 
 Everything about one address or range:
 
-- `network`, `country`, `owner`, `hosting`, `blocked`, `protected`, `decisions`
+- `network`, `country`, `owner`, `hosting`, `shared`, `blocked`, `protected`, `decisions`
 - `case`: its record (`state`, `score`, `strikes`…)
 - `history`, newest first: `at`, `from`, `to`, `reason` like `2nd time: 5 minutes`, `by`: `bouncer` or `you`
 - `ban`, and `length` when it rests on uncertain evidence (else null): `step` (1: the first time), `minutes`, `next` (the
@@ -184,7 +184,7 @@ Everything about one address or range:
   ten minutes meanwhile
 - `note`: yours; a banned address's ban note until you write one
 - `never`: `listed`, `kind`, `why`
-- `range`: its /24 or /64 (`network`, `banned`, `need`); `coveredBy`: the banned range a single address lies in, or ""
+- `range`: its /24 or /48 (`network`, `banned`, and `need`: that many ban the range, 0: none do); `coveredBy`: the banned range a single address lies in, or ""
 - `events`: one page of its log lines (`q`, `hours`)
 
 ### `PUT /api/v1/address/note`

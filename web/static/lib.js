@@ -91,6 +91,8 @@ try { regions = new Intl.DisplayNames(["en"], { type: "region" }); } catch { /* 
 export const countryName = (c) => !c || c === "??" ? "Unknown" : (() => { try { return regions?.of(c) || c; } catch { return c; } })();
 
 export const place = (...p) => p.filter((x) => x && x !== "??").join(" · ");
+// what kind of network an address is on
+export const netWord = (x) => x.shared ? "shared" : x.hosting ? "hosting" : x.owner ? "home" : "";
 
 // a timestamp with seconds: today "09:46:12", else "18 Dec 09:46"
 export function stamp(t) {

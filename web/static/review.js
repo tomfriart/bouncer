@@ -1,4 +1,4 @@
-import { el, api, num, when, agoText, addr, place, addrHref, chip, card, pager, rowsFor, setPref, go, loading, failed, toast, certainRules, reload, phone } from "./lib.js";
+import { el, api, num, when, agoText, addr, place, netWord, addrHref, chip, card, pager, rowsFor, setPref, go, loading, failed, toast, certainRules, reload, phone } from "./lib.js";
 import { goPage } from "./bans.js";
 import { lenShort, banFor } from "./words.js";
 
@@ -33,7 +33,7 @@ function reviewCard(c, decide) {
   return el("article", { class: "card pad col", "aria-labelledby": id, style: "gap: 14px" },
     el("div", { class: "row", style: "justify-content: space-between; align-items: flex-start; flex-wrap: nowrap" },
       el("div", { class: "col", style: "gap: 3px; min-width: 0" }, el("h2", { id }, el("a", { href: addrHref(c.network), class: "mono wrap", style: "font-size: 17px" }, addr(c.network))),
-        el("span", { class: "small muted" }, place(c.owner, c.country, c.hosting ? "hosting" : c.owner ? "home" : null) || "owner unknown")),
+        el("span", { class: "small muted" }, place(c.owner, c.country, netWord(c)) || "owner unknown")),
       el("span", { class: "small muted nowrap" }, agoText(c.created))),
     el("p", { class: "wrap" }, /[.!?]$/.test(why) ? why : why + "."),
     el("div", { class: "row small", style: "gap: 6px" }, waits

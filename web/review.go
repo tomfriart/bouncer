@@ -28,6 +28,7 @@ type reviewCard struct {
 	Country  string          `json:"country"`
 	Owner    string          `json:"owner"`
 	Hosting  bool            `json:"hosting"`
+	Shared   bool            `json:"shared"`
 	Requests []reviewRequest `json:"requests"`
 	SoFar    []int64         `json:"soFar"`       // the bans it had on uncertain evidence, in minutes
 	Next     int64           `json:"nextMinutes"` // the one your "ban" gives; 0: for good
@@ -98,9 +99,7 @@ func (s *Server) reviewCard(rv store.Review) reviewCard {
 		if !json.Valid(c.Signs) {
 			c.Signs = json.RawMessage("{}")
 		}
-		if s.eng.Hosting != nil {
-			c.Hosting = s.eng.Hosting(ip)
-		}
+		c.Hosting, c.Shared = s.hosting(ip), s.shared(ip)
 		c.SoFar, c.Next, _ = s.eng.ReviewLengths(rv)
 		evs, _ := s.st.EventsByID(rv.Evidence)
 		for _, ev := range evs {

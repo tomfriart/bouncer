@@ -410,6 +410,7 @@ type banRow struct {
 	Protected string         `json:"protected,omitempty"` // why the table leaves it out
 	Category  string         `json:"category"`            // certain, uncertain, range or manual
 	Hosting   bool           `json:"hosting"`             // its network hosts servers
+	Shared    bool           `json:"shared"`              // many people browse through its network
 }
 
 // listBans returns the active bans with their numbers. It reads only the
@@ -547,7 +548,7 @@ func (s *Server) banRows(bans, act []store.Ban) ([]banRow, error) {
 	out := []banRow{}
 	for _, b := range bans {
 		hit := s.eng.BanHit(b.Network)
-		row := banRow{Ban: b, Country: s.geo.Country(b.Network), Owner: s.owner(b.Network), Blocked: hit.Packets, LastBlock: hit.Last, Kinds: map[string]int{}, Category: banCategory(b), Hosting: s.hosting(b.Network)}
+		row := banRow{Ban: b, Country: s.geo.Country(b.Network), Owner: s.owner(b.Network), Blocked: hit.Packets, LastBlock: hit.Last, Kinds: map[string]int{}, Category: banCategory(b), Hosting: s.hosting(b.Network), Shared: s.shared(b.Network)}
 		if p, err := detect.ParsePrefix(b.Network); err == nil {
 			for _, o := range ranges {
 				if o.Bits() < p.Bits() && o.Contains(p.Addr()) {
@@ -635,6 +636,11 @@ func banCategory(b store.Ban) string {
 // hosting says whether a network (its first address) belongs to a hosting provider.
 func (s *Server) hosting(n string) bool {
 	return s.eng != nil && s.eng.Hosting != nil && s.eng.Hosting(strings.SplitN(n, "/", 2)[0])
+}
+
+// shared says whether a network (its first address) is one many people browse through.
+func (s *Server) shared(n string) bool {
+	return s.eng != nil && s.eng.Shared != nil && s.eng.Shared(strings.SplitN(n, "/", 2)[0])
 }
 
 // owner says who runs a network, "" when unknown.

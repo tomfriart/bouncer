@@ -143,6 +143,8 @@ func (e *Engine) reviewAlert(d store.Decision, now int64) *reviewMsg {
 	}
 	if e.hosting(n) {
 		who += " (hosting network)"
+	} else if e.shared(n) {
+		who += " (shared network)"
 	} else {
 		who += " (home or mobile network)"
 	}

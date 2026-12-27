@@ -94,6 +94,9 @@ type Engine struct {
 	// Hosting says whether an address belongs to a hosting provider (long bans);
 	// nil or false: a home or mobile network (short bans, no range bans)
 	Hosting func(ip string) bool
+	// Shared says whether an address is one many people browse through at the
+	// same time, such as Private Relay's; nil: none are
+	Shared func(ip string) bool
 	// Triage: what each address did lately, for telling people from bots; nil: nothing known
 	Triage        *triage.Profiles
 	recordAt      int64           // when the scores were last noted on the address records
@@ -986,14 +989,14 @@ func (e *Engine) Rewrite() {
 
 // banEnd returns when a rule ban on hard proof ends, by its strikes (b.Strikes), counted
 // from when it started: nil for good (the third strike, escalation off, or no rule ban).
-func banEnd(st store.Settings, b *store.Ban, hosting bool) *int64 {
+func (e *Engine) banEnd(st store.Settings, b *store.Ban) *int64 {
 	if !st.Escalate || b.Source != "rule" {
 		return nil
 	}
 	var d int
-	if b.Rule == "range" || !hosting { // addresses people use change hands: short, never for good
+	if b.Rule == "range" || !e.hosting(b.Network) { // addresses people use change hands: short, never for good
 		d = st.HomeSecondDays
-		if b.Strikes <= 1 {
+		if b.Strikes <= 1 || e.shared(b.Network) {
 			d = st.HomeFirstDays
 		}
 	} else {
@@ -1034,14 +1037,14 @@ func (e *Engine) applyBanLengths(all bool) error {
 		return err
 	}
 	for _, b := range act {
-		if b.Source != "rule" || b.HandSet || (b.Strikes > 0 || b.Step > 0) && !all {
+		if b.Source != "rule" || b.HandSet || (b.Strikes > 0 || b.Step > 0) && !all && !e.tooLong(st, &b) {
 			continue
 		}
 		if b.Step > 0 {
 			if brief(&b) {
 				continue
 			}
-			end := b.Created + stepSecs(st, b.Step)
+			end := b.Created + e.stepSecs(st, b.Network, b.Step)
 			b.Expires = &end
 			if err := e.St.PutUnsure(&b, false); err != nil {
 				return err
@@ -1054,7 +1057,7 @@ func (e *Engine) applyBanLengths(all bool) error {
 		} else if !detect.CertainRules[b.Rule] { // from before 0.28, on uncertain evidence: it keeps its end
 			continue
 		}
-		b.Expires = banEnd(st, &b, e.hosting(b.Network))
+		b.Expires = e.banEnd(st, &b)
 		if err := e.St.PutBan(&b); err != nil {
 			return err
 		}
@@ -1265,6 +1268,16 @@ func (e *Engine) addBans(ds []store.Decision) {
 	e.mu.Lock()
 	e.liveBans = append(slices.Clone(e.liveBans), ps...)
 	e.mu.Unlock()
+}
+
+// shared says whether a network (address or range) is one many people browse through.
+func (e *Engine) shared(network string) bool {
+	return e.Shared != nil && e.Shared(strings.SplitN(network, "/", 2)[0])
+}
+
+// tooLong: a rule's ban on a shared network from before 0.29, longer than those get now.
+func (e *Engine) tooLong(st store.Settings, b *store.Ban) bool {
+	return st.Escalate && e.shared(b.Network) && (b.Expires == nil || *b.Expires > max(b.Created, b.Started)+sharedSecs(st))
 }
 
 // requeuer: a source whose events can't be read again (no cursor) takes them

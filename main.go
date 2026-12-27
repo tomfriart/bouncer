@@ -227,7 +227,7 @@ func run(log *slog.Logger) error {
 	}
 	g := geo.Open(dataDir, log)
 	owners := geo.OpenOwners(dataDir, log)
-	hosting := func(ip string) bool { return geo.IsHosting(owners.Owner(ip)) }
+	hosting := func(ip string) bool { return !geo.IsShared(ip) && geo.IsHosting(owners.Owner(ip)) }
 	var eng *engine.Engine // set below; the readers call it
 	bg := context.Background()
 	now := func() int64 { return time.Now().Unix() }
@@ -320,7 +320,7 @@ func run(log *slog.Logger) error {
 
 	bl := &blocklist.Manager{St: st, Client: client, UA: ua, Now: now, Log: log}
 	eng = &engine.Engine{St: st, Sources: sources, Home: res, Alerts: al, Lists: bl.Lists,
-		LogGroup: uint16(group), Log: log, Now: now, Listening: listening, Countries: g.Networks, Country: g.Country, Owner: owners.Owner, Hosting: hosting,
+		LogGroup: uint16(group), Log: log, Now: now, Listening: listening, Countries: g.Networks, Country: g.Country, Owner: owners.Owner, Hosting: hosting, Shared: geo.IsShared,
 		EnvProtectHosts: hosts, PageURL: pageURL(listen), Sites: sites, Served: served, Paths: paths, Triage: profiles,
 		SourcePorts: sourcePorts(sshPort, webPort), OffLogGroup: uint16(offGroup)}
 	if group == 0 && offGroup > 0 { // its own reader

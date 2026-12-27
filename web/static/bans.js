@@ -1,4 +1,4 @@
-import { el, api, num, when, ends, addr, addrHref, addrLink, chip, place, searchIcon, pager, showMore, rowsFor, setPref, go, card, confirmDo, plural, loading, failed, toast, ruleWords, certainRules, countryName, route, visit, phone, asTyped } from "./lib.js";
+import { el, api, num, when, ends, addr, addrHref, addrLink, chip, place, netWord, searchIcon, pager, showMore, rowsFor, setPref, go, card, confirmDo, plural, loading, failed, toast, ruleWords, certainRules, countryName, route, visit, phone, asTyped } from "./lib.js";
 
 export function banKind(b) {
   const c = b.category || (b.source === "manual" ? "manual" : b.rule === "range" ? "range" : certainRules.has(b.rule) ? "certain" : "uncertain");
@@ -222,7 +222,6 @@ export default async function bans(main, r) {
     return;
   }
   const owner = (b) => place(b.owner, b.country);
-  const netWord = (b) => b.hosting ? "hosting" : b.owner ? "home" : "";
   const table = el("section", { "aria-label": "Bans", class: "card desk" },
     el("div", { class: "scroll" }, el("table", { class: "t" },
       el("thead", {}, el("tr", {}, ["Address", "Owner", "Why", "Since", state === "banned" ? "Ends" : "Ended", "Dropped"].map((h) => el("th", { scope: "col" }, h)))),
