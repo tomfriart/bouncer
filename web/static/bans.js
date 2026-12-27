@@ -68,8 +68,8 @@ function banDialog(done) {
     e.preventDefault();
     const days = len.value ? parseInt(len.value, 10) : null;
     try {
-      await api("POST", "/api/v1/bans", { network: net.value.trim(), note: note.value.trim(), expires: days ? Math.floor(Date.now() / 1000) + days * 86400 : null, widen: widen.checked });
-      d.close(); toast("Banned " + net.value.trim()); done();
+      const r = await api("POST", "/api/v1/bans", { network: net.value.trim(), note: note.value.trim(), expires: days ? Math.floor(Date.now() / 1000) + days * 86400 : null, widen: widen.checked });
+      d.close(); toast("Banned " + addr(r.ban.network)); done();
     } catch (err) { toast(err.message, true); }
   } },
   el("h2", { id: "bdh" }, "Ban an address"),

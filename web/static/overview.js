@@ -101,7 +101,7 @@ export default async function overview(main) {
         rows.length ? rows.map(([name, n, color]) => el("div", {},
           el("div", { class: "row small", style: "justify-content: space-between; flex-wrap: nowrap" }, el("span", { class: "wrap" }, name), el("span", { class: "muted" }, num(n), el("span", { class: "visually-hidden" }, n === 1 ? " address" : " addresses"))),
           el("div", { class: "meter", style: "margin-top: 4px", "aria-hidden": "true" }, el("i", { style: `width: ${Math.max(2, Math.round(100 * n / top))}%; background: ${color}` }))))
-          : el("p", { class: "small muted" }, "Nothing seen in 24 hours.")));
+          : el("p", { class: "small muted" }, "No attackers in 24 hours.")));
     } catch (e) { owners.replaceChildren(failed(e)); }
   }
 

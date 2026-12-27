@@ -76,7 +76,7 @@ session, say) never count as a login.
 | Paperless | `/accounts/login/` | 200 (the form again; a good password redirects) |
 | SOGo (mailcow) | `/SOGo/connect` | 403 |
 
-IPv6 addresses are counted and banned per /64. One web request counts once, as
+IPv6 addresses are counted and banned per /64, also when you ban one by hand. One web request counts once, as
 the first that fits: trap name, exploit string, scanner tool, failed login, probe, unknown name, error answer.
 
 ### How long a ban lasts
@@ -179,6 +179,13 @@ and servers can make mistakes:
   file doesn't exist (404), so PHP apps such as Nextcloud never trip them. Some
   paths never count at all (Settings, Your sites and apps), Nextcloud's
   `/remote.php/dav/` by default: a file there can have any name.
+- **Secret files deeper in a site:** `/.env`, `/.git`, `/.svn`, `/.hg`, `/.aws` and
+  `/.ssh` also count up to three folders deep (`/office/.git/config`), when nothing
+  is there (404). A path written another way (`/%2eenv`, `//.env`) is the same path.
+- **Entries that would ban everyone** are refused when you save: a probe path that
+  matches ordinary pages (`/`, `*.js`), a scanner tool that is in every browser's
+  name (`Mozilla`), an exploit string of one or two characters. So is a protected
+  network too wide to leave anyone to ban (IPv4 wider than /8, IPv6 wider than /16).
 - **401 answers don't count** as error answers: apps with an expired login retry
   them without end.
 - **Trap names:** a name on the *trap names* list bans whoever asks for it,
@@ -186,7 +193,9 @@ and servers can make mistakes:
   record pointing at this server (a wildcard record does) and a certificate of
   its own, for instance as a Pangolin resource. Certificates are published, and
   bots try new names within minutes. Names covered only by a wildcard
-  certificate are never published, so nobody comes.
+  certificate are never published, so nobody comes. The check a certificate
+  authority makes (`/.well-known/acme-challenge/` with its token) never counts,
+  so Let's Encrypt can renew it.
   A `*.` trap name that covers one of your sites is refused (its visitors would
   be banned); list a decoy site on its own if it only exists to be a trap.
   *Find unused names in the certificate logs* (Settings, Probes and traps) asks crt.sh
@@ -479,8 +488,11 @@ UFW logs at its default level (`low`); check with `sudo ufw status verbose`
 never scans.
 
 The table is gone after a reboot until bouncer starts again; it writes it at
-start and every 10 minutes. If bouncer stops, the last table stays in place.
-To remove it by hand: `nft delete table inet bouncer`.
+start and every 10 minutes. When another program deletes it (a restart of the
+nftables service does), it is back within 10 seconds. If bouncer stops, the last
+table stays in place. To remove it by hand, stop bouncer first
+(`docker compose -f bouncer.yml down`), then `nft delete table inet bouncer`; or
+choose *Off* in Settings, Enforcement.
 
 Outside your server bouncer connects only to: the blocklist URLs, db-ip.com
 (country and network-owner data, monthly), crt.sh when you ask it for trap
@@ -620,12 +632,12 @@ Each log has a dot on the page, under *Logs read*:
 - **Green**: the program behind the log runs. Once a minute bouncer checks that
   sshd listens on `SSH_PORT`, that Traefik answers on `TRAEFIK_PORT`, and that
   UFW is on and logs what it blocks. None of these checks writes a line into the
-  logs bouncer reads. bouncer can't see Pangolin itself: its dot is green while
-  its log can be read.
+  logs bouncer reads. bouncer can't see Pangolin itself: its dot is grey while
+  its log can be read, and red when it can't.
 - **Blue flash**: new lines came in.
 - **Red**: the log can't be read, or the check failed. After 5 minutes an alert
   goes out, and another when it works again.
-- **Grey**: not checked yet.
+- **Grey**: the log is read, the program behind it isn't checked (Pangolin's), or not yet.
 
 A quiet log is no problem: some logs go hours without a line. A log path that
 doesn't exist yet is retried every second.
@@ -657,7 +669,7 @@ firewall. *Bot signs* weigh less, normal or more. *Advanced* has the exact numbe
 | Setting | Default | |
 |---|---|---|
 | Error answers | 40 within 10 minutes | different pages refused with one of the error codes, when they outnumber the answered requests of that address in that time |
-| Error answers: status codes | `400, 403, 404` | comma separated, 100–599 |
+| Error answers: status codes | `400, 403, 404` | comma separated, 400–599 |
 | Unknown names | 2 within 60 minutes | different requests no router took, or a catch-all router took |
 | Unknown names under your domains | 10 within 10 minutes | the same, for names under *Your domains*. Twice this count within 24 hours is enough too |
 | Refused bursts | 10 within 2 seconds | different refused web requests of any kind (errors, probes, unknown names…) fired at once, when they are more than twice the answered requests of that address in that time. Scanners send a dozen in a second; people don't |
@@ -811,7 +823,7 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.28.3` | exactly that release |
+| `0.28.4` | exactly that release |
 | `0.28` | patch releases of 0.28 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 

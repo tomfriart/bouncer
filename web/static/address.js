@@ -54,7 +54,7 @@ export default async function address(main, r) {
   const actions = [];
   if (banned) actions.push(act("Unban", "d", () => mayBePerson ? askPerson(n, unban, person) : unban()));
   else if (!a.never.listed && !a.coveredBy) {
-    actions.push(act("Ban", "p", () => confirmDo(`Ban ${addr(n)} for good? You can set an end date afterwards.`, "Ban", () => call("ban", "POST", "/api/v1/bans", { network: n, note: "by hand", expires: null }, "Banned " + addr(n)))));
+    actions.push(act("Ban", "p", () => confirmDo(`Ban ${addr(n)}${/:.*\/128$/.test(n) ? " and the rest of its /64" : ""} for good? You can set an end date afterwards.`, "Ban", () => call("ban", "POST", "/api/v1/bans", { network: n, note: "by hand", expires: null }, "Banned " + addr(n)))));
   }
   if (!banned && mayBePerson && a.ban.unbanned > Date.now() / 1000 - 30 * 86400 && (!a.never.listed || a.never.kind === "regular")) {
     actions.push(act("It was a person", "", () => confirmDo(`Was ${addr(n)} a person? It counts as one for 90 days, and what it asked for stops counting against anyone.`, "Yes, a person", person)));
@@ -150,7 +150,7 @@ export default async function address(main, r) {
       el("dl", { class: "kv", style: "margin: 0" },
         kv("Since", when(b.created)),
         kv("Ends", banned ? ends(b.expires) : ((a.case?.state === "pardoned" ? "pardoned " : "ended ") + when(b.unbanned)).trim()),
-        b.strikes && !a.length ? kv("Strike", b.strikes + " of 3" + (a.hosting && b.strikes < 3 ? " (then for good)" : "")) : null,
+        b.strikes && !a.length ? kv("Strike", b.strikes + " of 3" + (a.hosting && b.rule !== "range" && b.strikes < 3 ? " (then for good)" : "")) : null,
         kv("Length", l.waiting ? el("a", { href: "#/review" }, len) : len),
         a.length ? kv("If it does it again", nextLength(l)) : null,
         kv("Packets dropped", num(a.blocked?.packets)),

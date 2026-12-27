@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"bouncer/detect"
 	"bouncer/event"
 	"bouncer/store"
 )
@@ -134,7 +135,8 @@ func TestSummaryToday(t *testing.T) {
 	}
 }
 
-// Stats say who runs the addresses: hosting providers by name, the rest counted.
+// Stats say who runs the attackers, the addresses a rule caught: hosting
+// providers by name, the rest counted. One odd request makes nobody an attacker.
 func TestStatsOwners(t *testing.T) {
 	v := setup(t)
 	v.eng.Hosting = func(ip string) bool { return strings.HasPrefix(ip, "198.51.100.") }
@@ -149,11 +151,17 @@ func TestStatsOwners(t *testing.T) {
 		}
 		return ""
 	}
-	var evs []event.Event
-	for _, ip := range []string{"198.51.100.10", "198.51.100.11", "198.51.100.11", "198.51.100.12", "198.51.100.5", "203.0.113.4", "203.0.113.5", "192.0.2.9"} {
-		evs = append(evs, event.Event{Time: now() - 60, Kind: event.SSH, IP: ip, Detail: "root", Source: "sshd"})
+	for _, n := range []string{"198.51.100.10/32", "198.51.100.11/32", "198.51.100.11/32", "198.51.100.12/32", "198.51.100.5/32", "203.0.113.4/32", "203.0.113.5/32", "192.0.2.9/32"} {
+		if err := v.st.AddDecision(store.Decision{Decision: detect.Decision{Time: now() - 60, Network: n, Rule: "ssh", Reason: "r"}}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := v.st.AddEvents("sshd", "", evs); err != nil {
+	for _, d := range []detect.Decision{{Time: now() - 2*86400, Network: "198.51.100.13/32", Rule: "ssh", Reason: "older"}, {Time: now() - 60, Network: "198.51.100.14/32", Rule: "ssh", Reason: "r", Protected: "on the allowlist"}} {
+		if err := v.st.AddDecision(store.Decision{Decision: d}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := v.st.AddEvents("sshd", "", []event.Event{{Time: now() - 60, Kind: event.SSH, IP: "198.51.100.15", Detail: "root", Source: "sshd"}}); err != nil {
 		t.Fatal(err)
 	}
 	var st struct {

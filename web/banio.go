@@ -131,6 +131,7 @@ func planImport(entries []banEntry, name string, allow []string, active map[stri
 			skip(e.Network, "not an address or range")
 			continue
 		}
+		n = detect.Household(n)
 		if seen[n] {
 			continue
 		}

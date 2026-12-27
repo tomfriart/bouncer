@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -63,7 +64,8 @@ func SiteName(host string) string {
 
 // DefaultProbePaths: requests nobody makes by accident. "/x" matches the start
 // of the path, so a file of that name deeper in a site (a Nextcloud folder with
-// a .git in it) never counts; "*.ext" counts only on a 404.
+// a .git in it) never counts, but for the few of deepSecrets; "*.ext" counts
+// only on a 404.
 var DefaultProbePaths = []string{
 	// apps this server doesn't run, and router or appliance exploits
 	"/wp-login.php", "/wp-admin", "/xmlrpc.php", "phpmyadmin", "/cgi-bin/", "/vendor/phpunit", "/boaform", "/HNAP1",
@@ -106,13 +108,61 @@ var DefaultExploits = []string{"${jndi:", "../", "..%2f", "/etc/passwd", "/bin/s
 var DefaultAgents = []string{"zgrab", "masscan", "nuclei", "sqlmap", "nikto", "Nmap Scripting Engine", "gobuster", "dirbuster",
 	"ffuf", "wpscan", "l9explore"}
 
+// deepSecrets are the patterns that also count a few folders deep, as
+// "/office/.git/config": whole names (never .github or .gitignore), and only
+// when nothing is there. Code and file sites show such names of a project's own
+// below more folders than deepFolders, or answer.
+var deepSecrets = []string{"/.env", "/.git", "/.svn", "/.hg", "/.aws", "/.ssh"}
+
+const deepFolders = 3
+
+// deepSecret reports whether path (lower case) names pat a few folders deep.
+func deepSecret(path, pat string) bool {
+	if !slices.Contains(deepSecrets, strings.TrimSuffix(pat, "/")) {
+		return false
+	}
+	pat = strings.TrimSuffix(pat, "/")
+	i := strings.Index(path, pat)
+	for from := 0; i >= 0; i = strings.Index(path[from:], pat) {
+		at := from + i
+		if rest := path[at+len(pat):]; rest == "" || rest[0] == '/' || rest[0] == '.' && pat == "/.env" { // .env.production
+			return strings.Count(path[:at], "/") <= deepFolders
+		}
+		from = at + len(pat)
+	}
+	return false
+}
+
+// PlainPath is a path as a server reads it: decoded, and without the empty
+// parts in front ("/%2eenv" and "//.env" are "/.env").
+func PlainPath(path string) string {
+	if strings.Contains(path, "%") {
+		if d, err := url.PathUnescape(path); err == nil {
+			path = strings.ToValidUTF8(d, "\uFFFD")
+		}
+	}
+	if strings.HasPrefix(path, "//") {
+		path = "/" + strings.TrimLeft(path, "/")
+	}
+	return path
+}
+
+// certToken: ACME's HTTP-01 check (RFC 8555), with a token of at least 128 bits
+// in base64url.
+var certToken = regexp.MustCompile(`^/\.well-known/acme-challenge/[A-Za-z0-9_-]{22,}$`)
+
+// certCheck: a certificate authority asks a name for the token it gave out.
+func certCheck(method, path string) bool {
+	return (method == "GET" || method == "HEAD" || method == "") && certToken.MatchString(path)
+}
+
 // IsProbe reports whether path matches one of the probe patterns.
 func IsProbe(path string, patterns []string) bool { return isProbe(path, 404, patterns) }
 
 // isProbe: a suffix pattern ("*.php") counts only when the file doesn't exist
 // (status 404), so real PHP apps such as Nextcloud never trip it.
 func isProbe(path string, status int, patterns []string) bool {
-	p := strings.ToLower(path)
+	p := strings.ToLower(PlainPath(path))
 	for _, pat := range patterns {
 		pat = strings.ToLower(strings.TrimSpace(pat))
 		switch {
@@ -122,7 +172,7 @@ func isProbe(path string, status int, patterns []string) bool {
 				return true
 			}
 		case strings.HasPrefix(pat, "/"):
-			if strings.HasPrefix(p, pat) {
+			if strings.HasPrefix(p, pat) || status == 404 && deepSecret(p, pat) {
 				return true
 			}
 		default:
@@ -166,7 +216,7 @@ func firstIn(s string, list []string) (string, bool) {
 // visitor could name someone else. ClientHost only counts when ClientAddr is
 // missing (older logs). A line
 // gives at most one event, the first that matches: exploit string, scanner
-// tool, probe, no matching site, refused request.
+// tool, probe, no matching site, refused request. A certificate check is none.
 func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	var in struct {
 		ClientAddr       string
@@ -227,7 +277,9 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	if codes == nil {
 		codes = DefaultCodes
 	}
-	if name := SiteName(strings.ToValidUTF8(in.RequestHost, "")); IsTrapName(name, r.TrapNames) {
+	// a trap name needs a certificate too, and who checks it checks your other names
+	cert := certCheck(in.RequestMethod, path)
+	if name := SiteName(strings.ToValidUTF8(in.RequestHost, "")); !cert && IsTrapName(name, r.TrapNames) {
 		ev.Kind, ev.Detail = event.TrapName, cut(name, maxDetail)
 		return ev, true
 	}
@@ -238,6 +290,9 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	if _, ok := firstIn(strings.ToLower(in.UserAgent), r.Agents); ok {
 		ev.Kind, ev.Detail = event.Agent, cut(strings.ToValidUTF8(in.UserAgent, "�"), maxDetail)
 		return ev, true
+	}
+	if cert {
+		return event.Event{}, false
 	}
 	// a made-up method that is refused: no browser or app sends one
 	if m := strings.ToUpper(in.RequestMethod); m != "" && !knownMethods[m] && (noSite || slices.Contains(methodRefused, in.DownstreamStatus)) {

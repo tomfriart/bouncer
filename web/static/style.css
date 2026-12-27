@@ -132,6 +132,6 @@ html{scroll-padding:76px 0 calc(var(--bar) + 12px)}
 .check,.links a,.solo{min-height:44px}.links a,.solo{display:inline-flex;align-items:center}.solo{margin:-10px 0}
 .hd a:not(.btn),h2 a,.kv a,.hit a{padding:13px 8px;margin:-13px -8px}
 .counts .chip{border:7px solid transparent;margin:-7px;padding:3px 11px;background-clip:padding-box;font-size:13px}
-.rest{padding:12px 0;margin:-6px 0}summary.line{padding:12px 0;margin:-12px 0}.lg button{min-height:40px}
+.rest{padding:12px 0;margin:-6px 0}summary.line{padding:12px 0;margin:-12px 0}.lg button,.lg a{min-height:40px}.lg a{display:inline-flex;align-items:center;gap:6px;min-width:44px}
 }
 @media (max-width:350px){.row.lvl{flex-wrap:wrap}.mhead .word{display:none}header>.seg button{font-size:12px;padding:0 1px}.dates{font-size:11px}}

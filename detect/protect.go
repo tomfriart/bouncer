@@ -166,6 +166,16 @@ func Normalize(s string) (string, error) {
 	return p.String(), nil
 }
 
+// Household is a network as a ban by hand takes it: one IPv6 address is its
+// /64, as with the rules. A connection has the whole of it, and moves on to its
+// next address.
+func Household(network string) string {
+	if p, err := ParsePrefix(network); err == nil && p.IsSingleIP() && p.Addr().Is6() {
+		return Key(p.Addr()).String()
+	}
+	return network
+}
+
 var (
 	page    []netip.Prefix // protected addresses added on the page
 	hostRe  = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)

@@ -164,6 +164,15 @@ func (s *Server) putMode(w http.ResponseWriter, r *http.Request) {
 		}
 		writeErr(w, 500, err.Error())
 	}
+	// from Watch to Enforce: who was listed meanwhile is banned before the answer
+	answer := func() {
+		banned, warning := 0, ""
+		if in.Mode == modes.Enforce {
+			banned, warning = s.runRules(r)
+		}
+		s.kick()
+		writeJSON(w, 200, map[string]any{"ok": true, "banned": banned, "warning": warning})
+	}
 	switch {
 	case in.Scope == modes.All:
 		if !modes.Valid(in.Mode) {
@@ -185,8 +194,7 @@ func (s *Server) putMode(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		s.kick()
-		writeJSON(w, 200, map[string]any{"ok": true, "warning": s.reconcile(r)})
+		answer()
 	case strings.HasPrefix(in.Scope, "rule:"):
 		s.setMu.Lock()
 		defer s.setMu.Unlock()
@@ -194,8 +202,7 @@ func (s *Server) putMode(w http.ResponseWriter, r *http.Request) {
 			fail(err)
 			return
 		}
-		s.kick()
-		writeJSON(w, 200, map[string]any{"ok": true})
+		answer()
 	case strings.HasPrefix(in.Scope, "port:"):
 		s.eng.Lock()
 		err := s.st.SetMode(in.Scope, in.Mode, now())

@@ -785,3 +785,37 @@ func (o *onceRunner) Apply(s string) error {
 	}
 	return o.fakeRunner.Apply(s)
 }
+
+type goneRunner struct {
+	fakeRunner
+	err error
+}
+
+func (g *goneRunner) ListJSON() ([]byte, error) { return nil, g.err }
+
+// Gone: the table was written, and another program deleted it since.
+func TestGone(t *testing.T) {
+	missing := errors.New("exit status 1: Error: No such file or directory\nlist chain inet bouncer pre")
+	r := &goneRunner{err: missing}
+	tb := &Table{R: r}
+	if tb.Gone() {
+		t.Error("nothing was written yet")
+	}
+	if err := tb.Apply(Spec{}); err != nil {
+		t.Fatal(err)
+	}
+	if !tb.Gone() {
+		t.Error("the table is missing, and nobody says so")
+	}
+	r.err = errors.New("nft took longer than 20s and was stopped")
+	if tb.Gone() {
+		t.Error("an nft that fails says nothing about the table")
+	}
+	r.err = missing
+	if err := tb.Remove(); err != nil {
+		t.Fatal(err)
+	}
+	if tb.Gone() {
+		t.Error("bouncer removed it itself")
+	}
+}

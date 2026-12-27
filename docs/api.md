@@ -66,8 +66,8 @@ route for 2 or more addresses in the last 15 minutes (Pangolin restarting; the u
 ### `GET /api/v1/stats?days=90` or `?hours=24`
 
 `unit` (`day`, or `hour` for `hours=24`), `perDay` (`day`: `2026-12-17`, or `2026-12-17 13:00` per hour; `byKind`, `bans`), `topIPs`, `kinds`, `ports` (last 7 days), `paths`, `users`,
-`topNets`, `topCountries`, `uniqueIPs`, `owners` (who runs the addresses seen, hosting providers only: `owner`, `addresses`; the 10 with most),
-`homeAddrs` (addresses on other networks, homes and phones), `unknownAddrs` (owner unknown) and `suggest`: closed ports that 20 or more addresses
+`topNets`, `topCountries`, `uniqueIPs`, `owners` (who runs the attackers, the addresses and ranges a rule caught in the period; hosting providers only: `owner`, `addresses`; the 10 with most),
+`homeAddrs` (attackers on other networks, homes and phones), `unknownAddrs` (owner unknown) and `suggest`: closed ports that 20 or more addresses
 tried in the last day, `[{"port": "8443/tcp", "addresses": 37}]`.
 For the bans made in the period: each `perDay` entry also has `bansCertain` (by a certain rule) and
 `bansByHand` (the rest of `bans` were uncertain), and `byRule` (the bans by the evidence that made them, `manual` by hand); `banRules` and `banCountries` (`key`, `count`;
@@ -198,7 +198,7 @@ banned address it is also the ban's note.
 {"network": "203.0.113.5", "expires": null, "note": "seen in the mail log", "widen": false}
 ```
 
-`widen` bans the /24 (IPv4) or /48 (IPv6) around the address. Answers `201`.
+One IPv6 address is banned with its /64, as the rules do. `widen` bans the /24 (IPv4) or /48 (IPv6) around the address. Answers `201`.
 A protected address gets `400` with the reason.
 
 ### `PUT /api/v1/bans`
@@ -296,7 +296,7 @@ Every switch has three positions: `off` (nothing is banned; for everything, the 
 
 ### `PUT /api/v1/modes`
 
-`{"scope": "rule:ssh", "mode": "watch"}`. The older switches still work and are the same switches: dry run is `all` in Watch, `POST /api/v1/power` is `all` Off (turning it on goes back to the mode before), `rulesOff` and `rulesWatch` in the settings are the rules, and a service's `bouncer` switch is its ports' Watch.
+`{"scope": "rule:ssh", "mode": "watch"}`. Answers `{"ok": true, "banned": n, "warning": "..."}`: Enforce for everything or for a rule runs the rules at once, and `banned` is how many bans that gave. The older switches still work and are the same switches: dry run is `all` in Watch, `POST /api/v1/power` is `all` Off (turning it on goes back to the mode before), `rulesOff` and `rulesWatch` in the settings are the rules, and a service's `bouncer` switch is its ports' Watch.
 
 ## Services
 
@@ -358,7 +358,7 @@ All rule settings. Each rule is `{"count": n, "minutes": m}`; count 0 turns it o
 `agent`, `sshUser`, `nohostOwn` (unknown names under `ownDomains`), `trapName` (requests for `trapNames`). `burst` is `{"count": 10, "seconds": 2}` (2–1000 within 1–60 seconds, 0 off). `learnAuto` (false): add suggested probe patterns by themselves. Lists: `ownDomains`, `trapNames` (names or `*.name`), `probePaths`, `webIgnore`, `trapPorts`, `catchAll`,
 `exploits`, `agents`, `sshUsers`, `webCodes`, `protect`, `countries`. `countryMode`: `block` (drop the countries) or `allow` (drop every other country). Others: `dryRun`,
 `rangeIPs`, `rangeDays`, `escalate`, `firstDays`, `secondDays`, `homeFirstDays`, `homeSecondDays`, `scanRate`, `scanBurst`. `unsureMinutes` (`[1, 5, 10, 1440, 4320, 43200]`): how long the six bans on uncertain evidence last.
-`learnLimits` (true): adjust the counts of unknown names, error answers and bursts every night; false leaves them as they are. `rulesOff`: the rules switched off,
+`learnLimits` (true): adjust the counts of unknown names, error answers and bursts every night; false leaves them as they are. `noUpdateCheck` (false): don't ask GitHub for newer versions. `rulesOff`: the rules switched off,
 by setting name (`scanPorts` … `trapName`, `burst` and `range`); they keep their numbers. `botSigns`: how much each
 bot sign weighs in the new engine, `less` (×1.25 each, ×2 at most), `normal` (×1.5, ×3; the default) or `more` (×1.75, ×3.5).
 
@@ -376,8 +376,9 @@ what a newer version changed (an update never changes saved settings).
 ### `PUT /api/v1/settings`
 
 Send the fields to change; the others keep their value. Checked: `ssh`, `web` and `login` need a count of at least 2; `unsureMinutes` six numbers, none lower than the one before; `trapPorts` like `23/tcp` or `8000-8010/tcp`; `webCodes`
-100–599; `scanRate` 1–1000 and `scanBurst` from the rate to 5000; `protect` addresses,
-networks or host names; `countries` ISO codes (`NL`); `countryMode` `block` or `allow`; `rulesOff` known rule names only. Answers
+400–599; `scanRate` 1–1000 and `scanBurst` from the rate to 5000; `protect` addresses,
+networks or host names; `countries` ISO codes (`NL`); `countryMode` `block` or `allow`; `rulesOff` known rule names only. New entries of `probePaths`, `exploits`, `agents`, `webIgnore` and `protect` that match every visitor
+are refused (`400`, with which one and why); those saved before stay. Answers
 `{"settings": {...}, "banned": n, "warning": "..."}`.
 
 ### `POST /api/v1/traps/suggest`
@@ -415,5 +416,5 @@ restart, until `{"on": true}`. Logs are still read. Answers `{"off": bool}`.
 
 - `GET /api/v1/notify`: `{"ntfy": bool, "ntfyHost": "...", "ntfyToken": bool, "discord": bool}`. Secrets are never sent back.
 - `PUT /api/v1/notify`: `{"ntfyURL": "...", "ntfyToken": "...", "discordURL": "..."}`; a field left out keeps its value, `""` clears it.
-- `POST /api/v1/notify/test`: sends "bouncer test alert" to every channel.
+- `POST /api/v1/notify/test` `{"channel": "ntfy"|"discord"}`: sends "bouncer test alert" to that channel; `400` when it has no address.
 - `POST /api/v1/notify/summary` `{"channel": "ntfy"|"discord"}`: sends the summary of the last 24 hours to that channel now. The morning summary still goes out as usual.

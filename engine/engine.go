@@ -1128,6 +1128,9 @@ func (e *Engine) banAlert(ctx context.Context, b *store.Ban) {
 	e.Alerts.Notify(ctx, "bouncer banned "+alerts.ShowNet(b.Network)+" (could be a mistake)", text)
 }
 
+// goneEvery: how often, in steps, bouncer looks whether its table is still there.
+const goneEvery = 10
+
 // step is one second of Run. It reads the logs; when they brought new events it
 // evaluates them and puts new bans into the live table at once (a quick add,
 // not a rewrite: a ban lands within about a second of its log line). Every 30
@@ -1152,6 +1155,13 @@ func (e *Engine) step(ctx context.Context, i int) {
 		if !full {
 			e.addBans(ds)
 		}
+	}
+	if i%goneEvery == goneEvery/2 && e.Table.Gone() {
+		e.Log.Warn("another program deleted bouncer's firewall table (a restart of nftables does); writing it again")
+		e.mu.Lock()
+		e.forceFull()
+		e.mu.Unlock()
+		retry = true
 	}
 	if full || retry || e.St.Due(e.now()) { // a ban of a minute ends after a minute
 		if err := e.Reconcile(ctx); err != nil {

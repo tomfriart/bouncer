@@ -58,8 +58,8 @@ async function enforcement() {
   const f = settingsForm(async () => {
     const to = seg.get();
     const apply = async () => {
-      await api("PUT", "/api/v1/modes", { scope: "all", mode: to });
-      toast(to === "off" ? "Turned off. The firewall table is removed." : to === "watch" ? "Watching: nothing is banned." : "Enforcing: bans what it finds.");
+      const r = await api("PUT", "/api/v1/modes", { scope: "all", mode: to });
+      toast(to === "off" ? "Turned off. The firewall table is removed." : to === "watch" ? "Watching: nothing is banned." : "Enforcing: " + (r.banned ? plural(r.banned, "address", "addresses") + " banned now." : "bans what it finds."));
       f.rebase();
       reload();
     };

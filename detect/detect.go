@@ -459,7 +459,7 @@ func evaluate(in Input, scores *[]Score) {
 	// a probe for a path the sites answer for others is the site's own, but a
 	// hidden file (/.env, /.git) never is
 	isProbe := func(ev Stored) bool {
-		return in.UsedPath == nil || HiddenFile(ev.Detail) || !in.UsedPath(ev.Detail, ev.IP)
+		return in.UsedPath == nil || HiddenFile(readers.PlainPath(ev.Detail)) || !in.UsedPath(ev.Detail, ev.IP)
 	}
 	tried := func(s Stored) bool { return tries[s.ID] != "" }
 	try := func(s Stored) string { return tries[s.ID] }

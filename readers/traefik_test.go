@@ -517,3 +517,84 @@ func TestInternalRouter(t *testing.T) {
 		}
 	}
 }
+
+// A certificate check ("prove you run this name") counts for nothing: a trap
+// name needs a certificate too, and its checkers check your other names.
+func TestTraefikCertificateCheck(t *testing.T) {
+	r := WebRules{ProbePaths: append([]string{"/.well-known/acme-challenge/"}, DefaultProbePaths...), Exploits: DefaultExploits, Agents: DefaultAgents, TrapNames: []string{"test.example.com"}}
+	const token = "/.well-known/acme-challenge/Zk3_x-9QmT4vWc7LrB2nHs8Jd5fGp1YaXe6uKo0iNqM"
+	for _, c := range []struct {
+		name, host, router, path, method, ua string
+		status                               int
+		want                                 event.Kind // "" for no event
+	}{
+		{"answered", "test.example.com", "acme-http@internal", token, "GET", "", 200, ""},
+		{"no route", "test.example.com", "", token, "GET", "", 404, ""},
+		{"another name", "shop.example.com", "", token, "GET", "", 404, ""},
+		{"a site of yours", "blog.example.com", "blog@http", token, "GET", "", 404, ""},
+		{"the front page", "test.example.com", "", "/", "GET", "", 404, event.TrapName},
+		{"no token", "test.example.com", "", "/.well-known/acme-challenge/", "GET", "", 404, event.TrapName},
+		{"a script", "test.example.com", "", "/.well-known/acme-challenge/makeasmtp.php", "GET", "", 404, event.TrapName},
+		{"a file below", "test.example.com", "", token + "/.env", "GET", "", 404, event.TrapName},
+		{"a post", "test.example.com", "", token, "POST", "", 404, event.TrapName},
+		{"a scanner tool", "blog.example.com", "", token, "GET", "zgrab/0.x", 404, event.Agent},
+		{"an exploit", "blog.example.com", "", token + "?x=../../etc/passwd", "GET", "", 404, event.Exploit},
+	} {
+		line := fmt.Sprintf(`{"ClientAddr":"203.0.113.5:1","RequestHost":%q,"RouterName":%q,"DownstreamStatus":%d,"RequestMethod":%q,"RequestPath":%q,"request_User-Agent":%q}`,
+			c.host, c.router, c.status, c.method, c.path, c.ua)
+		ev, ok := ParseTraefik(line, r)
+		if ok != (c.want != "") || ev.Kind != c.want {
+			t.Errorf("%s: got %v %q, want %q", c.name, ok, ev.Kind, c.want)
+		}
+	}
+}
+
+// Secret files a few folders deep are probes when they don't exist. A code or
+// file site shows such names deeper, or answers.
+func TestTraefikProbeDeeper(t *testing.T) {
+	for _, c := range []struct {
+		path   string
+		status int
+		want   bool
+	}{
+		{"/office/.git/config", 404, true},
+		{"/api/.env.production", 404, true},
+		{"/var/www/html/.git/HEAD", 404, true},
+		{"/home/app/.aws/credentials", 404, true},
+		{"/storage/.ssh/id_rsa_development", 404, true},
+		{"/office/.git", 404, true},
+		{"/office/.git/config", 200, false},
+		{"/office/.git/config", 403, false},
+		{"/sam/tool/src/branch/.env.example", 404, false},
+		{"/sam/tool/.github/workflows", 404, false},
+		{"/sam/tool/.gitignore", 404, false},
+		{"/photos/.DS_Store", 404, false},
+		{"/s/share/.git/config", 404, false}, // ignored: a Nextcloud share
+	} {
+		line := fmt.Sprintf(`{"ClientAddr":"203.0.113.5:1","RequestHost":"x.example.com","RouterName":"x@http","DownstreamStatus":%d,"RequestMethod":"GET","RequestPath":%q}`, c.status, c.path)
+		ev, _ := ParseTraefik(line, WebRules{ProbePaths: DefaultProbePaths, Ignore: DefaultIgnore})
+		if (ev.Kind == event.Probe) != c.want {
+			t.Errorf("%s %d: got %q", c.path, c.status, ev.Kind)
+		}
+	}
+	if IsProbe("/office/.git/config", []string{"/.env"}) {
+		t.Error("a pattern that isn't on the list counts")
+	}
+}
+
+// Writing a path another way hides nothing.
+func TestTraefikProbeEncoded(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/%2eenv": true, "/%2Egit/config": true, "/%2F.env.production": true, "//.env": true, "/office/%2egit/config": true, "/wp%2Dlogin.php": true,
+		"/rooms/%21abc%3Aexample.org": false, "/100%": false, "/a%20b": false, "/docs//intro": false, "/%zz.env": false,
+	} {
+		line := fmt.Sprintf(`{"ClientAddr":"203.0.113.5:1","RequestHost":"x.example.com","RouterName":"x@http","DownstreamStatus":200,"RequestMethod":"GET","RequestPath":%q}`, path)
+		if strings.Contains(path, "office") {
+			line = strings.Replace(line, "200", "404", 1)
+		}
+		ev, _ := ParseTraefik(line, WebRules{ProbePaths: DefaultProbePaths})
+		if (ev.Kind == event.Probe) != want || want && ev.Detail != path {
+			t.Errorf("%s: got %q %q", path, ev.Kind, ev.Detail)
+		}
+	}
+}

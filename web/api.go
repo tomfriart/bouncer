@@ -278,17 +278,27 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 			nets[netip.PrefixFrom(a, bits).Masked().String()] += x.Count
 		}
 	}
-	// who runs them: hosting providers by name, other networks and unknown owners counted
+	// who runs the attackers, the networks a rule caught (in Watch: would have
+	// banned): hosting providers by name, other networks and unknown owners counted
+	var caught []string
+	if rows, err := db.Query(`SELECT DISTINCT network FROM decisions WHERE time>=? AND protected=''`, since); err == nil {
+		for rows.Next() {
+			var n string
+			rows.Scan(&n)
+			caught = append(caught, n)
+		}
+		rows.Close()
+	}
 	type ownerRow struct {
 		Owner     string `json:"owner"`
 		Addresses int    `json:"addresses"`
 	}
 	byOwner, homeAddrs, unknownAddrs := map[string]int{}, 0, 0
-	for _, x := range perIP {
-		switch o := s.owner(x.Key); {
+	for _, n := range caught {
+		switch o := s.owner(n); {
 		case o == "":
 			unknownAddrs++
-		case s.hosting(x.Key):
+		case s.hosting(n):
 			byOwner[o]++
 		default:
 			homeAddrs++
@@ -668,6 +678,7 @@ func (s *Server) checkBannable(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	n = detect.Household(n)
 	allow, err := s.eng.AllowStrings()
 	if err != nil {
 		return "", err
@@ -676,6 +687,21 @@ func (s *Server) checkBannable(raw string) (string, error) {
 		return "", fmt.Errorf("%s can't be banned: %s", n, why)
 	}
 	return n, nil
+}
+
+// standing is the active ban of a network, nil for none. One IPv6 address
+// without a ban of its own has that of its /64: what banning it by hand gives.
+func (s *Server) standing(n string) (*store.Ban, error) {
+	b, err := s.st.BanByNetwork(n)
+	if err == nil && (b == nil || !b.Active) {
+		if home := detect.Household(n); home != n {
+			b, err = s.st.BanByNetwork(home)
+		}
+	}
+	if err != nil || b == nil || !b.Active {
+		return nil, err
+	}
+	return b, nil
 }
 
 // ranOut: an inactive ban that reached its end date (the engine lifts those
@@ -740,12 +766,13 @@ func (s *Server) editBan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.eng.Lock()
-	b, err := s.st.BanByNetwork(n)
-	if err != nil || b == nil || !b.Active {
+	b, err := s.standing(n)
+	if err != nil || b == nil {
 		s.eng.Unlock()
 		writeErr(w, 404, n+" is not banned")
 		return
 	}
+	n = b.Network
 	if !sameTime(b.Expires, req.Expires) {
 		b.HandSet = true // the owner chose this end date; ban length changes leave it
 	}
@@ -799,13 +826,13 @@ func (s *Server) unban(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.eng.Lock()
-	b, _ := s.st.BanByNetwork(n)
-	if b == nil || !b.Active {
+	b, _ := s.standing(n)
+	if b == nil {
 		s.eng.Unlock()
 		writeErr(w, 404, n+" is not banned")
 		return
 	}
-	err = s.st.Pardon(n, now(), "unbanned") // its strikes start over
+	err = s.st.Pardon(b.Network, now(), "unbanned") // its strikes start over
 	s.eng.Unlock()
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -1324,6 +1351,23 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 	return nil
 }
 
+// runRules runs the rules now, so the owner sees what a change does at once:
+// how many bans it gave. late says that they run a little later instead.
+func (s *Server) runRules(r *http.Request) (banned int, late string) {
+	ctx, cancel := s.ctx(r)
+	defer cancel()
+	ds, err := s.eng.Evaluate(ctx)
+	if err != nil {
+		return 0, "saved; the rules will run within 30 seconds (" + err.Error() + ")"
+	}
+	for _, d := range ds {
+		if d.Applied {
+			banned++
+		}
+	}
+	return banned, ""
+}
+
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	s.setMu.Lock()
 	defer s.setMu.Unlock()
@@ -1343,6 +1387,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		known = s.geo.Countries()
 	}
 	if err := checkSettings(&st, known); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := tooBroad(old, st); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -1368,19 +1416,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// run the rules now, so the owner sees the effect of the new settings at once
-	ctx, cancel := s.ctx(r)
-	defer cancel()
-	ds, err := s.eng.Evaluate(ctx)
-	if err != nil {
-		writeJSON(w, 200, map[string]any{"settings": st, "banned": 0, "warning": "saved; the rules will run within 30 seconds (" + err.Error() + ")"})
+	banned, late := s.runRules(r)
+	if late != "" {
+		writeJSON(w, 200, map[string]any{"settings": st, "banned": 0, "warning": late})
 		return
-	}
-	banned := 0
-	for _, d := range ds {
-		if d.Applied {
-			banned++
-		}
 	}
 	warning := s.reconcile(r)
 	if home := s.homeCountry(st.Countries, st.CountryMode == "allow"); home != "" {

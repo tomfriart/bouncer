@@ -440,7 +440,7 @@ func (n NFT) ListTable(family, name string) ([]byte, error) {
 
 func (n NFT) Delete() error {
 	_, err := n.run("", "delete", "table", "inet", "bouncer")
-	if err != nil && strings.Contains(err.Error(), "No such file or directory") {
+	if err != nil && strings.Contains(err.Error(), noTable) {
 		return nil
 	}
 	return err
@@ -451,7 +451,7 @@ func (n NFT) ListNAT() ([][]byte, error) {
 	for _, fam := range []string{"ip", "ip6"} {
 		js, err := n.run("", "-j", "list", "table", fam, "nat")
 		if err != nil {
-			if strings.Contains(err.Error(), "No such file or directory") {
+			if strings.Contains(err.Error(), noTable) {
 				continue
 			}
 			return nil, err
@@ -558,6 +558,30 @@ func (t *Table) LastError() (string, int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.errMsg, t.errAt
+}
+
+// noTable: what nft says when the table isn't there.
+const noTable = "No such file or directory"
+
+// Gone reports whether the table written last isn't there any more: another
+// program deleted it, such as a restart of the nftables service. An nft that
+// fails in another way says nothing about it.
+func (t *Table) Gone() bool {
+	there := func() (int64, bool) {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		return t.applied, t.applied > 0 && !t.removed
+	}
+	at, ok := there()
+	if !ok {
+		return false
+	}
+	_, err := t.R.ListJSON() // without the lock: it can take a while
+	if err == nil || !strings.Contains(err.Error(), noTable) {
+		return false
+	}
+	now, ok := there() // bouncer may have removed or written it meanwhile
+	return ok && now == at
 }
 
 // Applied returns when the table was last written.
