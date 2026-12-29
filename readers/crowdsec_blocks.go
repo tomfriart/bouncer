@@ -120,8 +120,10 @@ func (c *CrowdSec) Lift(ctx context.Context, network string, at time.Time) (bool
 	case err != nil:
 		return false, err
 	case code == 401 || code == 403:
-		return false, fmt.Errorf("CrowdSec refused bouncer's login (%s): check CROWDSEC_PASSWORD, and that you added the machine", c.Login)
-	case code != 200 || in.Token == "":
+		return false, fmt.Errorf("CrowdSec refused bouncer's login (%s): add it with cscli machines add, with the same password as in CROWDSEC_PASSWORD", c.Login)
+	case code < 500 && in.Token == "":
+		return false, fmt.Errorf("what answers at %s isn't CrowdSec's API: is that port another program's? Then publish CrowdSec's on a free one and set CROWDSEC_API to it", c.API)
+	case code != 200:
 		return false, fmt.Errorf("CrowdSec's API answered %d to bouncer's login", code)
 	}
 	for _, id := range ids {
@@ -154,7 +156,7 @@ func (c *CrowdSec) call(ctx context.Context, method, path, token string, body []
 	hc := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := hc.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("can't reach CrowdSec's API at %s: is its port published (see the README)?", c.API)
+		return 0, fmt.Errorf("can't reach CrowdSec's API at %s: is its port published in Pangolin's docker-compose.yml, and CrowdSec running?", c.API)
 	}
 	defer res.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))

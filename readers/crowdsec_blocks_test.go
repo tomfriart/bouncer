@@ -85,6 +85,13 @@ func TestCrowdSecLift(t *testing.T) {
 	if ok, err := c.Lift(ctx, "198.51.100.7", csAt); ok || err != nil || len(gone) != 0 { // only its range is: that takes strangers along
 		t.Errorf("an address in a blocked range: %v %v %v", ok, err, gone)
 	}
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
+	defer other.Close()
+	c.API = other.URL
+	if _, err := c.Lift(ctx, "203.0.113.10", csAt); err == nil || !strings.Contains(err.Error(), "isn't CrowdSec's API") {
+		t.Errorf("another program on that port: %v", err)
+	}
+	c.API = srv.URL
 	srv.Close()
 	if _, err := c.Lift(ctx, "203.0.113.10", csAt); err == nil || !strings.Contains(err.Error(), "can't reach CrowdSec's API") {
 		t.Errorf("no API: %v", err)

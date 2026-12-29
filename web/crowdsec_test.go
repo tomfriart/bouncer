@@ -194,7 +194,7 @@ func TestCrowdSecUnblock(t *testing.T) {
 		t.Errorf("%d calls", n)
 	}
 	srv.Close()
-	if code := del("203.0.113.10"); code != 502 {
+	if code := del("203.0.113.10"); code != 424 { // not 502: proxies put a page of their own in its place
 		t.Errorf("API gone: %d", code)
 	}
 	w := setup(t)

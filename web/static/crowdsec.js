@@ -5,14 +5,15 @@ const what = (t) => t === "ban" ? "banned" : t === "captcha" ? "gets a captcha" 
 const why = (b) => (b.list ? "on a blocklist: " : "") + window.PlainLog.crowdsecSays(b.scenario.replace(/^crowdsecurity\//, ""));
 const command = (network) => `docker exec crowdsec cscli decisions delete --value ${network}`;
 
-// without a login for CrowdSec, the command that does it
-function showCommand(network) {
+// without a login for CrowdSec, or when lifting it failed (why), the command that does it
+function showCommand(network, why) {
   const cmd = command(network);
   const d = el("dialog", { "aria-labelledby": "cscmd", style: "width: min(560px, calc(100vw - 24px))" }, el("div", { class: "pad col", style: "gap: 12px" },
     el("h2", { id: "cscmd", class: "wrap", style: "font-size: 17px" }, `Unblock ${addr(network)} in CrowdSec`),
-    el("p", { class: "small" }, "bouncer has no login for CrowdSec. Run this on the server:"),
+    why ? el("p", { class: "small wrap", role: "alert", style: "color: var(--bad)" }, "That didn't work: " + why + (/[.?!]$/.test(why) ? "" : ".")) : null,
+    el("p", { class: "small" }, why ? "This does it too, run on the server:" : "bouncer has no login for CrowdSec. Run this on the server:"),
     el("pre", { class: "raw", style: "margin: 0; white-space: pre-wrap; overflow-wrap: anywhere" }, cmd),
-    el("p", { class: "small muted" }, "Or give bouncer a login, then this button does it: ", el("a", { href: "https://github.com/tomfriart/bouncer#crowdsec-optional", target: "_blank", rel: "noopener" }, "how to"), "."),
+    el("p", { class: "small muted" }, why ? "What bouncer needs for it: " : "Or give bouncer a login, then this button does it: ", el("a", { href: "https://github.com/tomfriart/bouncer#crowdsec-optional", target: "_blank", rel: "noopener" }, "how to"), "."),
     el("div", { class: "row", style: "justify-content: flex-end; gap: 8px" },
       navigator.clipboard ? el("button", { type: "button", class: "btn", onclick: async () => { try { await navigator.clipboard.writeText(cmd); toast("Copied"); } catch { toast("Can't copy here. Select the text instead.", true); } } }, "Copy") : null,
       el("button", { type: "button", class: "btn p", onclick: () => d.close() }, "Close"))));
@@ -24,7 +25,7 @@ function showCommand(network) {
 const unblock = (b, canLift, done) => el("button", { type: "button", class: "btn s", "aria-label": "Unblock " + b.network, onclick: () => {
   if (!canLift) return showCommand(b.network);
   confirmDo(`Unblock ${b.network} in CrowdSec? It can block it again when it sees something new.`, "Unblock", async () => {
-    try { await api("DELETE", "/api/v1/crowdsec/blocks?network=" + encodeURIComponent(b.network)); toast("Unblocked " + b.network + " in CrowdSec"); } catch (e) { e.status === 404 ? toast("That block was over already.") : toast(e.message, true); }
+    try { await api("DELETE", "/api/v1/crowdsec/blocks?network=" + encodeURIComponent(b.network)); toast("Unblocked " + b.network + " in CrowdSec"); } catch (e) { if (e.status !== 404) return showCommand(b.network, e.message); toast("That block was over already."); }
     done();
   });
 } }, "Unblock");

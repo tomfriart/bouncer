@@ -140,6 +140,11 @@ func (s *Server) crowdsecOn(ctx context.Context, network string) any {
 	return map[string]any{"blocks": on, "canLift": s.x.CrowdSec.CanLift()}
 }
 
+// notAnswered: another program bouncer asked didn't answer or refused. Not 502:
+// a proxy in front of bouncer puts a page of its own in the place of that, and
+// the reason is lost.
+const notAnswered = http.StatusFailedDependency // 424
+
 // crowdsecLift ends CrowdSec's block on one address or range.
 func (s *Server) crowdsecLift(w http.ResponseWriter, r *http.Request) {
 	if s.x.CrowdSec == nil {
@@ -157,7 +162,7 @@ func (s *Server) crowdsecLift(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, err.Error())
 		return
 	case err != nil:
-		writeErr(w, 502, err.Error())
+		writeErr(w, notAnswered, err.Error())
 		return
 	case !ok:
 		writeErr(w, 404, n+" is not blocked by CrowdSec")

@@ -633,11 +633,13 @@ from CrowdSec's own database, read-only. In
 too, both with **Unblock**. Without more, that button shows the command to run on
 the server. To let bouncer do it, give it a login of its own:
 
-1. In Pangolin's `docker-compose.yml`, open CrowdSec's API to the server itself,
-   under the `crowdsec` service, and run `docker compose up -d`:
+1. In Pangolin's `docker-compose.yml`, open CrowdSec's API to the server itself.
+   The `crowdsec` service has a `ports:` list already: add the line to it, a second
+   `ports:` is an error. Then run `docker compose up -d crowdsec`:
 
    ```yaml
        ports:
+         - 6060:6060 # was there already
          - 127.0.0.1:8080:8080
    ```
 
@@ -645,7 +647,12 @@ the server. To let bouncer do it, give it a login of its own:
    Use `127.0.0.1:8089:8080` and set `CROWDSEC_API: http://127.0.0.1:8089`.
 2. Make the login, with a long password of your own:
    `docker exec crowdsec cscli machines add bouncer --password 'a-long-password' -f /dev/null`
-3. In `bouncer.yml`, set `CROWDSEC_PASSWORD` to that password.
+3. In `bouncer.yml`, set `CROWDSEC_PASSWORD` to that password and run
+   `docker compose -f bouncer.yml up -d`.
+
+When *Unblock* doesn't work, bouncer says why. To see what answers on that port, run
+`curl -i http://127.0.0.1:8080/v1/decisions` on the server: CrowdSec says `403` and
+*access forbidden*; *connection refused* means the port isn't open.
 
 Unblocking lifts exactly that address or range. CrowdSec can block it again when
 it sees something new. To keep it from ever blocking an address, use CrowdSec's own

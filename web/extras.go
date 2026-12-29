@@ -250,7 +250,7 @@ func (s *Server) sendTo(w http.ResponseWriter, r *http.Request, msg func() notif
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	if err := notify.Send(ctx, cl, one, msg()); err != nil {
-		writeErr(w, 502, err.Error())
+		writeErr(w, notAnswered, err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})

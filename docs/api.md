@@ -197,7 +197,7 @@ Whom CrowdSec blocks now by its own findings, newest first: `items` with `networ
 ### `DELETE /api/v1/crowdsec/blocks?network=203.0.113.5`
 
 Lifts CrowdSec's block on exactly that address or range. `404` when it isn't blocked, `409` without a login
-(`CROWDSEC_PASSWORD`), `502` when CrowdSec's API doesn't answer or refuses.
+(`CROWDSEC_PASSWORD`), `424` when CrowdSec's API doesn't answer or refuses.
 
 ### `PUT /api/v1/address/note`
 
@@ -399,7 +399,7 @@ Asks crt.sh for the names under the saved `ownDomains` and answers `{"names": [{
 "expired", "suggest", "why"}]}`. `suggest` is true only for a name whose certificates all expired, not
 served by Traefik within 30 days, and not a trap, a protected host name, one of the domains or `www.`;
 else `why` says which: `trap`, `home connection`, `served`, `valid certificate`, `your domain`. 400
-without domains; 502 when crt.sh fails. Can take a minute.
+without domains; 424 when crt.sh fails. Can take a minute.
 
 ### Mail providers
 

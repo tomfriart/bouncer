@@ -49,7 +49,7 @@ func (s *Server) trapSuggest(w http.ResponseWriter, r *http.Request) {
 	for _, d := range st.OwnDomains {
 		names, err := c.Names(r.Context(), d)
 		if err != nil {
-			writeErr(w, 502, d+": "+err.Error())
+			writeErr(w, notAnswered, d+": "+err.Error())
 			return
 		}
 		for _, n := range names {
