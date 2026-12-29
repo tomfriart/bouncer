@@ -707,8 +707,8 @@ Each log has a dot on the page, under *Logs read*:
 - **Green**: the program behind the log runs. Once a minute bouncer checks that
   sshd listens on `SSH_PORT`, that Traefik answers on `TRAEFIK_PORT`, and that
   UFW is on and logs what it blocks. None of these checks writes a line into the
-  logs bouncer reads. bouncer can't see Pangolin itself: its dot is grey while
-  its log can be read, and red when it can't.
+  logs bouncer reads. bouncer can't see Pangolin or CrowdSec itself: their dots
+  are green while their log can be read, and red when it can't.
 - **Blue flash**: new lines came in.
 - **Red**: the log can't be read, or the check failed. After 5 minutes an alert
   goes out, and another when it works again.

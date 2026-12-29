@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"os/exec"
 	"slices"
@@ -472,12 +473,16 @@ type Table struct {
 	// OnResetTries gets that table's counts of what country blocking stopped.
 	OnResetTries func([]BanHit)
 
-	mu      sync.Mutex
+	writes  sync.Mutex // one write at a time; held for seconds, so never needed to read what is below
+	noCount time.Time  // the table was refused with counters per ban element: written without until then (writes)
+
+	mu      sync.Mutex // guards what is below, for a moment only
+	writing bool       // the whole table is being written
+	counted Counters   // the counters read last
 	errMsg  string
 	errAt   int64
 	applied int64
-	removed bool      // deleted by Remove, not written since
-	noCount time.Time // the table was refused with counters per ban element: written without until then
+	removed bool // deleted by Remove, not written since
 }
 
 // countAgain: an older kernel refuses the counters every time, another error
@@ -486,8 +491,10 @@ const countAgain = time.Hour
 
 // Apply checks the script, then writes it. On failure the old table stays.
 func (t *Table) Apply(s Spec) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.writes.Lock()
+	defer t.writes.Unlock()
+	t.set(func() { t.writing = true })
+	defer t.set(func() { t.writing = false })
 	s.BanCounters = time.Now().After(t.noCount)
 	script := Script(s)
 	// one transaction: a bad script is refused as a whole and the old table stays,
@@ -513,6 +520,9 @@ func (t *Table) Apply(s Spec) error {
 			t.noCount, err = time.Now().Add(countAgain), nil
 		}
 	}
+	if err == nil { // the new table counts from 0
+		t.set(func() { t.writing, t.counted = false, nil })
+	}
 	if err == nil && t.OnReset != nil && len(old) > 0 {
 		t.OnReset(old)
 	}
@@ -524,25 +534,31 @@ func (t *Table) Apply(s Spec) error {
 	}
 	now := time.Now().Unix()
 	if err != nil {
-		t.errMsg, t.errAt = err.Error(), now
+		t.set(func() { t.errMsg, t.errAt = err.Error(), now })
 		if t.Log != nil {
 			t.Log.Error("firewall table not written", "err", err)
 		}
 		return err
 	}
-	t.errMsg, t.errAt, t.applied, t.removed = "", 0, now, false
+	t.set(func() { t.errMsg, t.errAt, t.applied, t.removed, t.counted = "", 0, now, false, nil })
 	return nil
+}
+
+func (t *Table) set(f func()) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f()
 }
 
 // Remove deletes the table: nothing is dropped or logged until the next Apply.
 func (t *Table) Remove() error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.writes.Lock()
+	defer t.writes.Unlock()
 	if err := t.R.Delete(); err != nil {
-		t.errMsg, t.errAt = err.Error(), time.Now().Unix()
+		t.set(func() { t.errMsg, t.errAt = err.Error(), time.Now().Unix() })
 		return err
 	}
-	t.errMsg, t.errAt, t.applied, t.removed = "", 0, 0, true
+	t.set(func() { t.errMsg, t.errAt, t.applied, t.removed, t.counted = "", 0, 0, true, nil })
 	return nil
 }
 
@@ -591,13 +607,28 @@ func (t *Table) Applied() int64 {
 	return t.applied
 }
 
-// Counters returns the live counters of the current table.
+// Counters returns the live counters of the current table; while it is being
+// written, when nft would have to wait, those read last.
 func (t *Table) Counters() (Counters, error) {
+	t.mu.Lock()
+	writing, last := t.writing, t.counted
+	t.mu.Unlock()
+	if writing && last != nil {
+		return maps.Clone(last), nil
+	}
 	js, err := t.R.ListJSON()
 	if err != nil {
 		return nil, err
 	}
-	return ParseCounters(js)
+	c, err := ParseCounters(js)
+	if err == nil {
+		t.set(func() {
+			if !t.writing { // else maybe those of a table on its way out
+				t.counted = maps.Clone(c)
+			}
+		})
+	}
+	return c, err
 }
 
 // AddBans puts new bans into the live ban sets at once, without writing the
@@ -609,9 +640,9 @@ func (t *Table) AddBans(ps []netip.Prefix) error { return t.ChangeBans(ps, nil) 
 // dropped. It fails when an element to remove isn't there: write the whole
 // table then.
 func (t *Table) ChangeBans(add, del []netip.Prefix) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.applied == 0 || t.removed {
+	t.writes.Lock()
+	defer t.writes.Unlock()
+	if t.Applied() == 0 || t.Removed() {
 		return fmt.Errorf("no table written yet")
 	}
 	var b strings.Builder

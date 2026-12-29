@@ -58,13 +58,13 @@ export function modeOf(s) {
   return { label: "Enforcing", kind: "ok", dot: "d-ok", note: "bans what it finds" };
 }
 
-// a log's light: green running, red not running or unreadable, grey not checked; blue when new lines came
+// a log's light: green running, red not running or unreadable; blue when new lines came
 export function lightOf(src, now) {
-  const dot = { green: "d-ok", red: "d-bad" }[src.light] || "d-off";
+  const red = src.light === "red";
   const fresh = src.lastActivity && now - src.lastActivity < 10;
-  const state = { green: "running", red: "down or unreadable" }[src.light] || "not checked";
+  const state = red ? "down or unreadable" : "running";
   const why = (src.error || src.checkText || state).replace(/\.$/, "") + ". " + (src.lastActivity ? "Last line " + agoText(src.lastActivity, now) : "No lines yet") + ".";
-  return { cls: "dot " + dot + (fresh ? " d-new" : ""), state, why };
+  return { cls: "dot " + (red ? "d-bad" : "d-ok") + (fresh ? " d-new" : ""), state, why };
 }
 
 function drawShell(s) {

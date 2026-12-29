@@ -44,7 +44,7 @@ function marked(s, re) {
 
 // what a log's card says under its name
 function cardLine(src, now) {
-  if (!src) return [el("span", { class: "muted" }, "not checked")];
+  if (!src) return [el("span", { class: "muted" }, "no lines yet")];
   if (src.error) return [el("span", { style: "color: var(--bad)" }, "can't read it")];
   if (src.light === "red") return [el("span", { style: "color: var(--bad)" }, src.checkText || "not running")];
   if (src.name !== "crowdsec" && src.lastActivity && now - src.lastActivity > QUIET) return [el("span", { style: "color: var(--warn)" }, "no lines for " + ago(src.lastActivity, now))];
@@ -74,7 +74,7 @@ export default async function logs(main, r) {
     const srcs = Object.fromEntries((health.sources || []).map((s) => [s.name, s]));
     fill(tabs, ...files.map((f) => {
       const on = f.name === name, src = srcs[f.name];
-      const l = src ? lightOf(src, now) : { cls: "dot d-off", state: "not checked" };
+      const l = src ? lightOf(src, now) : { cls: "dot d-ok", state: "running" };
       return el("button", { type: "button", role: "tab", id: "tab-" + f.name, "aria-selected": on, "aria-controls": "logpanel", tabindex: on ? 0 : -1, title: src ? l.why : null,
         class: "card pad", style: "text-align: left; cursor: pointer; color: var(--tx); font: inherit" + (on ? "; border-color: var(--ac); box-shadow: 0 0 0 1px var(--ac)" : ""),
         onclick: () => pick(f.name), onkeydown: (e) => {

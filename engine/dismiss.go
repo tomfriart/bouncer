@@ -59,6 +59,7 @@ func (e *Engine) DismissProtected(network string) error {
 		return err
 	}
 	e.protected = keep
+	e.show()
 	return nil
 }
 

@@ -51,7 +51,7 @@ has the result `banned`.
 The header of the page: `version`, `now`, `dryRun`, `off` (turned off: no firewall table), `banned`, `newBans24h`,
 `events24h` (count per kind), `pending`, `lastCheck`, `lastNewBans`, `loopAt` (when the 1 s loop last finished; old means bouncer is stuck), `sources` (each reader:
 `name`, `polled`, `lastActivity`, `reads` (reads that brought lines), `lastEvent`, `events`, `error`, `errorSince` (reading the log),
-`check` (`ok`, `down`, `none`: nothing to check, or empty: not checked yet), `checkText`, `checkSince`, `light`: `green` running, `red` not running or unreadable, `grey` not checked), `home` (each protected
+`check` (`ok`, `down`, `none`: nothing to check, or empty: not checked yet), `checkText`, `checkSince`, `light`: `red` not running or unreadable, else `green`), `home` (each protected
 host name: `name`, `addrs`, `lastOK`, `error`, `failingSince`), `firewall`
 (`error`, `errorAt`, `applied`, `listEntries`), `dropped` (`ban`, `scan`, `country` packet
 counts), `nflogDropped`, `traefikNoAgent` (Traefik logs lines but never a User-Agent), `traefikNoSite` (its log leaves out `RequestHost` or `RouterName`),

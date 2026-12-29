@@ -133,10 +133,12 @@ type Engine struct {
 	Log         *slog.Logger
 	Now         func() int64
 
-	mu           sync.Mutex            // serialises Evaluate/Reconcile with actions from the web page
-	lessons      sync.Mutex            // one lesson at a time; never taken with mu held
-	normalMu     sync.Mutex            // guards normals
-	normals      map[detect.Asked]bool // the "Normal here" list; nil: to be read
+	mu           sync.Mutex             // serialises Evaluate and what Reconcile reads with actions from the web page
+	writes       sync.Mutex             // one Reconcile at a time: it writes the table, for seconds, without mu; taken before mu
+	seen         atomic.Pointer[latest] // what the page shows of the latest run
+	lessons      sync.Mutex             // one lesson at a time; never taken with mu held
+	normalMu     sync.Mutex             // guards normals
+	normals      map[detect.Asked]bool  // the "Normal here" list; nil: to be read
 	pending      []store.Decision
 	protected    []store.Decision // protected hits of the latest run
 	newestEvent  int64            // the newest event id the rules have seen
@@ -148,13 +150,14 @@ type Engine struct {
 	lastNew      int
 	lastRest     [32]byte       // the last full write, without its bans
 	liveBans     []netip.Prefix // the bans in the live sets
+	forced       int            // goes up when the next Reconcile must write everything
 	lastApply    int64
 	lastPrune    int64        // when old events were last pruned
 	routingDown  atomic.Int64 // when a known site last found no route (detect.RoutingDown)
 	routingSince atomic.Int64 // when the checks first saw routing down (0: not down)
 	addFailed    bool         // a quick ban add failed: write the whole table next step
-	listCount    int
-	lastLists    []firewall.List // used when the lists can't be read
+	listCount    atomic.Int64
+	lastLists    []firewall.List // used when the lists can't be read (writes)
 
 	hmu    sync.Mutex
 	health map[string]*SourceHealth
@@ -421,6 +424,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	}
 	e.protected = e.undismissed(e.protected, evs)
 	e.lastCheck, e.lastNew = now, 0
+	defer e.show()
 	if !listOnly {
 		for _, d := range out {
 			if d.Applied {
@@ -437,12 +441,29 @@ type OffHit struct {
 	Services []string `json:"services"` // the services with bouncer off whose traffic counted
 }
 
-// OffHits returns the latest run's would-bans for services with bouncer off.
-func (e *Engine) OffHits() []OffHit {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return slices.Clone(e.offHits)
+// latest is what the page shows of the latest run. It has a copy of its own, so
+// the page never waits for the engine.
+type latest struct {
+	pending, protected []store.Decision
+	offHits            []OffHit
+	check              int64
+	new                int
 }
+
+// show gives the page what the latest run found. Hold e.mu.
+func (e *Engine) show() {
+	e.seen.Store(&latest{slices.Clone(e.pending), slices.Clone(e.protected), slices.Clone(e.offHits), e.lastCheck, e.lastNew})
+}
+
+func (e *Engine) latest() latest {
+	if l := e.seen.Load(); l != nil {
+		return *l
+	}
+	return latest{}
+}
+
+// OffHits returns the latest run's would-bans for services with bouncer off.
+func (e *Engine) OffHits() []OffHit { return slices.Clone(e.latest().offHits) }
 
 // enforced says which events may lead to a ban: nil when all may (no service
 // has bouncer off, nor was turned on again within the rule windows).
@@ -563,8 +584,8 @@ func (e *Engine) Allowed() ([]netip.Prefix, []string, error) {
 // Reconcile ends expired bans and writes the firewall table when it changed
 // (and every 10 minutes, in case something else removed it).
 func (e *Engine) Reconcile(ctx context.Context) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.writes.Lock()
+	defer e.writes.Unlock()
 	off, err := e.offState()
 	if err != nil {
 		return err // unsure whether turned off: leave the table as it is
@@ -576,48 +597,11 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 		return e.Table.Remove()
 	}
 	now := e.now()
-	if err := e.applyBanLengths(false); err != nil {
-		return err
-	}
-	act, err := e.St.ActiveBans()
+	w, err := e.wanted(now)
 	if err != nil {
 		return err
 	}
-	var bans []netip.Prefix
-	allowP, allow, err := e.Allowed()
-	if err != nil {
-		return err // never write the table without knowing what must not be dropped
-	}
-	for _, b := range act {
-		if b.Expires != nil && *b.Expires <= now {
-			if err := e.St.Unban(b.Network, now); err != nil {
-				return err
-			}
-			e.Log.Info("expired", "network", b.Network)
-			continue
-		}
-		p, err := detect.ParsePrefix(b.Network)
-		if err != nil {
-			continue
-		}
-		if why, prot := detect.Protected(b.Network, allow); prot {
-			e.Log.Debug("ban not applied, protected", "network", b.Network, "why", why)
-			continue
-		}
-		bans = append(bans, p)
-	}
-	st, err := e.St.Settings()
-	if err != nil {
-		return err
-	}
-	svc, err := e.buildServices(now, true)
-	if err != nil {
-		return err
-	}
-	e.mailPort.Store(isOpen(svc)("tcp", 25))
-	spec := firewall.Spec{Allow: allowP, Bans: bans, Open: ranges(svc.Open), LogGroup: e.LogGroup,
-		ListsExempt: ranges(svc.ListsExempt), CountryExempt: ranges(svc.CountryExempt), ScanRate: st.ScanRate, ScanBurst: st.ScanBurst,
-		Off: ranges(svc.Off), OffLog: e.OffLogGroup}
+	st, spec, allowP := w.st, w.spec, w.allow
 	e.country(ctx, st, &spec)
 	if e.Lists != nil {
 		ls, n, err := e.Lists(allowP)
@@ -625,7 +609,8 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 			e.Log.Warn("blocklists can't be read; the table keeps the last ones", "err", err)
 			ls = e.lastLists
 		} else {
-			e.lastLists, e.listCount = ls, n
+			e.lastLists = ls
+			e.listCount.Store(int64(n))
 		}
 		spec.Lists = ls
 	}
@@ -649,27 +634,100 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 	noBans := spec
 	noBans.Bans = nil
 	rest := sha256.Sum256([]byte(firewall.Script(noBans)))
-	fresh := now-e.lastApply < 600
-	if fresh && rest == e.lastRest && e.Table.Applied() > 0 && !e.Table.Removed() {
-		add, del := firewall.BanChanges(e.liveBans, spec.Bans)
+	if now-w.lastApply < 600 && rest == w.lastRest && e.Table.Applied() > 0 && !e.Table.Removed() {
+		add, del := firewall.BanChanges(w.live, spec.Bans)
 		if len(add)+len(del) == 0 {
 			return nil
 		}
 		if err := e.Table.ChangeBans(add, del); err == nil {
-			e.liveBans = spec.Bans
+			e.wrote(w, w.lastRest, w.lastApply)
 			return nil
 		} else {
 			e.Log.Warn("changing bans in place failed, writing the whole table", "err", err)
 		}
 	}
 	if err := e.Table.Apply(spec); err != nil {
-		e.forceFull()
+		e.Rewrite()
 		e.problem(ctx, "nft", "bouncer can't write the firewall table", err.Error()+"\nThe previous table stays in place.")
 		return err
 	}
-	e.lastRest, e.liveBans, e.lastApply = rest, spec.Bans, now
+	e.wrote(w, rest, now)
 	e.clear(ctx, "nft", "The firewall table was written again.")
 	return nil
+}
+
+// want is what the table should hold, and what the last write left in it.
+type want struct {
+	st        store.Settings
+	spec      firewall.Spec // without the lists and countries
+	allow     []netip.Prefix
+	lastRest  [32]byte
+	lastApply int64
+	live      []netip.Prefix
+	forced    int
+}
+
+// wanted reads what the table should hold now. Writing it takes seconds, so
+// that goes without the lock: a change made meanwhile gets the next write.
+func (e *Engine) wanted(now int64) (w want, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.applyBanLengths(false); err != nil {
+		return w, err
+	}
+	act, err := e.St.ActiveBans()
+	if err != nil {
+		return w, err
+	}
+	var bans []netip.Prefix
+	allowP, allow, err := e.Allowed()
+	if err != nil {
+		return w, err // never write the table without knowing what must not be dropped
+	}
+	for _, b := range act {
+		if b.Expires != nil && *b.Expires <= now {
+			if err := e.St.Unban(b.Network, now); err != nil {
+				return w, err
+			}
+			e.Log.Info("expired", "network", b.Network)
+			continue
+		}
+		p, err := detect.ParsePrefix(b.Network)
+		if err != nil {
+			continue
+		}
+		if why, prot := detect.Protected(b.Network, allow); prot {
+			e.Log.Debug("ban not applied, protected", "network", b.Network, "why", why)
+			continue
+		}
+		bans = append(bans, p)
+	}
+	st, err := e.St.Settings()
+	if err != nil {
+		return w, err
+	}
+	svc, err := e.buildServices(now, true)
+	if err != nil {
+		return w, err
+	}
+	e.mailPort.Store(isOpen(svc)("tcp", 25))
+	w.spec = firewall.Spec{Allow: allowP, Bans: bans, Open: ranges(svc.Open), LogGroup: e.LogGroup,
+		ListsExempt: ranges(svc.ListsExempt), CountryExempt: ranges(svc.CountryExempt), ScanRate: st.ScanRate, ScanBurst: st.ScanBurst,
+		Off: ranges(svc.Off), OffLog: e.OffLogGroup}
+	w.st, w.allow = st, allowP
+	w.lastRest, w.lastApply, w.live, w.forced = e.lastRest, e.lastApply, e.liveBans, e.forced
+	return w, nil
+}
+
+// wrote notes what the table holds now; when a full write was asked for
+// meanwhile, that still comes.
+func (e *Engine) wrote(w want, rest [32]byte, at int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.lastApply = at
+	if e.forced == w.forced {
+		e.lastRest, e.liveBans = rest, w.spec.Bans
+	}
 }
 
 // SaveDropped keeps the packet counts of a table about to be replaced (Table.OnReset).
@@ -742,11 +800,7 @@ func (e *Engine) DayDropped(t time.Time, tot map[string]uint64) map[string]uint6
 }
 
 // ListCount returns how many blocklist networks the table holds.
-func (e *Engine) ListCount() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.listCount
-}
+func (e *Engine) ListCount() int { return int(e.listCount.Load()) }
 
 // droppedKey keeps the dropped-packet total at the last summary: "time total".
 const droppedKey = "summary:dropped"
@@ -961,27 +1015,22 @@ func (e *Engine) kicks() chan struct{} {
 
 // Pending returns what the latest evaluation would ban in dry run.
 func (e *Engine) Pending() []store.Decision {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return append([]store.Decision{}, e.pending...)
+	return append([]store.Decision{}, e.latest().pending...)
 }
 
 // ProtectedHits returns what the latest evaluation would have banned but for protection.
 func (e *Engine) ProtectedHits() []store.Decision {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return append([]store.Decision{}, e.protected...)
+	return append([]store.Decision{}, e.latest().protected...)
 }
 
 // LastCheck returns when the rules last ran and how many bans that run added.
 func (e *Engine) LastCheck() (int64, int) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.lastCheck, e.lastNew
+	l := e.latest()
+	return l.check, l.new
 }
 
 // forceFull makes the next Reconcile write the whole table. Hold e.mu.
-func (e *Engine) forceFull() { e.lastRest, e.liveBans = [32]byte{}, nil }
+func (e *Engine) forceFull() { e.lastRest, e.liveBans, e.forced = [32]byte{}, nil, e.forced+1 }
 
 // Rewrite forces the table to be written at the next Reconcile.
 func (e *Engine) Rewrite() {
@@ -1249,6 +1298,8 @@ func (e *Engine) RoutingDown() int64 { return e.routingDown.Load() }
 // addBans puts the bans just decided into the live table. When that fails the
 // next step writes the whole table instead.
 func (e *Engine) addBans(ds []store.Decision) {
+	e.writes.Lock()
+	defer e.writes.Unlock()
 	e.mu.Lock()
 	live := slices.Clone(e.liveBans)
 	e.mu.Unlock()

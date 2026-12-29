@@ -111,9 +111,9 @@ func TestKickWritesSoon(t *testing.T) {
 	go v.e.Run(ctx)
 	waitApplied := func(ok func(string) bool) string {
 		for i := 0; i < 100; i++ {
-			v.e.Lock()
+			v.e.writes.Lock()
 			last := v.fw.last()
-			v.e.Unlock()
+			v.e.writes.Unlock()
 			if ok(last) {
 				return last
 			}

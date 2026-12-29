@@ -20,19 +20,15 @@ type SourceHealth struct {
 	Check      string `json:"check"`
 	CheckText  string `json:"checkText"` // what was checked, or why it failed
 	CheckSince int64  `json:"checkSince"`
-	// Light for the page: green running, red not running or unreadable, grey not checked
+	// Light for the page: green, or red when it is known not to run or can't be read
 	Light string `json:"light"`
 }
 
 // Lit is h with its Light set.
 func (h SourceHealth) Lit() SourceHealth {
-	switch {
-	case h.Error != "" || h.Check == "down":
+	h.Light = "green"
+	if h.Error != "" || h.Check == "down" {
 		h.Light = "red"
-	case h.Check == "ok":
-		h.Light = "green"
-	default:
-		h.Light = "grey"
 	}
 	return h
 }

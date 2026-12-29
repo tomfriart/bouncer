@@ -42,7 +42,7 @@ function crowdsecCard(c) {
 
 // the lights' meaning, under the logs
 const legend = () => el("div", { class: "li small muted", style: "gap: 14px" },
-  [["d-ok", "running"], ["d-bad", "down or unreadable"], ["d-off", "not checked"]].map(([d, t]) => el("span", { class: "row", style: "gap: 6px" }, el("span", { class: "dot " + d }), t)),
+  [["d-ok", "running"], ["d-bad", "down or unreadable"]].map(([d, t]) => el("span", { class: "row", style: "gap: 6px" }, el("span", { class: "dot " + d }), t)),
   el("span", { class: "row", style: "gap: 6px" }, el("span", { class: "dot", style: "background: #4C8DFF" }), "new lines"));
 
 export default async function overview(main) {
