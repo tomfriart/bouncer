@@ -21,9 +21,14 @@ const (
 	// blocklist or country blocking would have dropped (Detail "ban tcp/443",
 	// "l3 tcp/443", "country tcp/443"); never counted by a rule
 	WouldBlock Kind = "wouldblock"
+	// CrowdSec: an alert of CrowdSec's, next to bouncer; shown, never counted
+	CrowdSec Kind = "crowdsec"
+	// WAF: a request CrowdSec's web firewall blocked. A rule counts it; the
+	// statistics don't: Traefik logged the same request
+	WAF Kind = "waf"
 )
 
-// Kinds lists every kind, in the order the page shows them.
+// Kinds lists every kind that counts, in the order the page shows them.
 var Kinds = []Kind{Scan, SSH, Probe, Exploit, Agent, NoHost, Web, Login, TrapName}
 
 type Event struct {

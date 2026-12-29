@@ -241,4 +241,4 @@ export const certainRules = new Set(["probe", "exploit", "agent", "trap", "trapn
 // the evidence a ban was made by, in words ("manual": by hand; "multi": only bans from before 0.28)
 export const ruleWords = { probe: "Probe paths", exploit: "Exploit strings", trap: "Trap ports", trapname: "Trap names", sshuser: "Unused SSH users", range: "Bad ranges", stray: "Stray pages",
   scan: "Port scans", ssh: "SSH", web: "Error answers", login: "Failed logins", nohost: "Unknown names", owndomain: "Unknown names under your domains", agent: "Scanner tools",
-  multi: "Several kinds", burst: "Refused bursts", manual: "By hand" };
+  multi: "Several kinds", burst: "Refused bursts", waf: "Blocked by CrowdSec's web firewall", manual: "By hand" };

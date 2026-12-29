@@ -205,7 +205,7 @@ var ruleTitles = map[string]string{
 	"login": "failed logins", "web": "refused web requests", "multi": "several kinds of attack",
 	"range": "ranges with many attackers", "burst": "bursts of refused requests", "exploit": "exploit strings",
 	"agent": "scanner tools", "probe": "probes", "nohost": "unknown site names",
-	"owndomain": "unknown names under your domains", "trap": "trap ports", "trapname": "trap names",
+	"owndomain": "unknown names under your domains", "trap": "trap ports", "trapname": "trap names", "waf": "blocks by CrowdSec's web firewall",
 }
 
 // tools are scanner names looked for in a user agent.

@@ -2,6 +2,7 @@ import { el, api, num, when, ago, ends, addr, addrHref, chip, icon, place, stamp
 import { banLength, nextLength, told, low } from "./words.js";
 import { kindWord, eventLine } from "./overview.js";
 import { seg, banKind } from "./bans.js";
+import { addressCard } from "./crowdsec.js";
 
 const stateChip = { banned: ["banned", "bad"], review: ["waiting for review", "warn"], watching: ["watching", "info"], ended: ["ban ended", "mute"], pardoned: ["pardoned", "mute"] };
 
@@ -159,6 +160,8 @@ export default async function address(main, r) {
         : a.length ? el("p", { class: "small muted" }, "Starts over after 30 quiet days.") : null,
       banned ? endIn : null)));
   }
+  const cs = addressCard(a.crowdsec);
+  if (cs) side.push(cs);
   if (a.range && a.range.network !== n && !a.coveredBy) side.push(card("Its network", null, el("div", { class: "pad col", style: "gap: 6px" },
     el("p", { class: "small" }, el("span", { class: "mono" }, a.range.network), a.owner ? " · " + a.owner : ""),
     el("div", { class: "small row", style: "justify-content: space-between" }, el("span", {}, "Banned in this " + a.range.network.replace(/^[^/]*/, "")),

@@ -114,8 +114,9 @@ func (s *Server) address(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"network": n, "country": s.geo.Country(n), "owner": s.owner(n), "hosting": s.hosting(n), "shared": s.shared(n), "coveredBy": coveredBy,
 		"case": c, "history": hist, "ban": b, "length": length, "decisions": decisions, "blocked": s.eng.BanHit(n), "protected": why,
 		"note": s.addressNote(n, b), "judgement": judgement, "never": map[string]any{"listed": listed, "kind": hit.Kind, "why": hit.Why},
-		"events": pageOut[detect.Stored]{Items: evs, Total: total, Offset: p.Offset, Limit: p.Limit},
-		"range":  map[string]any{"network": rng.String(), "banned": banned, "need": need}})
+		"crowdsec": s.crowdsecOn(r.Context(), n),
+		"events":   pageOut[detect.Stored]{Items: evs, Total: total, Offset: p.Offset, Limit: p.Limit},
+		"range":    map[string]any{"network": rng.String(), "banned": banned, "need": need}})
 }
 
 // addressNote is your note on an address ("": none). A banned address's ban

@@ -35,6 +35,7 @@ type Settings struct {
 	Probe      Threshold `json:"probe"`
 	Web        Threshold `json:"web"`
 	Login      Threshold `json:"login"`
+	WAF        Threshold `json:"waf"` // requests CrowdSec's web firewall blocked
 	RangeIPs   int       `json:"rangeIPs"`
 	RangeDays  int       `json:"rangeDays"`
 	// Escalate: bans on hard proof last FirstDays, then SecondDays when the address comes back, then for good
@@ -96,7 +97,7 @@ type Settings struct {
 
 // RuleKeys: the rules that can be switched off, by setting name
 var RuleKeys = []string{"scanPorts", "scanEvents", "trap", "ssh", "sshUser", "probe", "exploit", "agent", "nohost", "nohostOwn",
-	"web", "login", "range", "trapName", "burst", "stray"}
+	"web", "login", "range", "trapName", "burst", "stray", "waf"}
 
 // Watching reports whether the rule with this setting name is in Watch.
 func (s Settings) Watching(key string) bool { return slices.Contains(s.RulesWatch, key) }
@@ -121,7 +122,7 @@ var DefaultUnsureMinutes = []int{1, 5, 10, 1440, 3 * 1440, 30 * 1440}
 
 var DefaultSettings = Settings{DryRun: true,
 	ScanPorts: Threshold{5, 10}, ScanEvents: Threshold{30, 60}, SSH: Threshold{5, 10}, Probe: Threshold{1, 60},
-	Web: Threshold{40, 10}, Login: Threshold{10, 15}, RangeIPs: 5, RangeDays: 30,
+	Web: Threshold{40, 10}, Login: Threshold{10, 15}, WAF: Threshold{3, 60}, RangeIPs: 5, RangeDays: 30,
 	Escalate: true, FirstDays: 30, SecondDays: 365, HomeFirstDays: 3, HomeSecondDays: 30,
 	UnsureMinutes: DefaultUnsureMinutes, LearnLimits: true,
 	ProbePaths: readers.DefaultProbePaths, WebIgnore: readers.DefaultIgnore,
@@ -400,6 +401,13 @@ func evaluate(in Input, scores *[]Score) {
 		}
 		byKind[ev.Kind][k] = append(byKind[ev.Kind][k], ev)
 	}
+	for k, blocked := range byKind[event.WAF] { // Traefik logged the same requests: they count once, as the stronger
+		for _, kind := range []event.Kind{event.Web, event.NoHost} {
+			if evs := byKind[kind][k]; len(evs) > 0 && !st.Off("waf") && st.WAF.Count > 0 {
+				byKind[kind][k] = notIn(evs, blocked)
+			}
+		}
+	}
 	slow := map[netip.Prefix][]Stored{} // of a whole day, where that is longer than the rule's window
 	dayNeed := DayCount(st)
 	if dayNeed > 0 {
@@ -501,6 +509,9 @@ func evaluate(in Input, scores *[]Score) {
 		{name: "probe", setting: "probe", th: st.Probe, evs: filter(event.Probe, isProbe), say: plain("probe for known weak spots", "probes for known weak spots")},
 		{name: "web", setting: "web", th: st.Web, evs: filter(event.Web, in.Refused), key: page, say: once("refused page", "refused pages"), accept: moreRefused(1)},
 		{name: "login", setting: "login", th: st.Login, evs: of(event.Login), say: plain("failed login", "failed logins")},
+		{name: "waf", setting: "waf", th: st.WAF, evs: of(event.WAF), key: page, say: func(_ []Stored, n int) string {
+			return different(n, "request", "requests") + " blocked by CrowdSec's web firewall"
+		}},
 		{name: "trap", setting: "trap", th: st.Trap, evs: filter(event.Scan, isTrap), say: plain("connection to trap ports", "connections to trap ports")},
 		{name: "nohost", setting: "nohost", th: st.NoHost, evs: filter(event.NoHost, func(s Stored) bool { return !isOwn(s) && unknown(s) }), key: asked,
 			say: func(w []Stored, n int) string { return namesAsked(w, n, "") }},

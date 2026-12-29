@@ -139,3 +139,42 @@ test("traefik: the address is ClientAddr's, not a forwarded-for ClientHost", () 
   assert.equal(one("traefik", tr({ ClientAddr: "[2001:db8::7]:40000", ClientHost: "192.0.2.99" })).ip, "2001:db8::7");
   assert.equal(one("traefik", tr({ ClientAddr: "2001:db8::8", ClientHost: "192.0.2.99" })).ip, "2001:db8::8");
 });
+
+const cs = (o) => P.parse("crowdsec", JSON.stringify({ id: 4, time: "2026-12-29T21:23:07Z", ip: "203.0.113.10", scenario: "crowdsecurity/http-probing", kind: "crowdsec", events: 11, ...o }));
+
+test("CrowdSec: what the address did, how often, and what CrowdSec decided", () => {
+  let x = cs({ decision: "captcha", for: "4h", paths: ["/a", "/b", "/c", "/d", "/e"] });
+  assert.equal(x.text, "looked for pages that don't exist · 11 requests: /a, /b, /c and more · http-probing");
+  assert.deepEqual([x.tag, x.mark, x.ip, x.t, x.parsed], ["captcha 4h", "flag", "203.0.113.10", Date.parse("2026-12-29T21:23:07Z") / 1000, true]);
+  x = cs({ scenario: "crowdsecurity/apache_log4j2_cve-2021-44228", events: 1, decision: "ban", for: "4h", paths: ["/?x=${jndi:ldap://x/a}"] });
+  assert.equal(x.text, "tried a known hole, CVE-2021-44228 · 1 request: /?x=${jndi:ldap://x/a} · apache_log4j2_cve-2021-44228");
+  assert.deepEqual([x.tag, x.mark], ["ban 4h", "block"]);
+  x = cs({ scenario: "crowdsecurity/vpatch-env-access", kind: "waf", events: 1, site: "a.example.com", paths: ["/.env"] });
+  assert.equal(x.text, "stopped by CrowdSec's web firewall · 1 request: a.example.com/.env · vpatch-env-access");
+  assert.equal(x.tag, "blocked");
+  x = cs({ scenario: "crowdsecurity/http-bad-user-agent", events: 2, agent: "sqlmap/1.7", paths: ["/"], decision: "captcha", for: "4h" });
+  assert.equal(x.text, "used a scanner tool (sqlmap/1.7) · 2 requests: / · http-bad-user-agent");
+});
+
+test("CrowdSec: by hand, simulated, a login log and a scenario bouncer doesn't know", () => {
+  let x = cs({ scenario: "by hand", kind: "cscli", events: 1, decision: "ban", for: "1h" });
+  assert.deepEqual([x.text, x.tag], ["added by hand: by hand", "ban 1h"]);
+  x = cs({ scenario: "crowdsecurity/ssh-bf", events: 6, decision: "ban", for: "4h", simulated: true });
+  assert.deepEqual([x.text, x.tag, x.mark], ["guessed SSH passwords · 6 attempts · ssh-bf", "simulated", "info"]);
+  assert.equal(cs({ scenario: "someone/new-thing", events: 3, decision: "ban", for: "4h" }).text, "someone/new-thing · 3 events");
+  assert.equal(cs({ paths: ["/x?token=abc"], events: 1 }).text, "looked for pages that don't exist · 1 request: /x?token=••• · http-probing");
+  assert.equal(P.parse("crowdsec", "{broken").parsed, false);
+});
+
+test("CrowdSec in Activity: the same words, from the event's detail", () => {
+  assert.equal(P.crowdsecSays("http-probing, 11 events, captcha 4h: /a, /b"), "looked for pages that don't exist · 11 requests: /a, /b · captcha 4h");
+  assert.equal(P.crowdsecSays("vpatch-env-access, 1 event, blocked: /.env"), "stopped by CrowdSec's web firewall · 1 request: /.env · blocked");
+  assert.equal(P.crowdsecSays("by hand, 1 event, ban 1h"), "by hand · ban 1h");
+  assert.equal(P.crowdsecSays("odd"), "odd");
+  assert.equal(P.crowdsecSays("http-probing"), "looked for pages that don't exist");
+});
+
+test("Traefik: a log that leaves out the site doesn't say there was none", () => {
+  const x = P.parse("traefik", '{"ClientAddr":"203.0.113.50:1","DownstreamStatus":200,"Duration":120000,"RequestMethod":"GET","RequestPath":"/","ServiceName":"1-service@http","StartUTC":"2026-12-29T21:00:00Z"}');
+  assert.ok(x.text.startsWith("GET / · "), x.text);
+});

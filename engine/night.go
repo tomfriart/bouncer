@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"bouncer/detect"
+	"bouncer/event"
 	"bouncer/learn"
 	"bouncer/store"
 )
@@ -120,7 +121,7 @@ func (e *Engine) lesson(now int64) (learn.Input, error) {
 	if err != nil {
 		return learn.Input{}, err
 	}
-	evs, err := e.St.Events(store.EventQuery{Since: now - learnDays*86400, NoRaw: true, Limit: learnMaxEvent})
+	evs, err := e.St.Events(store.EventQuery{Since: now - learnDays*86400, Not: event.CrowdSec, NoRaw: true, Limit: learnMaxEvent})
 	if err != nil {
 		return learn.Input{}, err
 	}
@@ -186,7 +187,7 @@ func (e *Engine) taught(network string, from int64) error {
 	e.lessons.Lock()
 	defer e.lessons.Unlock()
 	k, now := detect.Key(p.Addr()).String(), e.now()
-	evs, err := e.St.Events(store.EventQuery{Network: k, Since: max(from-86400, now-learnDays*86400), NoRaw: true})
+	evs, err := e.St.Events(store.EventQuery{Network: k, Since: max(from-86400, now-learnDays*86400), Not: event.CrowdSec, NoRaw: true})
 	if err != nil {
 		return err
 	}

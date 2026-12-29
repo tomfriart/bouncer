@@ -3,7 +3,7 @@
 # separate file: not a service in Pangolin's docker-compose.yml.
 services:
   bouncer:
-    image: ghcr.io/tomfriart/bouncer:0.28
+    image: ghcr.io/tomfriart/bouncer:0.30
     container_name: bouncer
     restart: unless-stopped
     # host network: bouncer sees real client addresses and manages the host's firewall
@@ -29,6 +29,11 @@ services:
       # the ports sshd and Traefik answer on, to check that they run (22 and 443)
       # SSH_PORT: "2022"
       # TRAEFIK_PORT: "443"
+      # CrowdSec next to Pangolin: "on" shows its alerts on bouncer's page. Needs
+      # the crowdsec line under volumes too
+      # CROWDSEC: "on"
+      # lets bouncer lift CrowdSec's blocks too (README, Unblock from bouncer)
+      # CROWDSEC_PASSWORD: the-password-of-its-login
       TZ: Europe/Brussels
     volumes:
       - ./bouncer-data:/data
@@ -36,3 +41,5 @@ services:
       - /var/log:/host/log:ro
       - ./config/traefik/logs:/host/traefik:ro
       - ./config/logs:/host/pangolin:ro
+      # only with CROWDSEC on: the folder with CrowdSec's database
+      # - ./config/crowdsec/db:/host/crowdsec:ro

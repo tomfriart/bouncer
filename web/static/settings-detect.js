@@ -11,11 +11,12 @@ const levels = [["careful", "Careful"], ["normal", "Normal"], ["strict", "Strict
 const cats = [["web", "Web", "error answers, unknown names, refused bursts"], ["logins", "Logins", "failed logins at your apps and Pangolin"],
   ["ssh", "SSH", "failed SSH logins"], ["firewall", "Firewall", "knocks on closed ports"]];
 // the rows of Advanced: category, its name, evidence, setting, window unit
-const rows = [
+const allRows = [
   ["web", "Web", "Error answers", "web"], ["web", "Web", "Unknown names", "nohost"], ["web", "Web", "Unknown names under your domains", "nohostOwn"],
   ["web", "Web", "Refused bursts", "burst", "seconds"], ["logins", "Logins", "Failed logins", "login"], ["ssh", "SSH", "Failed SSH logins", "ssh"],
   ["firewall", "Firewall", "Closed ports tried", "scanPorts"], ["firewall", "Firewall", "Closed-port knocks", "scanEvents"],
   ["", "Any", "Range: banned in one /24", "range", "days"],
+  ["", "CrowdSec", "Blocked by CrowdSec", "waf"],
 ];
 // a row's count and window as stored: burst counts seconds, range is rangeIPs in rangeDays
 const read = (s, key) => key === "range" ? { count: s.rangeIPs, win: s.rangeDays } : key === "burst" ? { count: s.burst.count, win: s.burst.seconds } : { count: s[key].count, win: s[key].minutes };
@@ -25,7 +26,8 @@ const modeKind = { enforce: "bad", watch: "info", off: "mute" };
 const modeName = { enforce: "Enforce", watch: "Watch", off: "Off" };
 
 export async function detection() {
-  const [s, lv, m, d] = await Promise.all([api("GET", "/api/v1/settings"), api("GET", "/api/v1/settings/levels"), api("GET", "/api/v1/modes"), api("GET", "/api/v1/settings/defaults")]);
+  const [sum, s, lv, m, d] = await Promise.all([api("GET", "/api/v1/summary"), api("GET", "/api/v1/settings"), api("GET", "/api/v1/settings/levels"), api("GET", "/api/v1/modes"), api("GET", "/api/v1/settings/defaults")]);
+  const rows = allRows.filter((r) => r[3] !== "waf" || sum.crowdsec); // only when it is read
   const rules = m.rules || {};
   const ins = {}, modes = {}, worth = {}, segs = {}, custom = {};
   const f = settingsForm(async (ch) => {

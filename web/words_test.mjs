@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as W from "./static/words.js";
-import { mapSteps, stepNames, openTo, letIn } from "./static/words.js";
+import { mapSteps, stepNames, openTo, letIn, needsYou } from "./static/words.js";
 
 test("a length in words", () => {
   const words = { 1: "1 minute", 5: "5 minutes", 90: "90 minutes", 60: "1 hour", 120: "2 hours", 1440: "1 day", 4320: "3 days", 43200: "30 days", 0: "for good" };
@@ -177,4 +177,14 @@ test("which countries are let in", () => {
   assert.equal(letIn({ on: true, mode: "block", chosen: ["CN"] }, "CN"), false);
   assert.equal(letIn({ on: true, mode: "block", chosen: ["CN"] }, "US"), true);
   assert.equal(letIn({ on: false, mode: "allow", chosen: ["BE"] }, "US"), true);
+});
+
+test("CrowdSec blocking your own addresses comes first", () => {
+  const own = (...o) => needsYou({ reviews: 2, crowdsec: { own: o } })[0];
+  const at = (network, kind, type) => ({ network, kind, type });
+  assert.match(own(at("192.0.2.8", "allowed", "ban"), at("192.0.2.7", "home", "ban")).say, /your home connection \(192\.0\.2\.7\)\. Your sites don't open/);
+  assert.match(own(at("192.0.2.7", "home", "captcha")).say, /ask for a captcha/);
+  assert.equal(own(at("192.0.2.8", "allowed", "ban"), at("192.0.2.9", "allowed", "ban")).say, "CrowdSec blocks 192.0.2.8 and 1 more, on your Never ban list.");
+  assert.equal(own().what, "Review");
+  assert.equal(needsYou({ crowdsec: null }).length, 0);
 });

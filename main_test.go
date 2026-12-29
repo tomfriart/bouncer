@@ -191,7 +191,7 @@ func TestLearnSitesFillsPaths(t *testing.T) {
 	os.WriteFile(log, []byte(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":200,"RequestPath":"/api/health","StartUTC":"2026-12-18T20:24:05Z"}`+"\n"), 0o644)
 	paths := &engine.Paths{}
 	profiles := triage.New()
-	learnSites(st, log, &engine.Sites{}, &engine.Served{}, paths, profiles.Saw)
+	learnSites(st, log, &engine.Sites{}, &engine.Served{}, paths, &readers.Fields{}, profiles.Saw)
 	if p := profiles.Get(netip.MustParsePrefix("203.0.113.5/32"), 1797560645); p.Answered != 1 {
 		t.Fatalf("Triage not filled: %+v", p)
 	}
@@ -231,7 +231,7 @@ func TestProfilesCountOnce(t *testing.T) {
 	const now = 1797560645 + 60
 	start := func(at int64) (*triage.Profiles, bool) {
 		p, fromLog := startProfiles(st, at)
-		learnSites(st, log, &engine.Sites{}, &engine.Served{}, &engine.Paths{}, fromLog)
+		learnSites(st, log, &engine.Sites{}, &engine.Served{}, &engine.Paths{}, &readers.Fields{}, fromLog)
 		return p, fromLog == nil
 	}
 	count := func(p *triage.Profiles, at int64) int {
@@ -279,5 +279,24 @@ func TestWebRulesFollowASave(t *testing.T) {
 	st.SaveSettings(s)
 	if probe() {
 		t.Fatal("still a probe after the pattern went")
+	}
+}
+
+func TestCrowdSecSwitch(t *testing.T) {
+	for v, want := range map[string]bool{"": false, "off": false, "false": false, "no": false, "0": false, "on": true, "True": true, " yes ": true, "1": true} {
+		t.Setenv("CROWDSEC", v)
+		if c, err := crowdsec(); err != nil || (c != nil) != want {
+			t.Errorf("CROWDSEC=%q: %v %v", v, c, err)
+		} else if want && c.Path != "/host/crowdsec/crowdsec.db" {
+			t.Errorf("path %q", c.Path)
+		}
+	}
+	t.Setenv("CROWDSEC", "maybe")
+	if _, err := crowdsec(); err == nil {
+		t.Error("CROWDSEC=maybe was accepted")
+	}
+	os.Unsetenv("CROWDSEC")
+	if c, err := crowdsec(); c != nil || err != nil {
+		t.Errorf("not set: %v %v", c, err)
 	}
 }

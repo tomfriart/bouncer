@@ -97,6 +97,8 @@ func Worth(s Settings, k event.Kind) float64 {
 		th = s.SSH
 	case event.Web:
 		th = s.Web
+	case event.WAF:
+		th = s.WAF
 	case event.Login:
 		th = s.Login
 	case event.NoHost:

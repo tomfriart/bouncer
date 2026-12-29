@@ -3,6 +3,7 @@ import { el, api, ago, agoText, num, chip, addrHref, prefs, setPref, go, loading
 import { lightOf, shell } from "./app.js";
 import { fill, selecting } from "./move.js";
 import { kindWord } from "./overview.js";
+import { blocksCard } from "./crowdsec.js";
 
 const PlainLog = window.PlainLog;
 const KEEP = 2000; // lines kept
@@ -46,9 +47,9 @@ function cardLine(src, now) {
   if (!src) return [el("span", { class: "muted" }, "not checked")];
   if (src.error) return [el("span", { style: "color: var(--bad)" }, "can't read it")];
   if (src.light === "red") return [el("span", { style: "color: var(--bad)" }, src.checkText || "not running")];
-  if (src.lastActivity && now - src.lastActivity > QUIET) return [el("span", { style: "color: var(--warn)" }, "no lines for " + ago(src.lastActivity, now))];
+  if (src.name !== "crowdsec" && src.lastActivity && now - src.lastActivity > QUIET) return [el("span", { style: "color: var(--warn)" }, "no lines for " + ago(src.lastActivity, now))];
   const l = lightOf(src, now);
-  return [el("span", { class: "muted" }, (src.checkText || l.state) + " · " + (src.lastActivity ? agoText(src.lastActivity, now) : "no lines yet"))];
+  return [el("span", { class: "muted" }, (src.checkText || l.state) + " · " + (src.lastActivity ? agoText(src.lastActivity, now) : src.name === "crowdsec" ? "no alerts yet" : "no lines yet"))];
 }
 
 export default async function logs(main, r) {
@@ -67,7 +68,7 @@ export default async function logs(main, r) {
   const timers = [];
 
   // the logs, as tabs
-  const tabs = el("div", { role: "tablist", "aria-label": "Logs", class: "g4 logtabs" });
+  const tabs = el("div", { role: "tablist", "aria-label": "Logs", class: "g4 logtabs" + (files.length === 5 ? " n5" : "") });
   const drawTabs = () => {
     const now = health.now || Date.now() / 1000;
     const srcs = Object.fromEntries((health.sources || []).map((s) => [s.name, s]));
@@ -115,6 +116,7 @@ export default async function logs(main, r) {
   const drawSize = () => {
     const x = f();
     if (x.error) sub.replaceChildren(el("span", { style: "color: var(--bad)" }, `Can't read ${x.file}: ${x.error}`));
+    else if (name === "crowdsec") sub.replaceChildren("CrowdSec's alerts, from its database · only what its web firewall blocked counts as evidence");
     else sub.replaceChildren(bytes(x.size) + (x.rotated.length ? ` · ${plural(x.rotated.length, "older file")} · ${bytes(x.total)} in all` : " · no older files"));
     sub.title = x.rotated.map((o) => o.file).join(", ");
     big.hidden = x.total < BIG;
@@ -124,7 +126,7 @@ export default async function logs(main, r) {
   const plural = (n, one) => num(n) + " " + one + (n === 1 ? "" : "s");
   const seg = el("div", { class: "seg", role: "radiogroup", "aria-label": "View" });
   const drawSeg = () => seg.replaceChildren(...[[true, "Plain"], [false, "Raw"]].map(([v, l]) =>
-    el("button", { type: "button", role: "radio", "aria-checked": v === st.plain, class: v === st.plain ? "on" : null, title: v ? "Each line as a short sentence; open one for the raw line" : "The lines as they are",
+    el("button", { type: "button", role: "radio", "aria-checked": v === st.plain, class: v === st.plain ? "on" : null, title: v ? "Each line as a short sentence; open one for the raw line" : name === "crowdsec" ? "Each alert's data" : "The lines as they are",
       onclick: () => { if (st.plain === v) return; st.plain = v; st.shown = STEP; setPref("logView", v ? "plain" : "raw"); drawSeg(); drawLines(); } }, l)));
   const follow = el("button", { type: "button", class: "btn s", "aria-pressed": "true", onclick: () => {
     st.follow = !st.follow;
@@ -152,7 +154,7 @@ export default async function logs(main, r) {
       el("div", { class: "col", style: "gap: 2px; min-width: 0" }, el("h2", { class: "mono wrap" }, name + (fileName ? " · " + fileName : "")), says, sub),
       el("div", { class: "row", style: "gap: 8px" }, seg, follow, download)),
     el("div", { class: "row", style: "gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--ln)" }, filter,
-      el("label", { class: "row small", style: "gap: 6px; min-height: 44px" }, counted, "Only lines that counted")),
+      name === "crowdsec" ? null : el("label", { class: "row small", style: "gap: 6px; min-height: 44px" }, counted, "Only lines that counted")),
     list);
 
   const rotate = el("details", { class: "card pad" },
@@ -187,7 +189,7 @@ export default async function logs(main, r) {
   function plainRow(g, re, mine) {
     const first = st.lines[g.lines[0]], open = st.open.has(first);
     const who = !g.ip ? null : mine.has(g.ip) ? el("span", { class: "muted", title: g.ip }, "you")
-      : /^[\d.]+$|:/.test(g.ip) ? el("a", { href: addrHref(g.ip) }, marked(g.ip, re), country(g.ip) ? el("span", { class: "muted" }, " " + country(g.ip)) : null) : el("span", {}, marked(g.ip, re));
+      : /^[\d.]+(\/\d+)?$|:/.test(g.ip) ? el("a", { href: addrHref(g.ip) }, marked(g.ip, re), country(g.ip) ? el("span", { class: "muted" }, " " + country(g.ip)) : null) : el("span", {}, marked(g.ip, re));
     return el("div", { class: "col", style: "gap: 0", "data-first": first },
       el("div", { class: "li lg", style: g.parsed ? null : "color: var(--tx2)" },
         el("span", { class: "muted nowrap" }, hms(g.t)), who,
@@ -254,7 +256,7 @@ export default async function logs(main, r) {
   }
 
   drawTabs(); drawNotes(); drawSize(); drawSeg(); drawFollow();
-  box.replaceChildren(...[tabs, notes, big, section, name === "traefik" ? rotate : null].filter(Boolean));
+  box.replaceChildren(...[tabs, notes, big, name === "crowdsec" ? blocksCard() : null, section, name === "traefik" ? rotate : null].filter(Boolean));
   try {
     const x = await api("GET", "/api/v1/logs/lines?name=" + encodeURIComponent(name));
     if (stopped) return;

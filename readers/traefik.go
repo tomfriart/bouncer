@@ -23,6 +23,7 @@ type WebRules struct {
 	CatchAll   []string // router names that mean "no site matched" (besides an empty RouterName)
 	Codes      []int    // statuses that count as refused requests; nil: DefaultCodes
 	TrapNames  []string // host names nobody has a reason to ask for; "*.x" covers every name under x
+	Fields     *Fields  // whether the log names routers and sites; nil: it does
 	// Routed, when set, hears the name of each request Traefik routed to a site
 	// (a router of its own, not a catch-all): the owner's sites
 	Routed func(host string, at int64)
@@ -225,6 +226,7 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 		RequestHost      string
 		RequestMethod    string
 		RouterName       string
+		ServiceName      string
 		DownstreamStatus int
 		StartUTC         string
 		UserAgent        string `json:"request_User-Agent"`
@@ -247,9 +249,17 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	}
 	// a routed request names a site of the owner's, whatever else it is
 	noSite := in.RouterName == "" || slices.Contains(r.CatchAll, in.RouterName)
+	unknown := false // the log doesn't say whether there is such a site
+	if r.Fields != nil {
+		if known := r.Fields.saw(in.RouterName, in.ServiceName, in.RequestHost); in.RouterName == "" && in.ServiceName != "" {
+			noSite = false // a site's service handled it: only the field is missing
+		} else {
+			unknown = in.RouterName == "" && !known
+		}
+	}
 	// Traefik's own routes (http to https, ACME) match any name, and a 404 or a
 	// server error doesn't show that a site answered
-	internal := strings.HasSuffix(in.RouterName, "@internal")
+	internal := internalName(in.RouterName) || in.RouterName == "" && internalName(in.ServiceName)
 	answered := in.DownstreamStatus != 404 && in.DownstreamStatus < 500 && !internal
 	if !noSite && answered && r.Routed != nil && in.RequestHost != "" {
 		r.Routed(SiteName(strings.ToValidUTF8(in.RequestHost, "")), ev.Time)
@@ -260,7 +270,7 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	if !noSite && answered && in.DownstreamStatus < 400 && r.Answered != nil && !ignoredPath(path, r.Ignore) {
 		r.Answered(ev.Host, strings.ToLower(path), ev.IP, in.DownstreamStatus >= 300 && in.DownstreamStatus != 304, ev.Time)
 	}
-	if r.Request != nil {
+	if r.Request != nil && !unknown {
 		q := Request{IP: ev.IP, Host: SiteName(strings.ToValidUTF8(in.RequestHost, "")), Path: strings.ToLower(path), Method: strings.ToUpper(in.RequestMethod),
 			Status: in.DownstreamStatus, Proto: in.RequestProtocol, Scheme: in.RequestScheme, UA: strings.ToValidUTF8(in.UserAgent, ""),
 			Site: !noSite, Internal: internal, Answered: !noSite && answered && in.DownstreamStatus < 400, Time: ev.Time}
@@ -313,6 +323,9 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	if !ignored && isProbe(path, in.DownstreamStatus, r.ProbePaths) {
 		ev.Kind, ev.Detail = event.Probe, cut(path, maxDetail)
 		return ev, true
+	}
+	if unknown {
+		return event.Event{}, false
 	}
 	if noSite {
 		ev.Kind, ev.Detail = event.NoHost, cut(strings.ToValidUTF8(in.RequestHost, "�"), maxDetail)

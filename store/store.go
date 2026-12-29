@@ -70,6 +70,7 @@ type EventQuery struct {
 	Network string // IP or CIDR; events whose address lies inside it
 	Since   int64
 	Kind    event.Kind
+	Not     event.Kind             // leave this kind out
 	Limit   int                    // 0 = no limit
 	AfterID int64                  // > 0: events with a larger id, oldest first
 	NoRaw   bool                   // leave the raw log line out (the rules never read it)
@@ -326,9 +327,17 @@ func eventWhere(q EventQuery) (string, []any, func(string) bool, error) {
 		where = append(where, "time >= ?")
 		args = append(args, q.Since)
 	}
-	if q.Kind != "" {
+	switch q.Kind {
+	case "":
+	case event.CrowdSec: // all its alerts, also those of its web firewall
+		where = append(where, "kind IN ('crowdsec','waf')")
+	default:
 		where = append(where, "kind = ?")
 		args = append(args, string(q.Kind))
+	}
+	if q.Not != "" {
+		where = append(where, "kind <> ?")
+		args = append(args, string(q.Not))
 	}
 	if q.AfterID > 0 {
 		where = append(where, "id > ?")
@@ -811,8 +820,20 @@ type KindStat struct {
 }
 
 // BanStats returns the events of each ban by kind, reading only the events
-// inside the bans (by index), never the whole table.
+// inside the bans (by index), never the whole table. What CrowdSec's web
+// firewall blocked counts only when there is nothing else: Traefik logged the
+// same requests.
 func (s *Store) BanStats(bans []Ban) (map[string][]KindStat, error) {
+	out, err := s.banStats(bans)
+	for n, ks := range out {
+		if len(ks) > 1 {
+			out[n] = slices.DeleteFunc(ks, func(k KindStat) bool { return k.Kind == string(event.WAF) })
+		}
+	}
+	return out, err
+}
+
+func (s *Store) banStats(bans []Ban) (map[string][]KindStat, error) {
 	out := map[string][]KindStat{}
 	scan := func(rows *sql.Rows, key func(addr string) []string) error {
 		defer rows.Close()
@@ -841,7 +862,7 @@ func (s *Store) BanStats(bans []Ban) (map[string][]KindStat, error) {
 			singles = append(singles, p.Addr().String())
 		case p.Addr().Is4():
 			lo, hi := v4Range(p)
-			rows, err := s.db.Query(`SELECT '', kind, min(time), max(time), count(*) FROM events WHERE ipnum BETWEEN ? AND ? GROUP BY kind`, lo, hi)
+			rows, err := s.db.Query(`SELECT '', kind, min(time), max(time), count(*) FROM events WHERE ipnum BETWEEN ? AND ? AND kind<>'crowdsec' GROUP BY kind`, lo, hi)
 			if err != nil {
 				return nil, err
 			}
@@ -856,7 +877,7 @@ func (s *Store) BanStats(bans []Ban) (map[string][]KindStat, error) {
 	for len(singles) > 0 {
 		n := min(len(singles), 500)
 		ph := strings.TrimSuffix(strings.Repeat("?,", n), ",")
-		rows, err := s.db.Query(`SELECT addr, kind, min(time), max(time), count(*) FROM events WHERE addr IN (`+ph+`) GROUP BY addr, kind`, singles[:n]...)
+		rows, err := s.db.Query(`SELECT addr, kind, min(time), max(time), count(*) FROM events WHERE addr IN (`+ph+`) AND kind<>'crowdsec' GROUP BY addr, kind`, singles[:n]...)
 		if err != nil {
 			return nil, err
 		}
@@ -873,7 +894,7 @@ func (s *Store) BanStats(bans []Ban) (map[string][]KindStat, error) {
 		singles = singles[n:]
 	}
 	if len(v6) > 0 { // IPv6 ranges: no number to search by, so their addresses
-		rows, err := s.db.Query(`SELECT addr, kind, min(time), max(time), count(*) FROM events WHERE ipnum IS NULL AND addr LIKE '%:%' GROUP BY addr, kind`)
+		rows, err := s.db.Query(`SELECT addr, kind, min(time), max(time), count(*) FROM events WHERE ipnum IS NULL AND addr LIKE '%:%' AND kind<>'crowdsec' GROUP BY addr, kind`)
 		if err != nil {
 			return nil, err
 		}

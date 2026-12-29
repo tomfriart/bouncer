@@ -1,13 +1,14 @@
+import "./plainlog.js"; // CrowdSec's scenarios in plain words (window.PlainLog)
 import { el, api, num, when, ago, addr, addrHref, resultChip, card, searchIcon, loading, failed, go, asTyped } from "./lib.js";
 import { modeOf, lightOf } from "./app.js";
 import { fill, selecting } from "./move.js";
 import { needsYou } from "./words.js";
 
-const kindWords = { probe: "probe", exploit: "exploit string", agent: "scanner tool", nohost: "unknown name", trapname: "trap name", web: "web error", login: "failed login", scan: "port knock", ssh: "SSH" };
+const kindWords = { probe: "probe", exploit: "exploit string", agent: "scanner tool", nohost: "unknown name", trapname: "trap name", web: "web error", login: "failed login", scan: "port knock", ssh: "SSH", crowdsec: "CrowdSec", waf: "CrowdSec" };
 export const kindWord = (k) => kindWords[k] || k;
 
 // what one event was, in a line
-export const eventLine = (e) => e.kind === "scan" ? "closed port " + e.detail : e.kind === "ssh" ? "failed login as " + e.detail : e.detail;
+export const eventLine = (e) => e.kind === "scan" ? "closed port " + e.detail : e.kind === "ssh" ? "failed login as " + e.detail : e.kind === "crowdsec" || e.kind === "waf" ? window.PlainLog.crowdsecSays(e.detail) : e.detail;
 
 // an address or range as typed: it opens its page; anything else searches the bans
 const looksLikeAddr = (t) => /^[0-9.]+(\/\d+)?$/.test(t) && t.split(".").length === 4 || /^[0-9a-f:]+(\/\d+)?$/i.test(t) && t.includes(":");
@@ -23,6 +24,22 @@ function finder() {
   } }, el("label", { class: "in", style: "display: flex; align-items: center; gap: 8px; width: 300px" }, searchIcon(), input));
 }
 
+// what CrowdSec does next to bouncer, when it is read: its own numbers, none of
+// them in bouncer's counts
+function crowdsecCard(c) {
+  if (!c) return "";
+  const n = c.bans + c.captchas, many = (x, one) => num(x) + " " + one + (x === 1 ? "" : one.endsWith("s") ? "es" : "s");
+  const line = (label, value) => el("div", { class: "row small", style: "justify-content: space-between; flex-wrap: nowrap" }, el("span", { class: "muted" }, label), el("span", { style: "text-align: right" }, value));
+  return el("section", { "aria-labelledby": "csec", class: "card pad col" },
+    el("div", { class: "row", style: "justify-content: space-between" }, el("h2", { id: "csec" }, "CrowdSec"), el("a", { class: "small", href: "#/activity?kind=crowdsec" }, "Its alerts")),
+    c.error ? el("p", { class: "small", style: "color: var(--bad)" }, c.error) : [
+      line("Alerts in 24 h", c.alerts24h ? many(c.alerts24h, "alert") + " · " + many(c.addresses24h, "address") : "none"),
+      line("Blocks now", n ? many(c.bans, "ban") + " · " + many(c.captchas, "captcha") : "nobody"),
+      n ? line("Banned by bouncer too", num(c.both) + " of " + num(n)) : null,
+      n ? el("a", { class: "small solo", href: "#/logs/crowdsec" }, "Whom it blocks") : null,
+      el("p", { class: "small muted" }, "Not part of bouncer's own counts.")]);
+}
+
 // the lights' meaning, under the logs
 const legend = () => el("div", { class: "li small muted", style: "gap: 14px" },
   [["d-ok", "running"], ["d-bad", "down or unreadable"], ["d-off", "not checked"]].map(([d, t]) => el("span", { class: "row", style: "gap: 6px" }, el("span", { class: "dot " + d }), t)),
@@ -34,8 +51,8 @@ export default async function overview(main) {
     el("div", { class: "col", style: "gap: 4px" }, el("h1", {}, "Overview"), sub),
     el("div", { class: "row", style: "gap: 10px" }, finder()));
   const needs = el("div", { style: "display: contents" }), today = el("section", { "aria-label": "Today", class: "g4" });
-  const live = el("div", {}, loading()), logs = el("div", {}), owners = el("div", {});
-  main.append(head, needs, today, el("div", { class: "split" }, live, el("div", { class: "col", style: "gap: 16px" }, logs, owners)));
+  const live = el("div", {}, loading()), logs = el("div", {}), csec = el("div", { style: "display: contents" }), owners = el("div", {});
+  main.append(head, needs, today, el("div", { class: "split" }, live, el("div", { class: "col", style: "gap: 16px" }, logs, csec, owners)));
   let lastDecision = 0, protects = "";
   const drawSub = () => { sub.textContent = [protects, lastDecision ? "last decision " + when(lastDecision) : ""].filter(Boolean).join(" · "); };
 
@@ -72,8 +89,9 @@ export default async function overview(main) {
         return el("a", { class: "li log", href: "#/logs/" + encodeURIComponent(src.name), title: l.why, style: "color: var(--tx); text-decoration: none" },
           el("span", { class: l.cls }), el("span", { class: "visually-hidden" }, l.state + ":"), el("span", { class: "mono" }, src.name),
           el("span", { class: "small wrap says" + (quiet ? "" : " muted"), style: quiet ? "color: var(--warn)" : null },
-            quiet ? el("span", { class: "why" }, "no lines for " + ago(src.lastActivity, s.now)) : [el("span", { class: "why" }, src.error || src.checkText || l.state), el("span", { class: "desk" }, " · "), el("span", { class: "nowrap" }, last)]));
+            quiet ? el("span", { class: "why" }, "no lines for " + ago(src.lastActivity, s.now)) : [el("span", { class: "why" }, src.error || src.checkText || l.state), el("span", { class: "desk" }, " · "), el("span", { class: src.lastActivity ? "nowrap" : null }, last)]));
       }), legend()));
+    fill(csec, crowdsecCard(s.crowdsec));
   }
 
   async function drawLive() {

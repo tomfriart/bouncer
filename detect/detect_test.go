@@ -363,7 +363,7 @@ func TestRulesOff(t *testing.T) {
 			t.Fatal("empty key")
 		}
 	}
-	if len(RuleKeys) != 16 { // 15 rules and Triage's stray rule
+	if len(RuleKeys) != 17 { // 16 rules and Triage's stray rule
 		t.Fatalf("keys %q", RuleKeys)
 	}
 }
@@ -449,5 +449,18 @@ func TestProbeUsedPath(t *testing.T) {
 	ds := reached(in)
 	if len(ds) != 1 || ds[0].Network != "203.0.113.6/32" {
 		t.Fatalf("decisions %+v", ds)
+	}
+}
+
+// One request that CrowdSec's web firewall blocked is in Traefik's log too: it
+// counts once.
+func TestFirewallBlockCountsOnce(t *testing.T) {
+	ev := func(id int64, kind event.Kind, at int64, page string) Stored {
+		return Stored{ID: id, Event: event.Event{Time: at, Kind: kind, IP: "203.0.113.5", Host: "a.example.com", Page: page, Detail: "a.example.com"}}
+	}
+	evs := []Stored{ev(1, event.NoHost, now-10, "/x"), ev(2, event.NoHost, now-100, "/x"), ev(3, event.NoHost, now-10, "/y")}
+	left := notIn(evs, []Stored{ev(4, event.WAF, now-8, "/x")})
+	if len(left) != 2 || left[0].ID != 2 || left[1].ID != 3 {
+		t.Fatalf("left %+v", left)
 	}
 }

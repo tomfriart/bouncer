@@ -35,6 +35,7 @@ type Server struct {
 	hosts map[string]bool
 	token string // API token; "": none
 
+	csec  crowdsecCache
 	setMu sync.Mutex // one settings change at a time: each reads, changes and writes them all
 }
 
@@ -64,6 +65,8 @@ func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, g *geo.
 	mux.HandleFunc("GET /api/v1/bans", s.listBans)
 	mux.HandleFunc("GET /api/v1/bans/detail", s.banDetail)
 	mux.HandleFunc("GET /api/v1/address", s.address)
+	mux.HandleFunc("GET /api/v1/crowdsec/blocks", s.crowdsecBlocks)
+	mux.HandleFunc("DELETE /api/v1/crowdsec/blocks", s.crowdsecLift)
 	mux.HandleFunc("PUT /api/v1/address/note", s.putAddressNote)
 	mux.HandleFunc("POST /api/v1/bans", s.addBan)
 	mux.HandleFunc("PUT /api/v1/bans", s.editBan)

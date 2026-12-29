@@ -188,8 +188,10 @@
     const host = String(j.RequestHost || "").replace(/:\d+$/, "");
     const path = maskQuery(String(j.RequestPath || ""));
     const method = j.RequestMethod || "";
-    const noSite = !j.RouterName || /@internal$/.test(j.RouterName) && st === 404;
-    let text = !host ? `${method} ${path} with no site name`
+    // a log that leaves RouterName out still names the service that answered
+    const noSite = !j.RouterName && !j.ServiceName || /@internal$/.test(j.RouterName) && st === 404;
+    let text = !host && j.ServiceName ? `${method} ${path}`
+      : !host ? `${method} ${path} with no site name`
       : noSite && isIP(host) ? `${method} ${path} on the bare IP`
       : `${method} ${host}${path}`;
     const bits = [];
@@ -230,11 +232,58 @@
     return { t, mark: mk, tag: level, ip, text: msg, parsed: mk !== "none" };
   }
 
+  // ---- CrowdSec's alerts (one JSON object each, made by bouncer from its database)
+  const CS = [ // what a scenario means, and what it counts
+    [/^http-probing$/, "looked for pages that don't exist"],
+    [/^http-sensitive-files$/, "asked for sensitive files"],
+    [/^http-admin-interface-probing$/, "looked for admin pages"],
+    [/^http-bad-user-agent$/, "used a scanner tool"],
+    [/^http-crawl-non_statics$/, "went through pages very fast"],
+    [/^http-(path-traversal-probing|w00tw00t|open-proxy)$/, "probed for a way in"],
+    [/^http-(xss-prob\w+|sqli-prob\w+)$/, "tried to inject code"],
+    [/^http-backdoors-attempts$/, "looked for a back door"],
+    [/^http-(generic-)?(401-|403-)?bf/, "guessed passwords"],
+    [/^http-dos/, "flooded the server"],
+    [/^ssh-.*bf|^ssh-(cve|refused|generic)/, "guessed SSH passwords", "attempt"],
+    [/^(vpatch-|generic-|appsec-generic|crs)/, "stopped by CrowdSec's web firewall"],
+    [/^appsec-/, "kept hitting CrowdSec's web firewall"],
+    [/cve-(\d{4}-\d+)/i, (m) => "tried a known hole, CVE-" + m[1]],
+  ];
+  const csName = (s) => String(s || "").replace(/^crowdsecurity\//, "");
+  function csWords(name) {
+    for (const [re, say, unit] of CS) { const m = re.exec(name); if (m) return [typeof say === "function" ? say(m) : say, unit || "request"]; }
+    return ["", "event"];
+  }
+  const count = (n, unit) => n + " " + unit + (n === 1 ? "" : "s");
+  function crowdsec(line) {
+    let j;
+    try { j = JSON.parse(line); } catch { return null; }
+    if (!j || !j.scenario) return null;
+    const ts = Date.parse(j.time || ""), t = isNaN(ts) ? null : Math.floor(ts / 1000);
+    const tag = j.simulated ? "simulated" : j.decision ? (j.decision + " " + (j.for || "")).trim() : j.kind === "waf" ? "blocked" : "alert";
+    const mark = j.simulated ? "info" : j.decision === "ban" || j.kind === "waf" ? "block" : "flag";
+    const base = { t, mark, tag, ip: j.ip || "" };
+    if (j.kind === "cscli") return { ...base, text: "added by hand: " + j.scenario };
+    const name = csName(j.scenario), [say, unit] = csWords(name);
+    const paths = (j.paths || []).map((x) => (j.site || "") + maskQuery(x));
+    const what = count(j.events || 0, unit) + (paths.length ? ": " + paths.slice(0, 3).join(", ") + (paths.length > 3 ? " and more" : "") : "");
+    return { ...base, text: say ? say + (j.agent ? ` (${j.agent.slice(0, 40)})` : "") + " · " + what + " · " + name : name + " · " + what };
+  }
+  // crowdsecSays: the same from an event's detail ("http-probing, 11 events, captcha 4h: /a, /b") or a scenario
+  function crowdsecSays(detail) {
+    const m = /^(.*?), (\d+) events?(?:, ([^:]+))?(?:: (.*))?$/.exec(detail);
+    if (!m) return csWords(detail)[0] || detail; // only a scenario
+    const [say, unit] = csWords(m[1]), end = m[3] ? " · " + m[3] : "";
+    if (!say && !m[4] && m[2] === "1") return m[1] + end;
+    return (say || m[1]) + " · " + count(+m[2], unit) + (m[4] ? ": " + m[4] : "") + end;
+  }
+
   // parse: one line of the log called name
   function parse(name, line) {
     let it = null;
     if (name === "traefik") it = traefik(line);
     else if (name === "pangolin") it = pangolin(line);
+    else if (name === "crowdsec") it = crowdsec(line);
     else {
       const [t, rest] = leadTime(line);
       if (t !== null) it = name === "ufw" ? ufw(rest, t) || sshd(rest, t) : sshd(rest, t);
@@ -263,7 +312,7 @@
     return out;
   }
 
-  const api = { parse, group, maskQuery, shortUA, portName, leadTime };
+  const api = { parse, crowdsecSays, group, maskQuery, shortUA, portName, leadTime };
   g.PlainLog = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

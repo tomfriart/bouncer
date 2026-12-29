@@ -532,6 +532,18 @@ nothing.
      request headers out of its log unless they are listed. Without it the
      page warns *Traefik logs no User-Agent*.
    - The file must contain only one `accessLog:` block.
+   - **With CrowdSec, installed by Pangolin's installer,** there is an
+     `accessLog:` block already, and it leaves out which site a request was for.
+     Keep that block and add these lines under its `fields:`, `names:`:
+     ```yaml
+           RequestHost: keep
+           RouterName: keep
+           RequestScheme: keep
+     ```
+     Without them bouncer can't tell your sites from names you don't have, so it
+     doesn't count requests for unknown names, and the page warns *Traefik's log
+     leaves out which site a request was for*. Before 0.30 bouncer took every
+     visitor for one of those and banned them.
 
    In Pangolin's `docker-compose.yml`, mount the folder in the `traefik`
    service, so the file appears on the host:
@@ -587,6 +599,61 @@ nothing.
    *Would ban*) and the ports suggested on Statistics. Then choose *Enforce* under
    Settings, Enforcement.
 
+### CrowdSec (optional)
+
+If you run CrowdSec next to Pangolin, bouncer can show its alerts. It reads them
+from CrowdSec's own database, read-only. In
+`bouncer.yml`, set both and run `docker compose -f bouncer.yml up -d`:
+
+```yaml
+    environment:
+      CROWDSEC: "on"
+    volumes:
+      - ./config/crowdsec/db:/host/crowdsec:ro
+```
+
+- **Logs** gets a *crowdsec* tab: each alert as a short sentence, or its data
+  under *Raw*. **Activity** and an address's page list the alerts too.
+- **Overview** gets a *CrowdSec* card: alerts in 24 hours, whom CrowdSec blocks
+  now, and how many of those bouncer bans as well.
+- **What its web firewall blocked counts as evidence**: three different requests
+  within an hour are enough, as uncertain evidence. So signs of a person can
+  still spare an address, and the first ban lasts a minute. The count is under Settings,
+  Detection, *Advanced*, where you can also set it to Watch or Off.
+- Its other alerts are shown only: CrowdSec reads the same Traefik log, so
+  everything would count twice. None of its alerts are in bouncer's own numbers.
+- **bouncer warns you when CrowdSec blocks your home connection** (the host names
+  in `PROTECT`), on Overview and by ntfy or Discord. Its community blocklist is
+  included there, and only there. bouncer's Never ban list doesn't hold in CrowdSec.
+- Leave `CROWDSEC` out, or set it to `"off"`, and bouncer doesn't look for CrowdSec.
+
+#### Unblock from bouncer
+
+*Logs*, *crowdsec* lists whom CrowdSec blocks now, and an address's page says so
+too, both with **Unblock**. Without more, that button shows the command to run on
+the server. To let bouncer do it, give it a login of its own:
+
+1. In Pangolin's `docker-compose.yml`, open CrowdSec's API to the server itself,
+   under the `crowdsec` service, and run `docker compose up -d`:
+
+   ```yaml
+       ports:
+         - 127.0.0.1:8080:8080
+   ```
+
+   Keep the `127.0.0.1`: without it the API is open to the internet. Is 8080 taken?
+   Use `127.0.0.1:8089:8080` and set `CROWDSEC_API: http://127.0.0.1:8089`.
+2. Make the login, with a long password of your own:
+   `docker exec crowdsec cscli machines add bouncer --password 'a-long-password' -f /dev/null`
+3. In `bouncer.yml`, set `CROWDSEC_PASSWORD` to that password.
+
+Unblocking lifts exactly that address or range. CrowdSec can block it again when
+it sees something new. To keep it from ever blocking an address, use CrowdSec's own
+allowlists (`cscli allowlists`).
+
+If a CrowdSec update changes its database, bouncer says it can't read it and
+works on without it. Made for CrowdSec 1.8 with its default SQLite database.
+
 ### Check on your server
 
 Some log formats can't be checked without a live server. After a few days:
@@ -621,6 +688,11 @@ log paths that turns that reader off.
 | `SSH_LOG` | `/host/log/auth.log` | sshd's log inside the container. Empty turns the SSH reader off. |
 | `TRAEFIK_LOG` | `/host/traefik/access.log` | Traefik's JSON access log inside the container. Empty turns the web rules off. |
 | `PANGOLIN_LOG` | `/host/pangolin/pangolin.log` | Pangolin's log inside the container. A glob such as `/host/pangolin/*.log` follows the newest matching file. Empty: only app logins count as failed logins. |
+| `CROWDSEC` | off | `on` shows CrowdSec's alerts (see [CrowdSec](#crowdsec-optional)). |
+| `CROWDSEC_DB` | `/host/crowdsec/crowdsec.db` | CrowdSec's database inside the container. |
+| `CROWDSEC_PASSWORD` | – | The password of bouncer's login at CrowdSec, to unblock addresses there. |
+| `CROWDSEC_LOGIN` | `bouncer` | The name of that login. |
+| `CROWDSEC_API` | `http://127.0.0.1:8080` | Where CrowdSec's API answers. |
 | `UFW_LOG` | `/host/log/ufw.log` | UFW's log: blocked connections are scans. Empty turns this reader off. |
 | `SSH_PORT` | `22` | The port sshd listens on. bouncer checks that something listens there, to show the sshd dot green. |
 | `TRAEFIK_PORT` | `443` | The port Traefik answers HTTPS on. bouncer opens a secure connection there once a minute, without sending a request, to show the Traefik dot green. |
@@ -655,6 +727,7 @@ doesn't exist yet is retried every second.
 | `/var/log:/host/log:ro` | sshd's and UFW's logs. Mount the folder, not `auth.log` itself: logrotate replaces the file, and a file mount would keep showing the old one. |
 | `./config/traefik/logs:/host/traefik:ro` | Traefik's access log. |
 | `./config/logs:/host/pangolin:ro` | Pangolin's log. |
+| `./config/crowdsec/db:/host/crowdsec:ro` | Only with `CROWDSEC` on: CrowdSec's database. Mount the folder, not the file. |
 
 ### Settings on the page
 
@@ -827,8 +900,8 @@ Images are published for amd64 and arm64 at `ghcr.io/tomfriart/bouncer`:
 
 | Tag | Follows |
 |---|---|
-| `0.29.0` | exactly that release |
-| `0.29` | patch releases of 0.29 (recommended while bouncer is 0.x) |
+| `0.30.0` | exactly that release |
+| `0.30` | patch releases of 0.30 (recommended while bouncer is 0.x) |
 | `latest` | the newest release |
 
 Releases follow [semantic versioning](https://semver.org). Before 1.0 a minor

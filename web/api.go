@@ -67,7 +67,7 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 	for _, k := range event.Kinds {
 		events[string(k)] = 0
 	}
-	if rows, err := db.Query(`SELECT kind, count(*) FROM events WHERE time>=? AND kind<>'wouldblock' GROUP BY kind`, since); err == nil {
+	if rows, err := db.Query(`SELECT kind, count(*) FROM events WHERE time>=? AND kind NOT IN ('wouldblock','crowdsec','waf') GROUP BY kind`, since); err == nil {
 		for rows.Next() {
 			var k string
 			var n int
@@ -108,6 +108,8 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 		out["nflogDropped"] = s.x.NFLogDropped()
 	}
 	out["traefikNoAgent"] = s.x.TraefikNoAgent != nil && s.x.TraefikNoAgent()
+	out["crowdsec"] = s.crowdsec()
+	out["traefikNoSite"] = s.x.TraefikNoSite != nil && s.x.TraefikNoSite()
 	writeJSON(w, 200, out)
 }
 
@@ -196,7 +198,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		}
 		return byDay[d]
 	}
-	if rows, err := db.Query(`SELECT `+fmt.Sprintf(bucket, "time")+` d, kind, count(*) FROM events WHERE time>=? AND kind<>'wouldblock' GROUP BY d, kind`, since); err == nil {
+	if rows, err := db.Query(`SELECT `+fmt.Sprintf(bucket, "time")+` d, kind, count(*) FROM events WHERE time>=? AND kind NOT IN ('wouldblock','crowdsec','waf') GROUP BY d, kind`, since); err == nil {
 		for rows.Next() {
 			var d, kind string
 			var n int
@@ -256,17 +258,17 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		perDay = append(perDay, get(d))
 	}
 
-	topIPs := s.top(`SELECT addr, count(*) n FROM events WHERE time>=? AND kind<>'wouldblock' GROUP BY addr ORDER BY n DESC, addr LIMIT 15`, since)
+	topIPs := s.top(`SELECT addr, count(*) n FROM events WHERE time>=? AND kind NOT IN ('wouldblock','crowdsec','waf') GROUP BY addr ORDER BY n DESC, addr LIMIT 15`, since)
 	for i := range topIPs {
 		topIPs[i].Country = s.geo.Country(topIPs[i].Key)
 	}
-	kinds := s.top(`SELECT kind, count(*) n FROM events WHERE time>=? AND kind<>'wouldblock' GROUP BY kind ORDER BY n DESC, kind`, since)
+	kinds := s.top(`SELECT kind, count(*) n FROM events WHERE time>=? AND kind NOT IN ('wouldblock','crowdsec','waf') GROUP BY kind ORDER BY n DESC, kind`, since)
 	ports := s.top(`SELECT detail, count(*) n FROM events WHERE kind='scan' AND time>=? GROUP BY detail ORDER BY n DESC, detail LIMIT 15`, week)
 	paths := s.top(`SELECT detail, count(*) n FROM events WHERE kind='probe' AND time>=? GROUP BY detail ORDER BY n DESC, detail LIMIT 15`, since)
 	users := s.top(`SELECT detail, count(*) n FROM events WHERE kind IN ('ssh','login') AND detail<>'' AND time>=? GROUP BY detail ORDER BY n DESC, detail LIMIT 15`, since)
 
 	// per /24 and per country need Go-side grouping
-	perIP := s.top(`SELECT addr, count(*) n FROM events WHERE time>=? AND kind<>'wouldblock' GROUP BY addr`, since)
+	perIP := s.top(`SELECT addr, count(*) n FROM events WHERE time>=? AND kind NOT IN ('wouldblock','crowdsec','waf') GROUP BY addr`, since)
 	nets, countries := map[string]int{}, map[string]int{}
 	for _, x := range perIP {
 		countries[s.geo.Country(x.Key)] += x.Count
@@ -1190,7 +1192,7 @@ func checkSettings(st *store.Settings, known []geo.Country) error {
 		th   detect.Threshold
 		min  int
 	}{{"scan ports", st.ScanPorts, 1}, {"scan events", st.ScanEvents, 1}, {"ssh", st.SSH, 2}, {"probes", st.Probe, 1},
-		{"web errors", st.Web, 2}, {"logins", st.Login, 2}, {"trap ports", st.Trap, 1}, {"no matching site", st.NoHost, 1}, {"no matching site, your domains", st.NoHostOwn, 1},
+		{"web errors", st.Web, 2}, {"logins", st.Login, 2}, {"CrowdSec's web firewall", st.WAF, 2}, {"trap ports", st.Trap, 1}, {"no matching site", st.NoHost, 1}, {"no matching site, your domains", st.NoHostOwn, 1},
 		{"exploit strings", st.Exploit, 1}, {"scanner tools", st.Agent, 1}, {"unused user names", st.SSHUser, 1},
 		{"trap names", st.TrapName, 1}} {
 		switch {
@@ -1478,7 +1480,7 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		limit = 200
 	}
 	kind := q.Get("kind")
-	if kind != "" && !slices.Contains(event.Kinds, event.Kind(kind)) && event.Kind(kind) != event.WouldBlock {
+	if kind != "" && !slices.Contains(event.Kinds, event.Kind(kind)) && event.Kind(kind) != event.WouldBlock && event.Kind(kind) != event.CrowdSec && event.Kind(kind) != event.WAF {
 		writeErr(w, 400, "unknown kind")
 		return
 	}

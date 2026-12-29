@@ -107,8 +107,11 @@ type Engine struct {
 	reviewAlertAt int64              // when the last review message went out
 	reviewHeld    int                // review messages held back since
 
-	hits    banHits // what each ban blocked
-	PageURL string  // the page, for links in messages; "" when unknown
+	ownBlocks []OwnBlock // the owner's own addresses CrowdSec blocks (hmu)
+	hits      banHits    // what each ban blocked
+	// CrowdSec: its database, when the owner lets bouncer read it (nil: no)
+	CrowdSec *readers.CrowdSec
+	PageURL  string // the page, for links in messages; "" when unknown
 	// EnvProtectHosts: the host names of PROTECT; the page adds its own
 	EnvProtectHosts []string
 	// Mail: the mail providers' networks, allowed only while 25/tcp is a service
@@ -196,7 +199,7 @@ func (e *Engine) clear(ctx context.Context, key, text string) {
 func maxWindow(st store.Settings) int64 {
 	m := 60
 	for _, t := range []detect.Threshold{st.ScanPorts, st.ScanEvents, st.SSH, st.Probe, st.Web, st.Login,
-		st.Trap, st.NoHost, st.NoHostOwn, st.Exploit, st.Agent, st.SSHUser, st.TrapName} {
+		st.Trap, st.NoHost, st.NoHostOwn, st.Exploit, st.Agent, st.SSHUser, st.TrapName, st.WAF} {
 		m = max(m, t.Minutes)
 	}
 	return int64(m) * 60
@@ -259,7 +262,7 @@ func (e *Engine) Evaluate(ctx context.Context) ([]store.Decision, error) {
 	}
 	st, most := e.effective(st)
 	now := e.now()
-	evs, err := e.St.Events(store.EventQuery{Since: now - maxWindow(st), NoRaw: true})
+	evs, err := e.St.Events(store.EventQuery{Since: now - maxWindow(st), Not: event.CrowdSec, NoRaw: true})
 	if err != nil {
 		return nil, err
 	}
@@ -1096,7 +1099,7 @@ func (e *Engine) SetOff(ctx context.Context, off bool) error {
 // maybeMistake: rules that can catch legitimate people or servers. Their bans
 // are reported at once, so the owner can lift one, unless they last less than a
 // day; the others wait for the daily summary.
-var maybeMistake = map[string]bool{"login": true, "web": true, "owndomain": true, "range": true}
+var maybeMistake = map[string]bool{"login": true, "web": true, "waf": true, "owndomain": true, "range": true}
 
 // banAlert reports a ban that could be a mistake.
 func (e *Engine) banAlert(ctx context.Context, b *store.Ban) {
@@ -1175,6 +1178,9 @@ func (e *Engine) step(ctx context.Context, i int) {
 		e.Log.Warn("learning probe patterns", "err", err)
 	}
 	if full {
+		if i%120 == 0 { // its blocklist can hold tens of thousands
+			e.WatchCrowdSec(ctx)
+		}
 		if e.Alerts != nil {
 			e.Alerts.MaybeDaily(ctx, e.Summary)
 		}

@@ -54,7 +54,8 @@ The header of the page: `version`, `now`, `dryRun`, `off` (turned off: no firewa
 `check` (`ok`, `down`, `none`: nothing to check, or empty: not checked yet), `checkText`, `checkSince`, `light`: `green` running, `red` not running or unreadable, `grey` not checked), `home` (each protected
 host name: `name`, `addrs`, `lastOK`, `error`, `failingSince`), `firewall`
 (`error`, `errorAt`, `applied`, `listEntries`), `dropped` (`ban`, `scan`, `country` packet
-counts), `nflogDropped`, `traefikNoAgent` (Traefik logs lines but never a User-Agent). For the Overview: `watching` (addresses with evidence below a ban now),
+counts), `nflogDropped`, `traefikNoAgent` (Traefik logs lines but never a User-Agent), `traefikNoSite` (its log leaves out `RequestHost` or `RouterName`),
+`crowdsec` (null unless `CROWDSEC` is on: `alerts24h`, `addresses24h`, `bans` and `captchas` in force now, `both`: how many of those bouncer bans too, `own`: your own addresses it blocks (`network`, `type`, `scenario`, `list`, `until`, `kind` `home` or `allowed`), `canLift`, `error`; in none of the other counts). For the Overview: `watching` (addresses with evidence below a ban now),
 `sparedToday` (addresses the engine spared since midnight: bot evidence, but person signs) and `droppedToday` (`ban`, `scan`,
 `country`: packets since midnight; counted from when bouncer first saw the day).
 
@@ -186,6 +187,17 @@ Everything about one address or range:
 - `never`: `listed`, `kind`, `why`
 - `range`: its /24 or /48 (`network`, `banned`, and `need`: that many ban the range, 0: none do); `coveredBy`: the banned range a single address lies in, or ""
 - `events`: one page of its log lines (`q`, `hours`)
+- `crowdsec`: null unless `CROWDSEC` is on: `blocks` on it, on a range around it or inside it, and `canLift`
+
+### `GET /api/v1/crowdsec/blocks`
+
+Whom CrowdSec blocks now by its own findings, newest first: `items` with `network`, `type`, `scenario`, `until`, `country` and
+`both` (bouncer bans it too), and `canLift`: bouncer has a login to lift them. `404` when `CROWDSEC` is off.
+
+### `DELETE /api/v1/crowdsec/blocks?network=203.0.113.5`
+
+Lifts CrowdSec's block on exactly that address or range. `404` when it isn't blocked, `409` without a login
+(`CROWDSEC_PASSWORD`), `502` when CrowdSec's API doesn't answer or refuses.
 
 ### `PUT /api/v1/address/note`
 
@@ -355,7 +367,7 @@ exempt them from country blocking?". `exempt: false` keeps country blocking on t
 
 All rule settings. Each rule is `{"count": n, "minutes": m}`; count 0 turns it off:
 `scanPorts`, `scanEvents`, `ssh`, `probe`, `web`, `login`, `trap`, `nohost`, `exploit`,
-`agent`, `sshUser`, `nohostOwn` (unknown names under `ownDomains`), `trapName` (requests for `trapNames`). `burst` is `{"count": 10, "seconds": 2}` (2–1000 within 1–60 seconds, 0 off). `learnAuto` (false): add suggested probe patterns by themselves. Lists: `ownDomains`, `trapNames` (names or `*.name`), `probePaths`, `webIgnore`, `trapPorts`, `catchAll`,
+`agent`, `sshUser`, `nohostOwn` (unknown names under `ownDomains`), `trapName` (requests for `trapNames`), `waf` (different requests CrowdSec's web firewall blocked). `burst` is `{"count": 10, "seconds": 2}` (2–1000 within 1–60 seconds, 0 off). `learnAuto` (false): add suggested probe patterns by themselves. Lists: `ownDomains`, `trapNames` (names or `*.name`), `probePaths`, `webIgnore`, `trapPorts`, `catchAll`,
 `exploits`, `agents`, `sshUsers`, `webCodes`, `protect`, `countries`. `countryMode`: `block` (drop the countries) or `allow` (drop every other country). Others: `dryRun`,
 `rangeIPs`, `rangeDays`, `escalate`, `firstDays`, `secondDays`, `homeFirstDays`, `homeSecondDays`, `scanRate`, `scanBurst`. `unsureMinutes` (`[1, 5, 10, 1440, 4320, 43200]`): how long the six bans on uncertain evidence last.
 `learnLimits` (true): adjust the counts of unknown names, error answers and bursts every night; false leaves them as they are. `noUpdateCheck` (false): don't ask GitHub for newer versions. `rulesOff`: the rules switched off,

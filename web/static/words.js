@@ -85,10 +85,14 @@ export const unsureAbout = (n) => `bouncer isn't sure about ${n.toLocaleString("
 // what the Overview lists under "Needs you", from the summary
 export function needsYou(s) {
   const out = [];
+  const own = s.crowdsec?.own || [], home = own.find((b) => b.kind === "home");
+  if (home) out.push({ what: "CrowdSec", kind: "bad", say: `CrowdSec blocks your home connection (${home.network}). ` + (home.type === "captcha" ? "Your sites ask for a captcha there." : "Your sites don't open from there."), href: "#/address/" + encodeURIComponent(home.network), label: "Unblock it", main: true });
+  else if (own.length) out.push({ what: "CrowdSec", kind: "warn", say: `CrowdSec blocks ${own[0].network}` + (own.length > 1 ? ` and ${own.length - 1} more` : "") + ", on your Never ban list.", href: "#/address/" + encodeURIComponent(own[0].network), label: "Look at it" });
   if (s.reviews) out.push({ what: "Review", kind: "warn", say: unsureAbout(s.reviews), href: "#/review", label: s.reviews === 1 ? "Review it" : "Review them", main: true });
   if (s.update && s.update.available) out.push({ what: "Update", kind: "info", say: `bouncer ${s.update.latest} is out. You run ${s.version}.`, href: s.update.url, label: "What changed" });
   for (const src of s.sources || []) if (src.light === "red") out.push({ what: "Logs", kind: "mute", say: `${src.name}: ${src.error || src.checkText}`, href: "#/logs/" + encodeURIComponent(src.name), label: "Open the " + src.name + " log" });
   if (s.traefikNoAgent) out.push({ what: "Logs", kind: "mute", say: "Traefik logs no User-Agent, so bouncer doesn't see scanner tools.", href: "https://github.com/tomfriart/bouncer#install", label: "How to fix it" });
+  if (s.traefikNoSite) out.push({ what: "Logs", kind: "warn", say: "Traefik's log leaves out which site a request was for, so bouncer can't see requests for unknown sites.", href: "https://github.com/tomfriart/bouncer#install", label: "How to fix it" });
   if (s.firewall && s.firewall.error) out.push({ what: "Firewall", kind: "bad", say: s.firewall.error });
   return out;
 }

@@ -20,6 +20,29 @@ type LogFile struct {
 	// Kind says what the rules count a line as ("probe", "ssh", …; "": not
 	// counted), for the plain view; nil: nothing
 	Kind func(line string) string
+	// Read reads the lines when they aren't a text file's (CrowdSec's database
+	// at Path); nil: Path is one
+	Read LogReader
+}
+
+// LogReader gives the last n lines, or those after a cursor, and the next cursor.
+type LogReader interface {
+	LastLines(n int) (lines []string, cursor string, err error)
+	LinesAfter(cursor string) (lines []string, next string, err error)
+}
+
+func (l LogFile) last(n int) ([]string, string, error) {
+	if l.Read != nil {
+		return l.Read.LastLines(n)
+	}
+	return readers.LastLines(l.current(), n, logMaxBytes)
+}
+
+func (l LogFile) after(cursor string) ([]string, string, error) {
+	if l.Read != nil {
+		return l.Read.LinesAfter(cursor)
+	}
+	return (&readers.Tail{Path: l.current(), Max: logMaxNew}).Poll(cursor)
 }
 
 type rotatedFile struct {
@@ -51,6 +74,9 @@ func (l LogFile) info() logInfo {
 		out.Error = err.Error()
 	} else {
 		out.Size, out.Total = fi.Size(), fi.Size()
+	}
+	if l.Read != nil {
+		return out
 	}
 	dir, base := filepath.Dir(cur), filepath.Base(cur)
 	ents, _ := os.ReadDir(dir)
@@ -116,9 +142,8 @@ func (s *Server) logLines(w http.ResponseWriter, r *http.Request) {
 	if n <= 0 || n > logMaxLines {
 		n = logLines
 	}
-	path := lf.current()
 	if after := q.Get("after"); after != "" {
-		lines, next, err := (&readers.Tail{Path: path, Max: logMaxNew}).Poll(after)
+		lines, next, err := lf.after(after)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
@@ -136,7 +161,7 @@ func (s *Server) logLines(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"lines": lines, "cursor": next, "kinds": kinds, "countries": cc})
 		return
 	}
-	lines, cur, err := readers.LastLines(path, n, logMaxBytes)
+	lines, cur, err := lf.last(n)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

@@ -2,6 +2,7 @@ import { el, api, num, addr, addrHref, resultChip, pager, showMore, rowsFor, set
 import { kindWord, eventLine } from "./overview.js";
 import { searchBox, select, setQ, query, tools, goPage } from "./bans.js";
 import { selecting } from "./move.js";
+import { shell } from "./app.js";
 
 const kinds = [["", "All kinds"], ["probe", "Probes"], ["exploit", "Exploit strings"], ["agent", "Scanner tools"], ["nohost", "Unknown names"], ["trapname", "Trap names"],
   ["web", "Web errors"], ["login", "Failed logins"], ["scan", "Port knocks"], ["ssh", "SSH"]];
@@ -21,7 +22,9 @@ let paused = false; // kept while you move between screens
 
 export default async function activity(main, r) {
   const q = r.q, mem = visit.now;
-  const limit = await rowsFor("Activity");
+  const [limit, sum] = await Promise.all([rowsFor("Activity"), shell.summary || api("GET", "/api/v1/summary").catch(() => null)]);
+  // only when bouncer reads CrowdSec, or a link asks for it
+  const shown = sum?.crowdsec || q.get("kind") === "crowdsec" ? [...kinds, ["crowdsec", "CrowdSec alerts"]] : kinds;
   const page = Math.max(1, parseInt(q.get("page"), 10) || 1);
   const filters = query(q, keys);
   const liveBtn = el("button", { type: "button", class: "btn", onclick: () => { paused = !paused; drawLive(); if (!paused) draw(); } });
@@ -37,7 +40,7 @@ export default async function activity(main, r) {
     el("header", { class: "row top" },
       el("div", { class: "col", style: "gap: 4px" }, el("h1", {}, "Activity"), el("p", { class: "muted" }, "Everything bouncer saw, as it comes in")), liveBtn),
     tools("Filter activity", searchBox(q, "activity", "Search activity", "Address, path or name"), null,
-      [pick("Kind", kinds, "kind"), pick("Result", results, "result"), pick("Time", ranges, "hours")]),
+      [pick("Kind", shown, "kind"), pick("Result", results, "result"), pick("Time", ranges, "hours")]),
     counts);
   const box = el("div", {}, loading());
   main.append(box);

@@ -58,7 +58,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 
 /* rows of cards: what is in them, in columns. On a phone they take two short lines (below) */
 .act .kind{width:116px;justify-content:center;box-sizing:border-box}.act .ip{flex:0 0 140px;overflow-wrap:anywhere}.act .what{flex:1 1 220px;overflow-wrap:anywhere}.act .worth{width:64px}
-.logtabs .says{margin-top:6px}.line .at{width:92px}.facts{gap:10px}.ev .at{width:var(--at,44px)}.ev .ip{flex:0 0 var(--ip,128px);overflow-wrap:anywhere}.ev .what{flex:1 1 var(--what,200px)}.need .wrap{flex:1 1 260px}
+.logtabs .says{margin-top:6px}@media (min-width:1000px){.logtabs.n5{grid-template-columns:repeat(5,minmax(0,1fr))}}.line .at{width:92px}.facts{gap:10px}.ev .at{width:var(--at,44px)}.ev .ip{flex:0 0 var(--ip,128px);overflow-wrap:anywhere}.ev .what{flex:1 1 var(--what,200px)}.need .wrap{flex:1 1 260px}
 .log{flex-wrap:nowrap}.log .says{flex:1;min-width:0;text-align:right}
 .lg{gap:10px;padding-top:7px;padding-bottom:7px}.lg button{flex:1 1 260px;min-height:32px;padding:4px 0;margin:0;border:0;background:none;color:inherit;font:inherit;text-align:left;overflow-wrap:anywhere;cursor:pointer}
 .to{justify-content:space-between;flex-wrap:nowrap}.to:hover{text-decoration:none}.to svg{color:var(--tx2);flex:none}

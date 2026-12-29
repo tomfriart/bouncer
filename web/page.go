@@ -264,7 +264,7 @@ func (s *Server) pagedActivity(w http.ResponseWriter, p pageQ, kind event.Kind, 
 		items = append(items, activityRow{Stored: e, Country: s.geo.Country(e.IP), Result: r.result, Score: r.score, Worth: detect.Worth(st, e.Kind)})
 	}
 	counts := map[string]int{"banned": 0, "review": 0, "spared": 0, "watching": 0, "would ban": 0}
-	if rows, err := s.st.DB().Query(`SELECT DISTINCT addr FROM events WHERE time>=? AND kind<>'wouldblock'`, now()-3600); err == nil {
+	if rows, err := s.st.DB().Query(`SELECT DISTINCT addr FROM events WHERE time>=? AND kind NOT IN ('wouldblock','crowdsec','waf')`, now()-3600); err == nil {
 		var addrs []string
 		for rows.Next() {
 			var a string

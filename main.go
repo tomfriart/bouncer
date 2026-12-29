@@ -112,7 +112,7 @@ func listening() ([]services.Port, error) {
 // install knows the owner's sites before a Pangolin restart can make their
 // visitors look like name guessers, and who is using a site before their odd
 // 404 can look like a scan. request: what else to hand each request to, if set.
-func learnSites(st *store.Store, path string, sites *engine.Sites, served *engine.Served, paths *engine.Paths, request func(readers.Request)) {
+func learnSites(st *store.Store, path string, sites *engine.Sites, served *engine.Served, paths *engine.Paths, fields *readers.Fields, request func(readers.Request)) {
 	s, err := st.Settings()
 	if err != nil {
 		return
@@ -121,7 +121,7 @@ func learnSites(st *store.Store, path string, sites *engine.Sites, served *engin
 	if err != nil {
 		return
 	}
-	r := readers.WebRules{CatchAll: s.CatchAll, Ignore: s.WebIgnore, Routed: sites.Saw, Served: served.Saw, Answered: paths.Saw, Request: request}
+	r := readers.WebRules{CatchAll: s.CatchAll, Ignore: s.WebIgnore, Routed: sites.Saw, Served: served.Saw, Answered: paths.Saw, Request: request, Fields: fields}
 	for _, l := range lines {
 		readers.ParseTraefik(l, r)
 	}
@@ -148,6 +148,19 @@ func startProfiles(st *store.Store, now int64) (p *triage.Profiles, fromLog func
 	}
 	p.OnSign = func(k netip.Prefix, sign string, at int64) { st.SaveSign(k.String(), sign, at) }
 	return p, fromLog
+}
+
+// crowdsec is the reader of CrowdSec's database, nil unless CROWDSEC is on.
+func crowdsec() (*readers.CrowdSec, error) {
+	switch v := strings.ToLower(env("CROWDSEC", "")); v {
+	case "on", "true", "yes", "1":
+		return &readers.CrowdSec{Path: env("CROWDSEC_DB", "/host/crowdsec/crowdsec.db"), API: env("CROWDSEC_API", "http://127.0.0.1:8080"),
+			Login: env("CROWDSEC_LOGIN", "bouncer"), Password: env("CROWDSEC_PASSWORD", "")}, nil
+	case "", "off", "false", "no", "0":
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("CROWDSEC is on or off, not %q", v)
+	}
 }
 
 // globSource follows the newest file matching a pattern.
@@ -272,6 +285,7 @@ func run(log *slog.Logger) error {
 		}))
 	}
 	var traefikLines, traefikAgents atomic.Int64
+	fields := &readers.Fields{} // whether Traefik's log says which site a request was for
 	// the owner's site names: Traefik's routed requests (see engine.Sites)
 	sites := &engine.Sites{Now: now}
 	served := &engine.Served{Now: now}
@@ -287,17 +301,19 @@ func run(log *slog.Logger) error {
 		log.Warn("read the sites that answer anything", "err", err)
 	}
 	if p := env("TRAEFIK_LOG", "/host/traefik/access.log"); p != "" {
-		learnSites(st, p, sites, served, paths, fromLog)
+		learnSites(st, p, sites, served, paths, fields, fromLog)
 		rules := &webRules{st: st}
 		logs = append(logs, web.LogFile{Name: "traefik", Path: p, Kind: kindOf(func(l string) (event.Event, bool) {
-			return readers.ParseTraefik(l, rules.get()) // without Routed: the page's view teaches no site names
+			r := rules.get() // without Routed: the page's view teaches no site names
+			r.Fields = fields.View()
+			return readers.ParseTraefik(l, r)
 		})})
 		sources = append(sources, engine.FileSource("traefik", &readers.Tail{Path: p}, func(l string) (event.Event, bool) {
 			if traefikLines.Add(1); strings.Contains(l, `"request_User-Agent"`) {
 				traefikAgents.Add(1)
 			}
 			r := rules.get()
-			r.Routed = sites.Saw
+			r.Routed, r.Fields = sites.Saw, fields
 			r.Served, r.Answered, r.Request = served.Saw, paths.Saw, profiles.Saw
 			return readers.ParseTraefik(l, r)
 		}))
@@ -308,6 +324,14 @@ func run(log *slog.Logger) error {
 		sources = append(sources, &globSource{pattern: p, tail: t, inner: engine.FileSource("pangolin", t, func(l string) (event.Event, bool) {
 			return readers.ParsePangolin(l, time.Now())
 		})})
+	}
+	cs, err := crowdsec()
+	if err != nil {
+		return err
+	}
+	if cs != nil { // of its alerts only its web firewall's blocks count
+		logs = append(logs, web.LogFile{Name: cs.Name(), Path: cs.Path, Read: cs})
+		sources = append(sources, cs)
 	}
 	var nfl *readers.NFLog
 	if group > 0 {
@@ -322,7 +346,7 @@ func run(log *slog.Logger) error {
 	eng = &engine.Engine{St: st, Sources: sources, Home: res, Alerts: al, Lists: bl.Lists,
 		LogGroup: uint16(group), Log: log, Now: now, Listening: listening, Countries: g.Networks, Country: g.Country, Owner: owners.Owner, Hosting: hosting, Shared: geo.IsShared,
 		EnvProtectHosts: hosts, PageURL: pageURL(listen), Sites: sites, Served: served, Paths: paths, Triage: profiles,
-		SourcePorts: sourcePorts(sshPort, webPort), OffLogGroup: uint16(offGroup)}
+		CrowdSec: cs, SourcePorts: sourcePorts(sshPort, webPort), OffLogGroup: uint16(offGroup)}
 	if group == 0 && offGroup > 0 { // its own reader
 		eng.OffLog = &readers.NFLog{Group: uint16(offGroup), Log: log}
 	}
@@ -398,7 +422,7 @@ func run(log *slog.Logger) error {
 	srv := &http.Server{
 		Addr: listen,
 		Handler: web.NewServer(web.Info{Version: version}, web.Extras{Blocklists: bl, Update: upd, NFLogDropped: dropped, Client: client, MailProviders: mail, Logs: logs,
-			TraefikNoAgent: func() bool { return traefikLines.Load() >= 100 && traefikAgents.Load() == 0 }},
+			TraefikNoAgent: func() bool { return traefikLines.Load() >= 100 && traefikAgents.Load() == 0 }, TraefikNoSite: fields.Missing, CrowdSec: cs},
 			st, eng, g, allowNets, list(os.Getenv("ALLOWED_HOSTS")), token),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -457,6 +481,7 @@ func buildChecks(getenv func(string) string, listening func() ([]services.Port, 
 		"traefik":  {What: fmt.Sprintf("Traefik answers on %d/tcp", web), Run: checks.TLS(checks.Addr("127.0.0.1", web))},
 		"ufw":      {What: "UFW is on and logs what it blocks", Run: checks.UFWLogs(func() ([]byte, error) { return nft.ListTable("ip", "filter") })},
 		"pangolin": {What: "Its log can be read. bouncer can't see Pangolin itself."},
+		"crowdsec": {What: "Reading its database"},
 		"nflog":    {What: "Receiving the firewall's log."},
 	}, nil
 }
@@ -525,7 +550,7 @@ func logPorts(getenv func(string) string) (ssh, web uint16, err error) {
 // service an event belongs to.
 func sourcePorts(ssh, web uint16) map[string][]services.Port {
 	tcp := func(n uint16) []services.Port { return []services.Port{{Proto: "tcp", From: n, To: n}} }
-	return map[string][]services.Port{"sshd": tcp(ssh), "traefik": tcp(web), "pangolin": tcp(web)}
+	return map[string][]services.Port{"sshd": tcp(ssh), "traefik": tcp(web), "pangolin": tcp(web), "crowdsec": tcp(web)}
 }
 
 // every runs f after first, then every interval, until ctx ends.

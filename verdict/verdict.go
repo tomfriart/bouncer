@@ -42,7 +42,7 @@ type Input struct {
 // MistakeRules can be set off by a real person by mistake: refused requests,
 // failed logins at your apps, unknown names. With no sign either way you are
 // asked before a ban of a day; the others show a scanner.
-var MistakeRules = map[string]bool{"web": true, "burst": true, "login": true, "nohost": true, "owndomain": true}
+var MistakeRules = map[string]bool{"web": true, "burst": true, "login": true, "nohost": true, "owndomain": true, "waf": true}
 
 // Out is the decision.
 type Out struct {

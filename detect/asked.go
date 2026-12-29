@@ -197,3 +197,23 @@ func namesAsked(w []Stored, n int, under string) string {
 	}
 	return different(n, "request", "requests") + " for " + number(len(hosts), "unknown name", "unknown names") + under
 }
+
+// sameRequest: how many seconds two programs may differ about one request.
+const sameRequest = 5
+
+// notIn leaves out the events that are also in blocked: the same page at about
+// the same time.
+func notIn(evs, blocked []Stored) []Stored {
+	at := map[string][]int64{}
+	for _, b := range blocked {
+		pg := AskedFor(b.Event).Page
+		at[pg] = append(at[pg], b.Time)
+	}
+	out := make([]Stored, 0, len(evs))
+	for _, ev := range evs {
+		if !slices.ContainsFunc(at[AskedFor(ev.Event).Page], func(t int64) bool { return max(t-ev.Time, ev.Time-t) <= sameRequest }) {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
