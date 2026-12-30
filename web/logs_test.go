@@ -1,6 +1,7 @@
 package web
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,5 +158,29 @@ func TestLogsLongLineKind(t *testing.T) {
 	v.get(t, "/api/v1/logs/lines?name=traefik", &l)
 	if len(l.Lines) != 1 || len(l.Lines[0]) > readers.MaxLineShown+10 || l.Kinds[0] != "probe" {
 		t.Fatalf("%d bytes, %q", len(l.Lines[0]), l.Kinds)
+	}
+}
+
+// Pangolin's log gives a resource by number only: the answer has the names.
+func TestLogsResourceNames(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "pangolin.log")
+	os.WriteFile(log, []byte("x\n"), 0o644)
+	names := &readers.Resources{}
+	names.Saw("34-My-Wiki-router@http")
+	v := setupX(t, func(*store.Store, *engine.Engine) Extras {
+		return Extras{Resources: names, Logs: []LogFile{{Name: "pangolin", Path: log}, {Name: "traefik", Path: log}}}
+	})
+	for name, want := range map[string]string{"pangolin": "My-Wiki", "traefik": ""} {
+		var a struct {
+			Cursor    string
+			Resources map[string]string
+		}
+		v.get(t, "/api/v1/logs/lines?name="+name, &a)
+		if a.Resources["34"] != want {
+			t.Errorf("%s: %v", name, a.Resources)
+		}
+		if v.get(t, "/api/v1/logs/lines?name="+name+"&after="+url.QueryEscape(a.Cursor), &a); a.Resources["34"] != want {
+			t.Errorf("%s, new lines: %v", name, a.Resources)
+		}
 	}
 }

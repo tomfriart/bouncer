@@ -114,6 +114,8 @@ func NewServer(info Info, x Extras, st *store.Store, eng *engine.Engine, g *geo.
 	mux.HandleFunc("POST /api/v1/services/answer", s.answerPorts)
 	mux.HandleFunc("GET /api/v1/countries", s.countries)
 	mux.HandleFunc("POST /api/v1/power", s.power)
+	mux.HandleFunc("GET /api/v1/cloudflare", s.showCloudflare)
+	mux.HandleFunc("PUT /api/v1/cloudflare", s.switchCloudflare)
 	mux.HandleFunc("GET /api/v1/mailproviders", s.listMail)
 	mux.HandleFunc("PUT /api/v1/mailproviders", s.switchMail)
 	mux.HandleFunc("POST /api/v1/mailproviders/refresh", s.refreshMail)

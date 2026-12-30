@@ -166,7 +166,7 @@ async function sites() {
   const ls = {
     ownDomains: listIn(f, "ownDomains", "Your domains, one per line", s.ownDomains, "Unknown names under these have a higher bar: people mistype a name or open an old bookmark. Covers every name under them.", { rows: 3, placeholder: "example.com" }),
     webIgnore: listIn(f, "webIgnore", "Paths that never count as web errors or probes, one per line", s.webIgnore, "/path matches the start, *.ext the end, anything else matches anywhere.", { rows: 8 }),
-    catchAll: listIn(f, "catchAll", "Catch-all routers, one per line", s.catchAll, "Traefik router names that answer requests for unknown sites. A request no router took always counts.", { rows: 3 }),
+    catchAll: listIn(f, "catchAll", "Catch-all routers, one per line", s.catchAll, "Traefik router names that answer requests for unknown sites. A request no router took always counts, and Pangolin's own are known.", { rows: 3 }),
   };
   f.form.append(el("section", { class: "card", "aria-labelledby": "sih" },
     head("sih", "Your sites and apps", "What is yours, so it never counts against the people using it."),

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -60,5 +61,37 @@ func TestChangeDuringTableWrite(t *testing.T) {
 	}
 	if err := v.e.Reconcile(v.ctx); err != nil || len(v.fw.applied) != n+1 {
 		t.Fatalf("written again for nothing: %v", err)
+	}
+}
+
+type nets []netip.Prefix
+
+func (n nets) Networks() []netip.Prefix { return n }
+
+// Attackers come through Cloudflare too. While it is allowed they get no ban,
+// one from before isn't applied, and its networks pass country and list blocks.
+func TestCloudflareAllowed(t *testing.T) {
+	v := setup(t, false)
+	v.now = time.Now().Unix()
+	v.st.PutBan(&store.Ban{Network: "198.51.100.7/32", Created: v.now, Active: true, Source: "manual"})
+	v.e.Cloudflare = nets{netip.MustParsePrefix("198.51.100.0/24")}
+	v.probe("198.51.100.8")
+	v.probe("203.0.113.8")
+	v.round(t)
+	act, _ := v.st.ActiveBans()
+	if len(act) != 2 || act[0].Network == "198.51.100.8/32" || act[1].Network == "198.51.100.8/32" {
+		t.Fatalf("bans %+v", act)
+	}
+	last := v.fw.applied[len(v.fw.applied)-1]
+	if strings.Contains(last, "198.51.100.7") || !strings.Contains(last, "198.51.100.0/24") || !strings.Contains(last, "203.0.113.8") {
+		t.Fatalf("table:\n%s", last)
+	}
+	if h, ok := v.e.NeverBan("198.51.100.8", v.now); !ok || h.Kind != "allowed" || !strings.Contains(h.Why, "Cloudflare") {
+		t.Errorf("never ban: %+v %v", h, ok)
+	}
+	v.e.Cloudflare = nets(nil) // off again: the old ban counts again
+	v.e.Reconcile(v.ctx)
+	if !strings.Contains(v.fw.applied[len(v.fw.applied)-1], "198.51.100.7") {
+		t.Error("the old ban didn't come back")
 	}
 }

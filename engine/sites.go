@@ -68,6 +68,22 @@ func (s *Sites) Seen(host string) int64 {
 // Known says whether a name was served within SiteDays.
 func (s *Sites) Known(host string) bool { return s.Seen(host) != 0 }
 
+// Forget drops the names whose last time is one of these: a catch-all router
+// answered then, not a site.
+func (s *Sites) Forget(st *store.Store, caught map[string]map[int64]bool) error {
+	var gone []string
+	s.mu.Lock()
+	for h, at := range caught {
+		if t, ok := s.seen[h]; ok && at[t] {
+			delete(s.seen, h)
+			delete(s.fresh, h)
+			gone = append(gone, h)
+		}
+	}
+	s.mu.Unlock()
+	return st.DropSites(gone)
+}
+
 // Load reads the names saved before.
 func (s *Sites) Load(st *store.Store) error {
 	got, err := st.Sites(s.Now() - SiteDays*86400)

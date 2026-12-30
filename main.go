@@ -24,6 +24,7 @@ import (
 	"bouncer/alerts"
 	"bouncer/blocklist"
 	"bouncer/checks"
+	"bouncer/cloudflare"
 	"bouncer/detect"
 	"bouncer/engine"
 	"bouncer/event"
@@ -112,7 +113,7 @@ func listening() ([]services.Port, error) {
 // install knows the owner's sites before a Pangolin restart can make their
 // visitors look like name guessers, and who is using a site before their odd
 // 404 can look like a scan. request: what else to hand each request to, if set.
-func learnSites(st *store.Store, path string, sites *engine.Sites, served *engine.Served, paths *engine.Paths, fields *readers.Fields, request func(readers.Request)) {
+func learnSites(st *store.Store, path string, sites *engine.Sites, served *engine.Served, paths *engine.Paths, fields *readers.Fields, resources *readers.Resources, request func(readers.Request)) {
 	s, err := st.Settings()
 	if err != nil {
 		return
@@ -121,10 +122,18 @@ func learnSites(st *store.Store, path string, sites *engine.Sites, served *engin
 	if err != nil {
 		return
 	}
-	r := readers.WebRules{CatchAll: s.CatchAll, Ignore: s.WebIgnore, Routed: sites.Saw, Served: served.Saw, Answered: paths.Saw, Request: request, Fields: fields}
+	r := readers.WebRules{CatchAll: s.CatchAll, Ignore: s.WebIgnore, Routed: sites.Saw, Served: served.Saw, Answered: paths.Saw, Request: request, Fields: fields, Router: resources.Saw}
+	caught := map[string]map[int64]bool{}
+	r.Caught = func(host string, at int64) {
+		if caught[host] == nil {
+			caught[host] = map[int64]bool{}
+		}
+		caught[host][at] = true
+	}
 	for _, l := range lines {
 		readers.ParseTraefik(l, r)
 	}
+	sites.Forget(st, caught) // a failure: they go at the next start, or after 30 days
 }
 
 // startProfiles makes Triage's profiles with what was saved of the last 24
@@ -290,6 +299,10 @@ func run(log *slog.Logger) error {
 	sites := &engine.Sites{Now: now}
 	served := &engine.Served{Now: now}
 	paths := &engine.Paths{}
+	resources := &readers.Resources{KV: st} // the names of Pangolin's resources
+	if err := resources.Load(); err != nil {
+		log.Warn("read the names of Pangolin's resources", "err", err)
+	}
 	profiles, fromLog := startProfiles(st, time.Now().Unix()) // what each address did lately: Triage tells people from bots by it
 	if err := sites.Load(st); err != nil {
 		log.Warn("read site names", "err", err)
@@ -301,10 +314,10 @@ func run(log *slog.Logger) error {
 		log.Warn("read the sites that answer anything", "err", err)
 	}
 	if p := env("TRAEFIK_LOG", "/host/traefik/access.log"); p != "" {
-		learnSites(st, p, sites, served, paths, fields, fromLog)
+		learnSites(st, p, sites, served, paths, fields, resources, fromLog)
 		rules := &webRules{st: st}
 		logs = append(logs, web.LogFile{Name: "traefik", Path: p, Kind: kindOf(func(l string) (event.Event, bool) {
-			r := rules.get() // without Routed: the page's view teaches no site names
+			r := rules.get() // without Routed: the page's view teaches no site or resource names
 			r.Fields = fields.View()
 			return readers.ParseTraefik(l, r)
 		})})
@@ -313,7 +326,7 @@ func run(log *slog.Logger) error {
 				traefikAgents.Add(1)
 			}
 			r := rules.get()
-			r.Routed, r.Fields = sites.Saw, fields
+			r.Routed, r.Fields, r.Router = sites.Saw, fields, resources.Saw
 			r.Served, r.Answered, r.Request = served.Saw, paths.Saw, profiles.Saw
 			return readers.ParseTraefik(l, r)
 		}))
@@ -358,6 +371,8 @@ func run(log *slog.Logger) error {
 	// mail providers' sending networks (allowed only while 25/tcp is a service)
 	mail := &spf.Providers{KV: st, Lookup: spf.SystemLookup, Now: now}
 	eng.Mail = mail
+	cf := &cloudflare.List{KV: st, Client: client, Now: now}
+	eng.Cloudflare = cf
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -409,6 +424,11 @@ func run(log *slog.Logger) error {
 		}()
 	}
 	go every(ctx, time.Minute, time.Hour, func() { mail.Refresh(ctx, false) }) // stale after a day
+	go every(ctx, time.Minute, time.Hour, func() {
+		if cf.Refresh(ctx) {
+			eng.Kick()
+		}
+	})
 	go every(ctx, 30*time.Second, time.Hour, func() {
 		if err := bl.Refresh(ctx, false); err != nil {
 			log.Warn("blocklists", "err", err)
@@ -421,7 +441,7 @@ func run(log *slog.Logger) error {
 	}
 	srv := &http.Server{
 		Addr: listen,
-		Handler: web.NewServer(web.Info{Version: version}, web.Extras{Blocklists: bl, Update: upd, NFLogDropped: dropped, Client: client, MailProviders: mail, Logs: logs,
+		Handler: web.NewServer(web.Info{Version: version}, web.Extras{Blocklists: bl, Update: upd, NFLogDropped: dropped, Client: client, MailProviders: mail, Cloudflare: cf, Resources: resources, Logs: logs,
 			TraefikNoAgent: func() bool { return traefikLines.Load() >= 100 && traefikAgents.Load() == 0 }, TraefikNoSite: fields.Missing, CrowdSec: cs},
 			st, eng, g, allowNets, list(os.Getenv("ALLOWED_HOSTS")), token),
 		ReadHeaderTimeout: 10 * time.Second,

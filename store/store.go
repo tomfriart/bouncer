@@ -957,6 +957,16 @@ func (s *Store) Sites(since int64) (map[string]int64, error) {
 	return out, rows.Err()
 }
 
+// DropSites forgets site names.
+func (s *Store) DropSites(hosts []string) error {
+	for _, h := range hosts {
+		if _, err := s.db.Exec(`DELETE FROM sites WHERE host=?`, h); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // PruneSites forgets names not served since a time.
 func (s *Store) PruneSites(before int64) error {
 	_, err := s.db.Exec(`DELETE FROM sites WHERE last<?`, before)

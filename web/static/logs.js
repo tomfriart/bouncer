@@ -168,11 +168,15 @@ export default async function logs(main, r) {
   if (name === "traefik" && f().total >= BIG) rotate.open = true;
 
   // ---- the lines
+  const named = (names) => { // a new resource name also goes into the lines already read
+    if (JSON.stringify(names || {}) === JSON.stringify(st.names || {})) return;
+    st.names = names; st.cache.clear();
+  };
   const items = () => {
     if (st.cache.size > 3 * KEEP) st.cache.clear(); // each line is parsed once, not on every draw
     return st.lines.map((l, i) => {
       let it = st.cache.get(l);
-      if (!it) { it = PlainLog.parse(name, l); st.cache.set(l, it); }
+      if (!it) { it = PlainLog.parse(name, l, st.names); st.cache.set(l, it); }
       return st.kinds[i] ? { ...it, kind: st.kinds[i] } : it;
     });
   };
@@ -247,7 +251,7 @@ export default async function logs(main, r) {
         // kinds stay in step with lines: one per line, cut at the same place
         st.kinds = st.kinds.concat(x.kinds || x.lines.map(() => "")).slice(-KEEP);
         st.lines = st.lines.concat(x.lines).slice(-KEEP);
-        Object.assign(st.cc, x.countries || {});
+        Object.assign(st.cc, x.countries || {}); named(x.resources);
         st.due = true;
       }
       // while you read further down or select something, new lines wait: they would push it away
@@ -260,7 +264,7 @@ export default async function logs(main, r) {
   try {
     const x = await api("GET", "/api/v1/logs/lines?name=" + encodeURIComponent(name));
     if (stopped) return;
-    st.lines = x.lines; st.kinds = x.kinds || []; st.cc = x.countries || {}; st.cursor = x.cursor;
+    st.lines = x.lines; st.kinds = x.kinds || []; st.cc = x.countries || {}; named(x.resources); st.cursor = x.cursor;
     drawLines();
   } catch (e) { list.replaceChildren(el("p", { class: "empty", style: "color: var(--bad); font-family: inherit" }, e.message)); }
 

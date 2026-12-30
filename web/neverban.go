@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -72,6 +73,9 @@ func (s *Server) neverBan(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if s.x.Cloudflare != nil && s.x.Cloudflare.On() {
+		out = append(out, neverBanRow{Entry: "Cloudflare", Kind: store.KindAllowed, Note: fmt.Sprintf("%d networks, for its certificate checks and proxy", s.x.Cloudflare.Status().Networks), On: true})
+	}
 	for _, p := range detect.EnvProtect() {
 		out = append(out, neverBanRow{Entry: p.String(), Kind: store.KindAllowed, Note: "the PROTECT setting", On: true})
 	}
@@ -115,6 +119,40 @@ func (s *Server) neverBan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"entries": out})
+}
+
+// showCloudflare: whether Cloudflare's networks are allowed, and how fresh they are.
+func (s *Server) showCloudflare(w http.ResponseWriter, r *http.Request) {
+	if s.x.Cloudflare == nil {
+		writeErr(w, 404, "Cloudflare's networks aren't available")
+		return
+	}
+	writeJSON(w, 200, s.x.Cloudflare.Status())
+}
+
+// switchCloudflare allows Cloudflare's networks, or no longer. Bans on them stay
+// listed and end by themselves; they just aren't applied meanwhile.
+func (s *Server) switchCloudflare(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		On bool `json:"on"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if s.x.Cloudflare == nil {
+		writeErr(w, 404, "Cloudflare's networks aren't available")
+		return
+	}
+	if err := s.x.Cloudflare.Set(in.On); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	s.background(func(ctx context.Context) {
+		if s.x.Cloudflare.Refresh(ctx) {
+			s.kick()
+		}
+	})
+	writeJSON(w, 200, map[string]any{"ok": true, "warning": s.reconcile(r)})
 }
 
 // listModes answers every switch: everything, each rule, each port.

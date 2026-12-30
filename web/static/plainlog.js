@@ -1,5 +1,6 @@
 // plainlog: turns raw log lines into short plain sentences for the Logs tab.
-// Pure functions, no page access: parse(name, line) gives one item, group()
+// Pure functions, no page access: parse(name, line, names) gives one item
+// (names: Pangolin's resources by number), group()
 // folds runs that belong together (a cron task's open and close, the same
 // block repeated, a restart's burst). A line it doesn't know comes back with
 // parsed false and is shown as it is.
@@ -205,7 +206,9 @@
 
   // ---- Pangolin's log
   const PG_START = /^(Pangolin gathers anonymous usage data|Rebuild queue processor started|.* server is running on |Updated exit node |Establishing websocket connection|Starting |Migrations? )/;
-  function pangolin(line) {
+  // a resource by its name, with its number in Pangolin; names: number to name
+  const resource = (id, names) => names && names[id] ? `${names[id]} (resource ${id})` : `resource ${id}`;
+  function pangolin(line, names) {
     const l = line.replace(/\x1b\[[0-9;]*m/g, "");
     const [t, rest] = leadTime(l);
     const m = /^\[(\w+)\]:\s?(.*)$/.exec(rest);
@@ -217,9 +220,9 @@
     let x = /^Username or password incorrect\. Email: (.*)\. IP: \S+$/.exec(msg);
     if (x) return { t, mark: "bad", tag: "login", ip, text: `wrong password for ${x[1]}` };
     x = /^Resource (pincode|password|code|token) incorrect\. Resource ID: (\d+)/i.exec(msg);
-    if (x) return { t, mark: "bad", tag: "login", ip, text: `wrong ${x[1].toLowerCase() === "pincode" ? "PIN" : x[1].toLowerCase()} for resource ${x[2]}` };
+    if (x) return { t, mark: "bad", tag: "login", ip, text: `wrong ${x[1].toLowerCase() === "pincode" ? "PIN" : x[1].toLowerCase()} for ${resource(x[2], names)}` };
     x = /^Resource access not allowed\. Resource ID: (\d+)/.exec(msg);
-    if (x) return { t, mark: "flag", tag: "access", ip, text: `not let into resource ${x[1]}` };
+    if (x) return { t, mark: "flag", tag: "access", ip, text: `not let into ${resource(x[1], names)}` };
     if (ip && /incorrect|invalid|failed/i.test(msg)) return { t, mark: "bad", tag: "login", ip, text: msg.replace(/\s*IP: \S+$/, "") };
     if (PG_START.test(msg)) return { t, mark: "restart", tag: "Pangolin", ip: "", text: "started", key: "pg-start" };
     x = /^Client added to tracking - NEWT ID: (\w+).*?Total connections: (\d+)/.exec(msg);
@@ -279,10 +282,10 @@
   }
 
   // parse: one line of the log called name
-  function parse(name, line) {
+  function parse(name, line, names) {
     let it = null;
     if (name === "traefik") it = traefik(line);
-    else if (name === "pangolin") it = pangolin(line);
+    else if (name === "pangolin") it = pangolin(line, names);
     else if (name === "crowdsec") it = crowdsec(line);
     else {
       const [t, rest] = leadTime(line);

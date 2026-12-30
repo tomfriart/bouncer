@@ -6,6 +6,7 @@ import (
 	"bouncer/firewall"
 	"bouncer/readers"
 	"bouncer/triage"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -191,7 +192,7 @@ func TestLearnSitesFillsPaths(t *testing.T) {
 	os.WriteFile(log, []byte(`{"ClientAddr":"203.0.113.5:1","RequestHost":"a.example.com","RouterName":"a@http","DownstreamStatus":200,"RequestPath":"/api/health","StartUTC":"2026-12-18T20:24:05Z"}`+"\n"), 0o644)
 	paths := &engine.Paths{}
 	profiles := triage.New()
-	learnSites(st, log, &engine.Sites{}, &engine.Served{}, paths, &readers.Fields{}, profiles.Saw)
+	learnSites(st, log, &engine.Sites{}, &engine.Served{}, paths, &readers.Fields{}, &readers.Resources{}, profiles.Saw)
 	if p := profiles.Get(netip.MustParsePrefix("203.0.113.5/32"), 1797560645); p.Answered != 1 {
 		t.Fatalf("Triage not filled: %+v", p)
 	}
@@ -231,7 +232,7 @@ func TestProfilesCountOnce(t *testing.T) {
 	const now = 1797560645 + 60
 	start := func(at int64) (*triage.Profiles, bool) {
 		p, fromLog := startProfiles(st, at)
-		learnSites(st, log, &engine.Sites{}, &engine.Served{}, &engine.Paths{}, &readers.Fields{}, fromLog)
+		learnSites(st, log, &engine.Sites{}, &engine.Served{}, &engine.Paths{}, &readers.Fields{}, &readers.Resources{}, fromLog)
 		return p, fromLog == nil
 	}
 	count := func(p *triage.Profiles, at int64) int {
@@ -298,5 +299,37 @@ func TestCrowdSecSwitch(t *testing.T) {
 	os.Unsetenv("CROWDSEC")
 	if c, err := crowdsec(); c != nil || err != nil {
 		t.Errorf("not set: %v %v", c, err)
+	}
+}
+
+// Names Pangolin's catch-all routers answered were kept as sites until 0.30, so
+// asking for them counted for nothing: they go, real sites stay.
+func TestLearnSitesForgetsCaught(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	at := time.Now().Unix() - 600
+	stamp := func(d int64) string { return time.Unix(at+d, 0).UTC().Format(time.RFC3339) }
+	line := func(router, host string, status int, d int64) string {
+		return fmt.Sprintf(`{"ClientAddr":"203.0.113.5:1","RequestHost":%q,"RouterName":%q,"DownstreamStatus":%d,"RequestPath":"/","StartUTC":%q}`+"\n", host, router, status, stamp(d))
+	}
+	log := filepath.Join(t.TempDir(), "access.log")
+	os.WriteFile(log, []byte(line("pangolin-catch-all-http@http", "192.0.2.1", 301, 0)+line("pangolin-catch-all-http@http", "wiki.example.com", 301, 1)+
+		line("34-My-Wiki-router@http", "wiki.example.com", 200, 2)+line("pangolin-catch-all-https@http", "off.example.com", 404, 3)), 0o644)
+	// as 0.30 left them; off.example.com is a site switched off this week, still asked for
+	st.SaveSites(map[string]int64{"192.0.2.1": at, "wiki.example.com": at + 2, "off.example.com": at - 5*86400})
+	sites, resources := &engine.Sites{Now: func() int64 { return at + 600 }}, &readers.Resources{KV: st}
+	sites.Load(st)
+	learnSites(st, log, sites, &engine.Served{}, &engine.Paths{}, &readers.Fields{}, resources, nil)
+	if got := fmt.Sprint(sites.Names()); got != "[off.example.com wiki.example.com]" {
+		t.Errorf("sites %s", got)
+	}
+	if saved, _ := st.Sites(0); saved["192.0.2.1"] != 0 {
+		t.Errorf("still saved: %v", saved)
+	}
+	if resources.Names()["34"] != "My-Wiki" {
+		t.Errorf("resources %v", resources.Names())
 	}
 }

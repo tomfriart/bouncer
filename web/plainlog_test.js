@@ -117,6 +117,10 @@ test("sshd log: two-step codes, PAM errors, sudo -i, user sessions", () => {
 test("pangolin: access not allowed", () => {
   const it = one("pangolin", "2026-12-17T14:40:00+00:00 [info]: Resource access not allowed. Resource ID: 3. IP: 203.0.113.7.");
   assert.deepEqual([it.mark, it.ip, it.text], ["flag", "203.0.113.7", "not let into resource 3"]);
+  const said = (l, names) => P.parse("pangolin", "2026-12-17T14:40:00+00:00 [info]: " + l + " IP: 203.0.113.7.", names).text;
+  assert.equal(said("Resource access not allowed. Resource ID: 3.", { 3: "My-Wiki" }), "not let into My-Wiki (resource 3)");
+  assert.equal(said("Resource access not allowed. Resource ID: 3.", { 4: "Photos" }), "not let into resource 3");
+  assert.equal(said("Resource pincode incorrect. Resource ID: 3.", { 3: "My-Wiki" }), "wrong PIN for My-Wiki (resource 3)");
 });
 
 test("sudo: a refused attempt is not shown as run", () => {

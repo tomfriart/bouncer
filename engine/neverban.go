@@ -29,6 +29,13 @@ func (e *Engine) NeverBan(network string, now int64) (NeverBanHit, bool) {
 			}
 		}
 	}
+	if e.Cloudflare != nil {
+		for _, m := range e.Cloudflare.Networks() {
+			if m.Overlaps(p) {
+				return NeverBanHit{"allowed", "Cloudflare's network (" + m.String() + ")"}, true
+			}
+		}
+	}
 	allow, err := e.St.Allowlist()
 	if err != nil {
 		return NeverBanHit{}, false

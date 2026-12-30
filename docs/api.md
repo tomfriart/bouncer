@@ -102,7 +102,8 @@ to it: `file`, `size`), `total` and `error`.
 lines written since that cursor. Pass the answer's `cursor` as the next `after`. Lines over
 4000 characters are cut.
 `kinds` has one entry per line: what bouncer's rules count it as (`probe`, `ssh`, …; `""`: nothing).
-`countries` maps each public address in the lines to its country code.
+`countries` maps each public address in the lines to its country code. `resources` has the names of
+Pangolin's resources by number (for the `pangolin` log), as Traefik's log names them.
 
 ### `GET /api/v1/activity?limit=200&kind=ssh&after=<id>`
 
@@ -403,6 +404,8 @@ without domains; 424 when crt.sh fails. Can take a minute.
 
 ### Mail providers
 
+- `GET /api/v1/cloudflare`: `{"on", "networks", "updated", "error"}`: whether Cloudflare's networks are never banned.
+- `PUT /api/v1/cloudflare`: `{"on": true}`. Off by default.
 - `GET /api/v1/mailproviders`: `{"active": bool, "providers": [{"id", "name", "on", "networks", "updated", "error"}]}`. `active`: this server receives mail (25/tcp is a service), so the networks of the providers that are on are allowed.
 - `PUT /api/v1/mailproviders`: `{"id": "proton", "on": true}`. Ids: `google`, `microsoft`, `apple`, `proton`, `yahoo`, `zoho`.
 - `POST /api/v1/mailproviders/refresh`: looks up every provider that is on again.

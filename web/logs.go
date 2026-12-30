@@ -158,7 +158,7 @@ func (s *Server) logLines(w http.ResponseWriter, r *http.Request) {
 		if lines == nil {
 			lines = []string{}
 		}
-		writeJSON(w, 200, map[string]any{"lines": lines, "cursor": next, "kinds": kinds, "countries": cc})
+		writeJSON(w, 200, map[string]any{"lines": lines, "cursor": next, "kinds": kinds, "countries": cc, "resources": s.resourceNames(lf)})
 		return
 	}
 	lines, cur, err := lf.last(n)
@@ -173,7 +173,15 @@ func (s *Server) logLines(w http.ResponseWriter, r *http.Request) {
 	for i := range lines {
 		lines[i] = readers.Shown(lines[i])
 	}
-	writeJSON(w, 200, map[string]any{"lines": lines, "cursor": cur, "kinds": kinds, "countries": cc})
+	writeJSON(w, 200, map[string]any{"lines": lines, "cursor": cur, "kinds": kinds, "countries": cc, "resources": s.resourceNames(lf)})
+}
+
+// resourceNames: the names of the resources Pangolin's log gives by number.
+func (s *Server) resourceNames(lf *LogFile) map[string]string {
+	if lf.Name != "pangolin" {
+		return map[string]string{}
+	}
+	return s.x.Resources.Names()
 }
 
 // addrToken: what may be an IP address in a log line

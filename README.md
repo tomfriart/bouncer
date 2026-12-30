@@ -122,7 +122,8 @@ choose *Enforce* under Settings, Enforcement.
 Never banned: private networks, loopback, 100.64.0.0/10, link-local, the
 addresses and host names in `PROTECT` and on the page (Settings, Network owners),
 the addresses, networks and host names you allow on the Never ban page, and the sending networks of
-the mail providers you allow while the server receives mail (see below). A host
+the mail providers you allow while the server receives mail, and Cloudflare's networks if you allow
+them (see below). A host
 name, such as the dynamic DNS name of your home connection, is looked up every
 5 minutes. When it moves, the old address stays
 protected for 24 hours. If the lookup fails, the last known address stays
@@ -232,6 +233,12 @@ and servers can make mistakes:
   or blocked. They come from the providers' own SPF records and are checked
   daily. Apple iCloud, Proton, Yahoo and Zoho can be switched on. A server
   without mail ports gets none of this.
+- **Cloudflare** (Never ban page, off by default): never bans or blocks the
+  networks Cloudflare publishes, looked up daily. Meant for sites behind its
+  proxy, where every visitor connects from them. Attackers who come through
+  Cloudflare aren't stopped either. Checks for a certificate
+  (`/.well-known/acme-challenge/` with a token) never count against anyone, with
+  or without this.
 - **Nobody can name someone else.** For web requests bouncer takes the address
   that connected to Traefik (`ClientAddr`), never one a request claims in an
   `X-Forwarded-For` header. bouncer is made for sites visitors reach directly:
@@ -666,8 +673,8 @@ works on without it. Made for CrowdSec 1.8 with its default SQLite database.
 Some log formats can't be checked without a live server. After a few days:
 
 - **Unknown names:** a request to the server's bare IP address should show in
-  Activity as *unknown name*. If Pangolin answers those with a router of its
-  own, put that router's name under Settings, Your sites and apps, *Catch-all routers*.
+  Activity as *unknown name*. Pangolin's own routers for unknown names are known. If you
+  made one yourself, put its name under Settings, Your sites and apps, *Catch-all routers*.
 - **Scanner tools:** the page warns when Traefik logs no User-Agent (step 2).
 - **Failed logins:** a wrong password on Pangolin, or on one of the apps below, should show in Activity as *failed login*.
 
@@ -753,7 +760,7 @@ firewall. *Bot signs* weigh less, normal or more. *Advanced* has the exact numbe
 |---|---|---|
 | Error answers | 40 within 10 minutes | different pages refused with one of the error codes, when they outnumber the answered requests of that address in that time |
 | Error answers: status codes | `400, 403, 404` | comma separated, 400–599 |
-| Unknown names | 2 within 60 minutes | different requests no router took, or a catch-all router took |
+| Unknown names | 2 within 60 minutes | different requests no router took, or a catch-all router took (Pangolin's own are known; name others under *Catch-all routers*) |
 | Unknown names under your domains | 10 within 10 minutes | the same, for names under *Your domains*. Twice this count within 24 hours is enough too |
 | Refused bursts | 10 within 2 seconds | different refused web requests of any kind (errors, probes, unknown names…) fired at once, when they are more than twice the answered requests of that address in that time. Scanners send a dozen in a second; people don't |
 | Failed logins | 10 within 15 minutes | failed logins on Pangolin and the apps above |

@@ -277,7 +277,7 @@ func (e *Engine) MailActive() bool { return e.mailPort.Load() }
 
 // AllowStrings is the allowlist as the rules and the ban list see it: the
 // page's entries, plus the mail providers' networks while this server receives
-// mail.
+// mail, and Cloudflare's when they are allowed.
 func (e *Engine) AllowStrings() ([]string, error) {
 	allow, err := e.St.Allowlist()
 	if err != nil {
@@ -285,6 +285,11 @@ func (e *Engine) AllowStrings() ([]string, error) {
 	}
 	if e.Mail != nil && e.mailPort.Load() {
 		for _, p := range e.Mail.Networks() {
+			allow = append(allow, p.String())
+		}
+	}
+	if e.Cloudflare != nil {
+		for _, p := range e.Cloudflare.Networks() {
 			allow = append(allow, p.String())
 		}
 	}

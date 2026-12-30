@@ -20,7 +20,7 @@ type WebRules struct {
 	Ignore     []string // path prefixes never counted as refused requests (Pangolin's own login pages…)
 	Exploits   []string // substrings of the decoded path and query, case-insensitive
 	Agents     []string // substrings of the User-Agent, case-insensitive
-	CatchAll   []string // router names that mean "no site matched" (besides an empty RouterName)
+	CatchAll   []string // router names that mean "no site matched" (besides an empty RouterName and Pangolin's own)
 	Codes      []int    // statuses that count as refused requests; nil: DefaultCodes
 	TrapNames  []string // host names nobody has a reason to ask for; "*.x" covers every name under x
 	Fields     *Fields  // whether the log names routers and sites; nil: it does
@@ -33,6 +33,11 @@ type WebRules struct {
 	// Answered: a path (lower case, no query) a site answered with a status
 	// below 400, with the site's name; learned probe patterns never cover one
 	Answered func(host, path, ip string, moved bool, at int64)
+	// Caught, when set, hears the names a catch-all router answered: until 0.30
+	// bouncer took Pangolin's for sites of the owner's
+	Caught func(host string, at int64)
+	// Router, when set, hears every request's router
+	Router func(name string)
 	// Request, when set, hears every request: what Triage tells people from bots by
 	Request func(Request)
 }
@@ -248,7 +253,11 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 		ev.Time = t.Unix()
 	}
 	// a routed request names a site of the owner's, whatever else it is
-	noSite := in.RouterName == "" || slices.Contains(r.CatchAll, in.RouterName)
+	caught := r.catchAll(in.RouterName)
+	noSite := in.RouterName == "" || caught
+	if r.Router != nil {
+		r.Router(in.RouterName)
+	}
 	unknown := false // the log doesn't say whether there is such a site
 	if r.Fields != nil {
 		if known := r.Fields.saw(in.RouterName, in.ServiceName, in.RequestHost); in.RouterName == "" && in.ServiceName != "" {
@@ -264,10 +273,13 @@ func ParseTraefik(line string, r WebRules) (event.Event, bool) {
 	if !noSite && answered && r.Routed != nil && in.RequestHost != "" {
 		r.Routed(SiteName(strings.ToValidUTF8(in.RequestHost, "")), ev.Time)
 	}
+	if caught && answered && r.Caught != nil && in.RequestHost != "" {
+		r.Caught(SiteName(strings.ToValidUTF8(in.RequestHost, "")), ev.Time)
+	}
 	if !noSite && answered && (in.DownstreamStatus < 300 || in.DownstreamStatus == 304) && r.Served != nil { // a redirect shows nobody using the site
 		r.Served(ev.IP, strings.ToLower(path), ev.Time)
 	}
-	if !noSite && answered && in.DownstreamStatus < 400 && r.Answered != nil && !ignoredPath(path, r.Ignore) {
+	if !noSite && answered && in.DownstreamStatus < 400 && r.Answered != nil && !toHTTPS(in.RouterName) && !ignoredPath(path, r.Ignore) {
 		r.Answered(ev.Host, strings.ToLower(path), ev.IP, in.DownstreamStatus >= 300 && in.DownstreamStatus != 304, ev.Time)
 	}
 	if r.Request != nil && !unknown {

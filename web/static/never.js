@@ -73,6 +73,23 @@ async function mailDialog() {
   d.showModal();
 }
 
+// Cloudflare's networks: allowed or not, and the button to change that
+function cloudflareRow(cf) {
+  const put = (on, done) => async () => {
+    try { await api("PUT", "/api/v1/cloudflare", { on }); toast(done); later("never", 1500); } catch (e) { toast(e.message, true); }
+  };
+  const nets = plural(cf.networks, "range");
+  const button = (label, name, onclick) => el("button", { type: "button", class: "btn s", style: "width: 80px", "aria-label": name, onclick }, label);
+  if (!cf.on) return { k: "allowed", off: true, entry: "Cloudflare", until: "",
+    note: "For sites behind Cloudflare. Certificate checks never count, also without this.",
+    act: button("Allow", "Allow Cloudflare", () => confirmDo(`Never ban Cloudflare? Its ${nets} then pass every ban, country and network block. So do attackers who come through Cloudflare: only your sites' own protection stops those.`,
+      "Allow", put(true, "Allowed Cloudflare."))) };
+  const look = cf.error ? "lookup failing: " + cf.error + "; the last known ranges stay allowed" : cf.updated ? "checked " + agoText(cf.updated) : "not looked up yet";
+  return { k: "allowed", entry: "Cloudflare", note: nets + ", " + look, bad: cf.error, until: "always",
+    act: button("Remove", "Remove Cloudflare", () => confirmDo("Remove Cloudflare from the never-ban list? Its addresses can be banned again, and bans still running on them count again.",
+      "Remove", put(false, "Removed Cloudflare."))) };
+}
+
 export default async function never(main, r) {
   const q = r.q, kind = kindOf[q.get("kind")] ? q.get("kind") : "", mem = visit.now;
   main.append(el("header", { class: "col", style: "gap: 4px" }, el("h1", {}, "Never ban"),
@@ -81,10 +98,11 @@ export default async function never(main, r) {
   const box = el("div", { class: "col", style: "gap: 16px" }, loading());
   main.append(box);
 
-  let nb, allow, mail, sum;
+  let nb, allow, mail, sum, cf;
   try {
-    [nb, allow, mail, sum] = await Promise.all([api("GET", "/api/v1/neverban"), api("GET", "/api/v1/allow"),
-      api("GET", "/api/v1/mailproviders").catch(() => null), api("GET", "/api/v1/summary").catch(() => ({}))]);
+    [nb, allow, mail, sum, cf] = await Promise.all([api("GET", "/api/v1/neverban"), api("GET", "/api/v1/allow"),
+      api("GET", "/api/v1/mailproviders").catch(() => null), api("GET", "/api/v1/summary").catch(() => ({})),
+      api("GET", "/api/v1/cloudflare").catch(() => null)]);
   } catch (e) { box.replaceChildren(failed(e)); return; }
   const mine = new Map(allow.list.map((a) => [a.network, a]));
   const homes = new Map((sum.home || []).map((h) => [h.name, h]));
@@ -97,6 +115,7 @@ export default async function never(main, r) {
   // every entry as a row: kind, entry, what it is, how long, what you can do
   const rows = [];
   for (const e of nb.entries) {
+    if (e.kind === "allowed" && e.entry === "Cloudflare") continue; // its own row, below
     if (e.kind === "allowed") {
       const a = mine.get(e.entry);
       let note = e.note;
@@ -120,6 +139,7 @@ export default async function never(main, r) {
       rows.push({ k: "regular", entry: addr(e.entry), note: e.note, until: "while it visits" });
     }
   }
+  if (cf) rows.push(cloudflareRow(cf));
   const picked = mail ? mail.providers.filter((p) => p.on) : [];
   if (mail) {
     const names = picked.length > 2 ? picked.slice(0, 2).map((p) => p.name).join(", ") + " and " + (picked.length - 2) + " more" : picked.map((p) => p.name).join(" and ");
@@ -130,7 +150,7 @@ export default async function never(main, r) {
   }
   const order = ["home", "allowed", "mail", "person", "regular"];
   rows.sort((a, b) => order.indexOf(a.k) - order.indexOf(b.k));
-  const count = (k) => k === "mail" ? picked.length : rows.filter((x) => x.k === k).length;
+  const count = (k) => k === "mail" ? picked.length : rows.filter((x) => x.k === k && !x.off).length;
   const all = kinds.reduce((n, [k]) => n + count(k), 0);
   const light = (b, on) => { b.className = "chip " + (on ? "c-info" : "c-mute"); b.setAttribute("aria-checked", on); };
   const filterBtn = (k, label, n) => {
@@ -146,7 +166,7 @@ export default async function never(main, r) {
 
   const shown = rows.filter((x) => !kind || x.k === kind);
   const li = (x) => {
-    const [, , text, colour] = kindOf[x.k];
+    const [, , text, colour] = x.off ? [, , "not allowed", "mute"] : kindOf[x.k];
     if (phone()) return el("div", { class: "li", style: "align-items: flex-start; flex-wrap: nowrap" },
       el("div", { class: "col", style: "gap: 4px; flex: 1; min-width: 0" },
         el("div", { class: "row", style: "gap: 8px" }, el("span", { class: "chip c-" + colour }, text), el("span", { class: "mono wrap", style: "font-weight: 600" }, x.entry)),

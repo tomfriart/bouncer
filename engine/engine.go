@@ -115,9 +115,11 @@ type Engine struct {
 	// EnvProtectHosts: the host names of PROTECT; the page adds its own
 	EnvProtectHosts []string
 	// Mail: the mail providers' networks, allowed only while 25/tcp is a service
-	Mail     interface{ Networks() []netip.Prefix }
-	mailPort atomic.Bool // 25/tcp was a service at the last build
-	LogGroup uint16
+	Mail interface{ Networks() []netip.Prefix }
+	// Cloudflare: its networks, while the owner allows them
+	Cloudflare interface{ Networks() []netip.Prefix }
+	mailPort   atomic.Bool // 25/tcp was a service at the last build
+	LogGroup   uint16
 	// Sites: the owner's site names, from Traefik's routed requests; nil: none known
 	Sites *Sites
 	// Served: requests sites answered, per address; nil: none known
@@ -574,6 +576,12 @@ func (e *Engine) Allowed() ([]netip.Prefix, []string, error) {
 	}
 	if e.Mail != nil && e.mailPort.Load() { // this server receives mail
 		for _, p := range e.Mail.Networks() {
+			ps = append(ps, p)
+			allow = append(allow, p.String())
+		}
+	}
+	if e.Cloudflare != nil {
+		for _, p := range e.Cloudflare.Networks() {
 			ps = append(ps, p)
 			allow = append(allow, p.String())
 		}

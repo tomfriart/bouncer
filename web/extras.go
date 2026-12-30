@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"bouncer/blocklist"
+	"bouncer/cloudflare"
 	"bouncer/firewall"
 	"bouncer/notify"
 	"bouncer/readers"
@@ -21,16 +22,18 @@ import (
 // Extras are the optional parts: the blocklists and the NFLOG reader's drop count.
 type Extras struct {
 	Blocklists     *blocklist.Manager
-	NFLogDropped   func() uint64     // firewall log messages lost because bouncer fell behind
-	TraefikNoAgent func() bool       // Traefik logs lines but never a User-Agent
-	TraefikNoSite  func() bool       // Traefik's log leaves out which site a request was for
-	Client         *http.Client      // for test alerts
-	MailProviders  *spf.Providers    // mail providers whose networks may be allowed
-	Sync           bool              // run background work before answering (tests)
-	Logs           []LogFile         // the logs bouncer reads, for the Logs tab
-	CTLog          *ctlog.Client     // the certificate logs, for trap suggestions; nil: crt.sh
-	CrowdSec       *readers.CrowdSec // nil: bouncer doesn't read CrowdSec
-	Update         *update.Checker   // the daily check for a newer release; nil: none
+	NFLogDropped   func() uint64      // firewall log messages lost because bouncer fell behind
+	TraefikNoAgent func() bool        // Traefik logs lines but never a User-Agent
+	TraefikNoSite  func() bool        // Traefik's log leaves out which site a request was for
+	Client         *http.Client       // for test alerts
+	Cloudflare     *cloudflare.List   // Cloudflare's networks, which may be allowed
+	Resources      *readers.Resources // the names of Pangolin's resources, for its log
+	MailProviders  *spf.Providers     // mail providers whose networks may be allowed
+	Sync           bool               // run background work before answering (tests)
+	Logs           []LogFile          // the logs bouncer reads, for the Logs tab
+	CTLog          *ctlog.Client      // the certificate logs, for trap suggestions; nil: crt.sh
+	CrowdSec       *readers.CrowdSec  // nil: bouncer doesn't read CrowdSec
+	Update         *update.Checker    // the daily check for a newer release; nil: none
 }
 
 // background runs work that may take a while (fetching lists) after the answer.
